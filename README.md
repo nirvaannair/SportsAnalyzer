@@ -410,6 +410,9 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
 - **Page:** a Sources strip with each source's article count over the last 7 days (click to filter, hover for totals
   and how many were linked to a team), the source on every article, and "N sources" per team.
   API: `GET /api/news/sources`, `GET /api/news/articles?source=`. Tests: `tests/test_news_sources.py`.
+- **One story, one article:** an outlet's general and league feeds often carry the same story (~7% of articles).
+  The loader stores it once, under the feed that brought it first (same link, ignoring the fragment and tracking
+  parameters in `news.tracking_params`), so team mood doesn't count it twice. 102 existing duplicates were removed.
 
 ### Next steps (in order)
 0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.6**, loaded from

@@ -61,3 +61,12 @@ def test_foreign_language_articles_are_scored_with_their_own_words() -> None:
 def test_foreign_betting_words_do_not_score() -> None:
     scored = analyse("Pronostici e quote: le scommesse del weekend", None, "it")
     assert scored["signals"]["words_score"] == 0
+
+
+def test_the_same_story_from_two_feeds_has_one_key() -> None:
+    from backend.scraping.news_loader import story_key
+
+    bbc = "https://www.bbc.com/sport/football/articles/c123"
+    assert story_key(bbc + "?at_medium=RSS&at_campaign=rss") == story_key(bbc + "/#comments") == story_key(bbc)
+    assert story_key("https://www.espn.com/video/clip?id=1") != story_key("https://www.espn.com/video/clip?id=2")
+    assert story_key(None) is None

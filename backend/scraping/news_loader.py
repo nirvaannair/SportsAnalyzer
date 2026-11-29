@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
@@ -26,6 +27,20 @@ from backend.scraping.news_analysis import analyse
 
 SPIDERS = ("espn_news", "rss_news")
 PROVIDER = "espn"
+
+
+def story_key(url: str | None) -> str | None:
+    """A link without scheme, fragment, trailing slash or tracking parameters (news.tracking_params prefixes):
+    one story = one key ('https://www.bbc.co.uk/sport/football/123?at_medium=RSS' and '...123#comments' are the
+    same story; 'clip?id=1' and 'clip?id=2' are not)."""
+    if not url:
+        return None
+    parts = urlsplit(url.strip())
+    tracking = tuple(cfg("news.tracking_params"))
+    query = urlencode([(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+                       if not k.lower().startswith(tracking)])
+    key = f"{parts.netloc.lower()}{parts.path.rstrip('/')}" + (f"?{query}" if query else "")
+    return key or None
 
 
 def news_sources() -> list[dict[str, Any]]:
@@ -101,9 +116,19 @@ async def load_news(session: AsyncSession) -> dict[str, Any]:
         select(ScrapedItem).where(ScrapedItem.spider.in_(SPIDERS), ScrapedItem.item_type == "news",
                                   ScrapedItem.loaded_at.is_(None))
     )).scalars().all()
-    loaded = linked = 0
+    # The same story often comes through two feeds of one outlet (e.g. BBC's general and Premier League
+    # feeds): it is stored once, under the feed that brought it first, so team mood doesn't count it twice.
+    owner = {story_key(url): provider for url, provider in (await session.execute(
+        select(NewsArticle.url, NewsArticle.provider).where(NewsArticle.url.is_not(None))
+        .order_by(NewsArticle.id.desc()))).all()}
+    loaded = linked = skipped = 0
     for item in items:
         a = item.data
+        source, key = a.get("source", PROVIDER), story_key(a.get("url"))
+        if key and owner.setdefault(key, source) != source:
+            item.loaded_at = datetime.now(UTC)
+            skipped += 1
+            continue
         scored = analyse(a["headline"], a.get("summary"), a.get("language") or languages.get(a.get("source", PROVIDER), "en"))
         values = {
             "provider": a.get("source", PROVIDER), "external_id": a["id"], "league": a.get("league"),
@@ -135,4 +160,4 @@ async def load_news(session: AsyncSession) -> dict[str, Any]:
         linked += sum(1 for r in rows if r["team_id"])
         item.loaded_at = datetime.now(UTC)
         loaded += 1
-    return {"news_loaded": loaded, "team_links": linked}
+    return {"news_loaded": loaded, "team_links": linked, "same_story_other_feed": skipped}
