@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 from backend.core.settings import cfg
 
@@ -225,3 +226,78 @@ def build_target_multi(candidates: Iterable[Candidate], target_odds: float, *, t
         if best_multi is None or multi.p * multi.price > best_multi.p * best_multi.price:
             best_multi = multi
     return best_multi if best_multi is not None and best_multi.edge >= min_edge else None
+
+
+# ----------------------------------------------------------------------------- compounding ladder
+
+def ladder_next_stake(starting_bet: float, reinvest_pct: float,
+                      settled: Iterable[tuple[str, float, float]]) -> float:
+    """Next stake of a compounding ladder, replaying settled bets (status, stake, profit) oldest first.
+
+    Start at `starting_bet`. After a win the next stake is the last stake plus `reinvest_pct` of that
+    win's profit (the rest is banked); after a loss it goes back to the starting bet; a void bet
+    changes nothing. With 100% reinvested at 5x odds: 1 -> 5 -> 25 -> 125.
+    """
+    share = min(max(reinvest_pct, 0.0), 100.0) / 100.0
+    stake = starting_bet
+    for status, bet_stake, profit in settled:
+        if status == "won":
+            stake = bet_stake + share * profit
+        elif status == "lost":
+            stake = starting_bet
+    return round(stake, 2)
+
+
+def ladder_table(starting_bet: float, odds: float, reinvest_pct: float, chance: float,
+                 steps: int) -> list[dict[str, float]]:
+    """Step by step, if every bet wins: stake, returns, banked so far, and the chance of getting there."""
+    share = min(max(reinvest_pct, 0.0), 100.0) / 100.0
+    stake, banked, rows = starting_bet, 0.0, []
+    for step in range(1, steps + 1):
+        profit = stake * (odds - 1)
+        banked += profit * (1 - share)
+        rows.append({"step": step, "stake": round(stake, 2), "returns": round(stake * odds, 2),
+                     "profit": round(profit, 2), "banked": round(banked, 2),
+                     "next_stake": round(stake + profit * share, 2),
+                     # what you'd walk away with if you stopped after this win: banked + the next stake
+                     "walk_away": round(banked + stake + profit * share, 2),
+                     "chance_to_win_all": round(chance ** step, 6)})
+        stake += profit * share
+    return rows
+
+
+def ladder_simulation(starting_bet: float, odds: float, reinvest_pct: float, chance: float, bets: int,
+                      runs: int, wallet: float, seed: int) -> dict[str, Any]:
+    """Many simulated runs of `bets` ladder bets at `chance` per bet, starting from `wallet`.
+    A run stops when the wallet can't cover the next stake. Returns the spread of final money."""
+    import numpy as np
+
+    share = min(max(reinvest_pct, 0.0), 100.0) / 100.0
+    rng = np.random.default_rng(seed)
+    wins = rng.random((runs, bets)) < chance
+    finals, peaks, busts, longest = [], [], 0, []
+    for row in wins:
+        money, stake, best, streak, top = wallet, starting_bet, wallet, 0, 0
+        for won_bet in row:
+            if stake > money:
+                busts += 1
+                break
+            money -= stake
+            if won_bet:
+                money += stake * odds
+                stake += stake * (odds - 1) * share
+                streak += 1
+                top = max(top, streak)
+            else:
+                stake, streak = starting_bet, 0
+            best = max(best, money)
+        finals.append(money)
+        peaks.append(best)
+        longest.append(top)
+    finals_a = np.array(finals)
+    q = lambda v: round(float(np.percentile(finals_a, v)), 2)  # noqa: E731
+    return {"bets": bets, "runs": runs, "wallet": wallet, "chance": chance,
+            "median": q(50), "p10": q(10), "p90": q(90), "mean": round(float(finals_a.mean()), 2),
+            "chance_up": round(float((finals_a > wallet).mean()), 4), "chance_bust": round(busts / runs, 4),
+            "median_longest_streak": int(np.median(longest)),
+            "expected_value_per_bet": round(chance * odds - 1, 4)}

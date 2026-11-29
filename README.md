@@ -337,6 +337,26 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
   `run_cycle` now holds `CYCLE_LOCK`, so the button and the 15-minute loop never run at the same time (no double bets).
   Tests: `tests/test_autopilot.py`.
 
+### Strategy set, compounding ladder, growth calculator, wallet strip (2026-11-29)
+- **Owner's set:** four value strategies plus **one** Compounder, each able to bet singles or one multi slip:
+  *Value singles* (2% of pot, 5% value), *Kelly value* (quarter Kelly, 7%), *Underdog value* (20-50% chances, 8%),
+  *Favourites* (55-85% chances, 3%) and *Compounder*. Defined in `[[strategies.starters]]`; migration
+  `a7c3e9f1b4d6` renamed the old rows and **archived** the experiments (Treble, the 5x multi variants, the paper
+  twin): `strategies.archived` hides a strategy and stops it betting, its bets stay in the ledger. Archive any
+  strategy from its Settings.
+- **Compounding ladder** (stake size "Ladder", `kind = "compound"`, `starting_bet`): first bet = starting bet;
+  after a win the next stake = last stake + reinvest % of that win's profit (rest banked); after a loss back to the
+  starting bet; one bet at a time (waits for each result). `ladder_next_stake` in `backend/strategies/core.py`.
+- **Real-money stakes are also capped at the Stake wallet balance** (`stake_wallet` in the engine); stakes trimmed by
+  the .env per-bet limit are explained in the cycle's notes (Autopilot page).
+- **Growth calculator** (Overview -> any strategy -> Growth; `GET /api/strategies/growth`): starting bet, odds,
+  reinvest %, chance per bet (default = price + `strategies.compound.default_value`) and starting money (default =
+  Stake wallet) -> step-by-step table if every bet wins (stake, returns, banked, money if you stop there, chance of
+  getting there) and `simulate_runs` simulated runs of `simulate_bets` bets (median, 10th/90th percentile, chance to
+  end up, chance to run out). Amber stakes are above STAKE_MAX_BET. "Use these for the Compounder" saves them.
+- **Wallet strip** above the strategies: Stake wallet, money in open Stake bets (and payout if all win), vault,
+  per-bet limit and today's count, test budget left.
+
 ### Next steps (in order)
 0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.5**, loaded from
    `C:\Users\Nirvaan\Desktop\SportsAnalyzer\extension`) and keep a logged-in Stake tab open. Until then, Stake

@@ -151,7 +151,8 @@ export type StakeOrder = {
 }
 
 export type StrategyRow = {
-  id: number; name: string; kind: 'flat' | 'kelly'; mode: 'paper' | 'approve' | 'auto'; enabled: boolean
+  id: number; name: string; kind: 'flat' | 'kelly' | 'compound'; mode: 'paper' | 'approve' | 'auto'; enabled: boolean
+  starting_bet: number | null; archived: boolean; next_ladder_stake: number | null
   bet_style: 'singles' | 'multi'; target_odds: number | null
   paused_reason: string | null; model: string; bankroll_start: number; reinvest_pct: number; stake_pct: number
   kelly_fraction: number; max_stake: number; min_edge: number; min_price: number; max_price: number
@@ -160,6 +161,14 @@ export type StrategyRow = {
   bankroll: { pot: number; available: number; banked: number; open_stakes: number; profit: number;
               drawdown_pct: number; roi: number | null }
   bets: Record<string, number>
+}
+export type GrowthStep = { step: number; stake: number; returns: number; profit: number; banked: number
+  next_stake: number; walk_away: number; chance_to_win_all: number }
+export type Growth = {
+  starting_bet: number; odds: number; reinvest_pct: number; chance: number; break_even_chance: number
+  steps: GrowthStep[]; max_bet: number
+  simulation: { bets: number; runs: number; wallet: number; chance: number; median: number; p10: number; p90: number
+    mean: number; chance_up: number; chance_bust: number; median_longest_streak: number; expected_value_per_bet: number }
 }
 export type SlipLeg = {
   match_id: number; match: string; home: string; away: string; kickoff_at: string | null; date: string
@@ -423,6 +432,8 @@ export const api = {
   stakeApprove: (id: number) => post(`/api/stake/orders/${id}/approve`),
   stakeReject: (id: number) => post(`/api/stake/orders/${id}/reject`),
   strategies: () => request<StrategyRow[]>('/api/strategies'),
+  growth: (q: { starting_bet: number; odds: number; reinvest_pct: number; chance?: number; wallet?: number }) =>
+    request<Growth>(`/api/strategies/growth?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`),
   exposure: () => request<Exposure>('/api/stake/exposure'),
   stakeBets: () => request<StakeBetRow[]>('/api/stake/bets'),
   cashout: (id: string) => post(`/api/stake/bets/${encodeURIComponent(id)}/cashout`),

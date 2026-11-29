@@ -44,6 +44,7 @@ from backend.strategies.core import (
     build_multi,
     build_target_multi,
     eligible,
+    ladder_next_stake,
     multi_result,
     settle_profit,
     stake_size,
@@ -172,6 +173,26 @@ async def strategy_bankroll(session: AsyncSession, strategy: Strategy):
     return bankroll(strategy.bankroll_start, strategy.reinvest_pct, profits, open_stakes)
 
 
+async def stake_wallet(session: AsyncSession) -> float | None:
+    """Money available in the owner's Stake wallet (read by the helper), in the betting currency."""
+    from backend.database.models import AppSetting
+
+    row = await session.get(AppSetting, "stake_helper")
+    balances = (row.value or {}).get("balances") if row and isinstance(row.value, dict) else None
+    value = ((balances or {}).get("available") or {}).get(Limits.from_env().currency)
+    return float(value) if value is not None else None
+
+
+async def ladder_stake(session: AsyncSession, strategy: Strategy) -> float:
+    """The compounding ladder's next stake, from this strategy's settled bets."""
+    rows = (await session.execute(
+        select(StrategyBet.status, StrategyBet.stake, StrategyBet.profit)
+        .where(StrategyBet.strategy_id == strategy.id, StrategyBet.status.in_(["won", "lost", "void"]))
+        .order_by(StrategyBet.settled_at, StrategyBet.id))).all()
+    return ladder_next_stake(strategy.starting_bet or cfg("strategies.min_stake"), strategy.reinvest_pct,
+                             [(st, stake, profit or 0.0) for st, stake, profit in rows])
+
+
 # ----------------------------------------------------------------------------- generation
 
 async def gather_candidates(session: AsyncSession, strategy: Strategy, real: bool) -> dict[str, Any]:
@@ -250,6 +271,28 @@ async def plan(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
     cap = min(strategy.max_stake, limits.max_bet) if real else strategy.max_stake
     out: dict[str, Any] = {"real": real, "available": bank.available, "analysed": gathered["analysed"],
                            "priced": gathered["priced"], "candidates": len(candidates), "bets": [], "notes": []}
+    if real:  # never more than is actually in the Stake wallet
+        wallet = await stake_wallet(session)
+        if wallet is not None:
+            cap = min(cap, wallet)
+            out["wallet"] = wallet
+    ladder = strategy.kind == "compound"
+    if ladder:
+        if bank.open_stakes > 0:
+            out["notes"].append("waiting for the last bet's result (the ladder moves one step at a time)")
+            return out
+        wanted = await ladder_stake(session, strategy)
+        out["ladder_stake"] = wanted
+
+    def size(p: float, price: float, available: float) -> float:
+        if not ladder:
+            return stake_size(strategy.kind, available, p, price, stake_pct=strategy.stake_pct,
+                              kelly_fraction=strategy.kelly_fraction, max_stake=cap)
+        stake = float(int(min(wanted, cap, available)))
+        if stake < wanted:
+            out["notes"].append(f"ladder stake ₹{wanted:g} trimmed to ₹{stake:g} "
+                                f"({'per-bet limit STAKE_MAX_BET in .env, or the wallet' if real else 'max stake or pot'})")
+        return stake if stake >= cfg("strategies.min_stake") else 0.0
     if strategy.bet_style == "multi":
         if today_count >= strategy.max_bets_per_day:
             out["notes"].append("daily limit reached")
@@ -258,8 +301,7 @@ async def plan(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
         if multi is None:
             out["notes"].append(_no_multi_note(strategy))
             return out
-        stake = stake_size(strategy.kind, bank.available, multi.p, multi.price, stake_pct=strategy.stake_pct,
-                           kelly_fraction=strategy.kelly_fraction, max_stake=cap)
+        stake = size(multi.p, multi.price, bank.available)
         if stake <= 0:
             out["notes"].append("stake below the minimum")
             return out
@@ -270,12 +312,13 @@ async def plan(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
         if today_count + len(out["bets"]) >= strategy.max_bets_per_day:
             out["notes"].append("daily limit reached")
             break
-        stake = stake_size(strategy.kind, available, c.p, c.price, stake_pct=strategy.stake_pct,
-                           kelly_fraction=strategy.kelly_fraction, max_stake=cap)
+        stake = size(c.p, c.price, available)
         if stake <= 0:
             continue
         out["bets"].append({"single": c, "stake": stake})
         available -= stake
+        if ladder:  # a ladder bets one step at a time
+            break
     return out
 
 
@@ -285,8 +328,8 @@ def _leg_json(c: Candidate) -> dict[str, Any]:
 
 
 async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
-    if not strategy.enabled or strategy.paused_reason:
-        return {"created": 0, "skipped": "disabled" if not strategy.enabled else "paused"}
+    if strategy.archived or not strategy.enabled or strategy.paused_reason:
+        return {"created": 0, "skipped": "disabled" if not strategy.enabled or strategy.archived else "paused"}
     planned = await plan(session, strategy)
     real, notes, created = planned["real"], list(planned["notes"]), 0
     decisions: list[dict[str, Any]] = []  # what it chose and what became of it (Autopilot page)
@@ -354,7 +397,8 @@ async def run_cycle(session: AsyncSession, trigger: str = "automation") -> dict[
 
 async def _run_cycle(session: AsyncSession) -> dict[str, Any]:
     settled = await settle(session)
-    strategies = (await session.execute(select(Strategy).order_by(Strategy.id))).scalars().all()
+    strategies = (await session.execute(
+        select(Strategy).where(Strategy.archived.is_(False)).order_by(Strategy.id))).scalars().all()
     report: dict[str, Any] = {"settled": settled, "strategies": {}}
     for strategy in strategies:
         paused_now = await apply_drawdown_stop(session, strategy)

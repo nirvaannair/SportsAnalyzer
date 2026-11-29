@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Eye, Play, RotateCcw } from 'lucide-react'
+import { Archive, Eye, Play, RotateCcw, TrendingUp } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, type SlipPreview, type StrategyRow } from '../lib/api'
+import GrowthCalculator from './GrowthCalculator'
 import MatchAnalysisDialog from './MatchAnalysis'
 import { Badge, Card, CardHeader } from './ui'
 import { refresh } from '../lib/settings'
@@ -100,6 +101,7 @@ function StrategyRowView({ s }: { s: StrategyRow }) {
   const queryClient = useQueryClient()
   const [openMatch, setOpenMatch] = useState<number | null>(null)
   const preview = useMutation({ mutationFn: () => api.previewStrategy(s.id) })
+  const [showGrowth, setShowGrowth] = useState(false)
   const update = useMutation({
     mutationFn: (body: Parameters<typeof api.updateStrategy>[1]) => api.updateStrategy(s.id, body),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['strategies'] }),
@@ -126,7 +128,9 @@ function StrategyRowView({ s }: { s: StrategyRow }) {
           <div className="font-medium">{s.name}</div>
           <div className="text-xs text-zinc-500 dark:text-zinc-400">
             {s.bet_style === 'multi' ? (s.target_odds ? `multi near ${s.target_odds}× odds · ` : `${s.multi_legs}-leg multi · `) : 'singles · '}
-            {s.kind === 'kelly' ? `${s.kelly_fraction}× Kelly` : `${s.stake_pct}% of pot per ${s.bet_style === 'multi' ? 'slip' : 'bet'}`}
+            {s.kind === 'kelly' ? `${s.kelly_fraction}× Kelly`
+              : s.kind === 'compound' ? `ladder from ₹${s.starting_bet ?? 1}, next stake ₹${s.next_ladder_stake ?? s.starting_bet ?? 1}`
+              : `${s.stake_pct}% of pot per ${s.bet_style === 'multi' ? 'slip' : 'bet'}`}
             {' '}· chances {Math.round(s.min_prob * 100)}–{Math.round(s.max_prob * 100)}% · min edge {Math.round(s.min_edge * 100)}%
             · {s.markets.join(', ')} · max {s.max_bets_per_day}/day · stop at −{s.drawdown_stop_pct}%
           </div>
@@ -163,13 +167,25 @@ function StrategyRowView({ s }: { s: StrategyRow }) {
           <Segmented value={s.kind} onChange={(v) => update.mutate({ kind: v })} options={[
             { value: 'flat', label: '% of pot', hint: 'A fixed share of the pot: grows as the pot compounds' },
             { value: 'kelly', label: 'Kelly', hint: 'Sized by how much value the model sees' },
+            { value: 'compound', label: 'Ladder', hint: 'Starting bet; each win rolls the reinvest % of its profit into the next bet; a loss goes back to the starting bet' },
           ]} />
         </div>
+        {s.kind === 'compound' && (
+          <NumberField label="Starting bet" value={s.starting_bet ?? 1} step={1} suffix="₹" onSave={(v) => update.mutate({ starting_bet: v })} />
+        )}
+        <button onClick={() => setShowGrowth(!showGrowth)}
+          className="ml-auto flex items-center gap-1 rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800">
+          <TrendingUp className="size-3.5" /> {showGrowth ? 'Hide growth' : 'Growth'}
+        </button>
         <button onClick={() => preview.mutate()} disabled={preview.isPending}
-          className="ml-auto flex items-center gap-1 rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-800 dark:hover:bg-zinc-800">
+          className="flex items-center gap-1 rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-800 dark:hover:bg-zinc-800">
           <Eye className="size-3.5" /> {preview.isPending ? 'Analysing all matches…' : 'Preview bets'}
         </button>
       </div>
+      {showGrowth && (
+        <GrowthCalculator startingBet={s.starting_bet ?? 1} odds={s.target_odds ?? 5} reinvestPct={s.reinvest_pct}
+          onApply={(v) => update.mutate({ ...v, kind: 'compound', bet_style: 'multi' })} />
+      )}
       {preview.data && <Preview data={preview.data} onOpen={setOpenMatch} />}
       {preview.error && <p className="mt-2 text-xs text-rose-600">{(preview.error as Error).message}</p>}
       {openMatch !== null && <MatchAnalysisDialog matchId={openMatch} onClose={() => setOpenMatch(null)} />}
@@ -241,6 +257,8 @@ function StrategySettings({ s, onSave }: { s: StrategyRow; onSave: (body: Partia
       <NumberField label="Min edge" value={pct(s.min_edge)} step={1} suffix="%" onSave={(v) => onSave({ min_edge: v / 100 })} />
       {s.kind === 'kelly'
         ? <NumberField label="Kelly fraction" value={s.kelly_fraction} step={0.05} onSave={(v) => onSave({ kelly_fraction: v })} />
+        : s.kind === 'compound'
+        ? <NumberField label="Starting bet" value={s.starting_bet ?? 1} step={1} suffix="₹" onSave={(v) => onSave({ starting_bet: v })} />
         : <NumberField label={s.bet_style === 'multi' ? 'Stake per slip' : 'Stake per bet'} value={s.stake_pct} step={0.5} suffix="% of pot" onSave={(v) => onSave({ stake_pct: v })} />}
       <NumberField label="Max stake" value={s.max_stake} step={1} suffix="₹" onSave={(v) => onSave({ max_stake: v })} />
       <NumberField label="Bets per day" value={s.max_bets_per_day} step={1} onSave={(v) => onSave({ max_bets_per_day: v })} />
@@ -261,6 +279,13 @@ function StrategySettings({ s, onSave }: { s: StrategyRow; onSave: (body: Partia
           ))}
         </div>
       </div>
+      <div className="col-span-2 sm:col-span-4">
+        <button onClick={() => window.confirm(`Archive "${s.name}"? It is switched off and hidden; its bets stay in the ledger.`)
+            && onSave({ archived: true, enabled: false })}
+          className="flex items-center gap-1 text-xs text-zinc-500 hover:text-rose-600">
+          <Archive className="size-3" /> Archive this strategy
+        </button>
+      </div>
     </div>
   )
 }
@@ -276,8 +301,14 @@ export default function StrategyControls() {
       queryClient.invalidateQueries({ queryKey: ['ledger'] })
     },
   })
+  const stake = useQuery({ queryKey: ['stake', 'status'], queryFn: api.stakeStatus, refetchInterval: refresh('fast') })
+  const exposure = useQuery({ queryKey: ['exposure'], queryFn: api.exposure, refetchInterval: refresh('normal') })
   const a = automation.data
   const live = (strategies.data ?? []).filter((s) => s.enabled && s.mode !== 'paper')
+  const st = stake.data
+  const currency = st?.limits.currency ?? 'inr'
+  const balance = st?.helper?.balances?.available?.[currency]
+  const vault = st?.helper?.balances?.vault?.[currency]
 
   return (
     <Card>
@@ -297,12 +328,30 @@ export default function StrategyControls() {
           </div>
         }
       />
+      <div className="grid grid-cols-2 gap-3 border-b border-zinc-100 px-5 py-3 text-sm sm:grid-cols-5 dark:border-zinc-800">
+        {[
+          ['Stake wallet', balance === undefined ? (st?.helper?.connected ? '—' : 'helper offline') : rupees(balance),
+            st?.helper?.last_seen ? `read ${new Date(st.helper.last_seen).toLocaleTimeString()}` : 'from your Stake tab'],
+          ['In open Stake bets', exposure.data ? rupees(exposure.data.real.stake) : '…',
+            exposure.data ? `pays ${rupees(exposure.data.real.potential_payout)} if all win` : ''],
+          ['Vault', vault === undefined ? '—' : rupees(vault), 'not used for bets'],
+          ['Per-bet limit', st ? rupees(st.limits.max_bet) : '…', `${st?.bets_today ?? 0}/${st?.limits.max_bets_per_day ?? '…'} real bets today`],
+          ['Test budget left', st ? rupees(st.budget_left) : '…', st ? `${rupees(st.spent_total)} of ${rupees(st.limits.budget)} used` : ''],
+        ].map(([k, v, hint]) => (
+          <div key={k}>
+            <div className="text-xs text-zinc-500 dark:text-zinc-400">{k}</div>
+            <div className="tabular font-medium">{v}</div>
+            <div className="text-xs text-zinc-500 dark:text-zinc-400">{hint}</div>
+          </div>
+        ))}
+      </div>
       <ul className="divide-y divide-zinc-100 dark:divide-zinc-800">
         {(strategies.data ?? []).map((s) => <StrategyRowView key={s.id} s={s} />)}
       </ul>
       <p className="border-t border-zinc-100 px-5 py-3 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
         Every 15 minutes the app settles finished bets and lets switched-on strategies pick new ones from the model's
-        predictions. Paper bets are simulated. Approve and Auto use real money on Stake and stay within your .env caps.
+        predictions. Paper bets are simulated. Approve and Auto use real money on Stake and stay within your .env caps and
+        your Stake wallet balance. Every strategy can bet singles or one multi slip.
       </p>
     </Card>
   )

@@ -503,30 +503,29 @@ min_leg_edge = 0.0              # each leg must be at least fair value by the mo
 target_odds_min = 1.5           # the smallest / largest target you can type on the strategy
 target_odds_max = 1000
 
-# Strategies created the first time the app starts (all off, paper mode). Edit freely.
+# Strategies created when they don't exist yet (all off, paper mode). Every strategy can bet singles
+# or one multi slip (Bet type on the Overview page). Owner's set (2026-11-29): four value strategies
+# and one compounding ladder. Old experiments are archived (hidden; their bets are kept).
+[strategies.starter_defaults]
+bankroll_start = 500.0
+max_stake = 10.0
+
 [[strategies.starters]]
-name = "Steady (flat 2%)"
+name = "Value singles"           # steady: a small fixed share of the pot on every good-value pick
 kind = "flat"
 stake_pct = 2
-reinvest_pct = 0
+reinvest_pct = 50
 min_edge = 0.05
 
 [[strategies.starters]]
-name = "Compounder (flat 2%, reinvest 100%)"
-kind = "flat"
-stake_pct = 2
-reinvest_pct = 100
-min_edge = 0.05
-
-[[strategies.starters]]
-name = "Kelly quarter"
+name = "Kelly value"             # bets more when the model sees more value (quarter Kelly)
 kind = "kelly"
 kelly_fraction = 0.25
 reinvest_pct = 50
 min_edge = 0.07
 
 [[strategies.starters]]
-name = "Value outsiders (20-50%)"
+name = "Underdog value"          # outsiders the model rates higher than the price says (20-50% chances)
 kind = "flat"
 stake_pct = 1
 reinvest_pct = 50
@@ -535,25 +534,31 @@ min_prob = 0.2
 max_prob = 0.5
 
 [[strategies.starters]]
-name = "Treble (3-leg multi)"
+name = "Favourites"              # likely winners (55-85% chances) that are still priced generously
 kind = "flat"
-bet_style = "multi"
-multi_legs = 3
-stake_pct = 1
-reinvest_pct = 100
-min_edge = 0.1
-min_prob = 0.4
+stake_pct = 2
+reinvest_pct = 50
+min_edge = 0.03
+min_prob = 0.55
 max_prob = 0.85
 
 [[strategies.starters]]
-name = "5x multi, compounding"
-kind = "flat"
+name = "Compounder"              # ladder: starting bet, roll winnings into the next bet, back to start on a loss
+kind = "compound"
+starting_bet = 1
 bet_style = "multi"
 target_odds = 5.0
-stake_pct = 2
 reinvest_pct = 100
 min_edge = 0.05
-max_bets_per_day = 1
+max_bets_per_day = 5
+
+# Compounding calculator (Overview -> Compounder -> "Growth").
+[strategies.compound]
+calculator_steps = 8            # steps shown in the "if every bet wins" table
+simulate_bets = 100             # bets per simulated run
+simulate_runs = 2000            # simulated runs
+simulate_seed = 7               # same inputs -> same figures
+default_value = 0.05            # default chance per bet = (1 + this) / odds, i.e. 5% better than the price
 
 [stake]
 # Price refresh: every N minutes the helper re-sends Stake's own tournament request (learned in Learn
