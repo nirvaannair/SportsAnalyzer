@@ -253,3 +253,12 @@ async def reject(mapping_id: int) -> dict[str, Any]:
         mapping.method = ResolutionMethod.MANUAL_OVERRIDE.value
         await session.commit()
     return {"ok": True}
+
+
+@router.get("/results/status")
+async def results_status() -> dict:
+    """Where recent final scores came from (ESPN / Stake / football-data.co.uk) and what is still waiting."""
+    from backend.results import status
+
+    async with AsyncSessionFactory() as session:
+        return await status(session)

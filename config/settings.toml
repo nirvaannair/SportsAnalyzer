@@ -172,6 +172,22 @@ cycle_minutes = 15          # settle bets, run strategies, keep the scraper goin
 refresh_hours = 6           # refresh fixtures and re-predict upcoming matches
 
 # ---------------------------------------------------------------------------------------------
+# Final scores (backend/results.py): fast sources first so bets and mock bets settle within hours.
+# The first source to report a score sets it; later ones are only compared (conflicts are counted).
+# football-data.co.uk later overwrites the row with the full record (shots, corners, closing odds).
+# ---------------------------------------------------------------------------------------------
+[results]
+days_back = 14                  # look for missing results this far back
+espn_final_statuses = ["STATUS_FULL_TIME", "STATUS_FINAL"]
+fdcuk_every_hours = 6           # re-import the current season's results file this often
+stake_operation = "FixturePage_SlugFixture"   # Stake's own fixture-page request (learned in Learn mode)
+stake_after_minutes = 130       # ask Stake for a score this long after kickoff
+stake_every_minutes = 10        # how often the helper is handed a batch of score requests
+stake_batch = 10                # fixtures per batch
+stake_final_match_statuses = ["ended", "aet", "ap"]
+stake_final_fixture_statuses = ["ended", "closed"]
+
+# ---------------------------------------------------------------------------------------------
 # ESPN scraper (Scrapy)
 # ---------------------------------------------------------------------------------------------
 [scraper]

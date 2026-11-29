@@ -62,6 +62,7 @@ from backend.execution.stake_requests import (
 from backend.integrations.base import ProviderRequestContext
 from backend.integrations.postgres_raw_repository import PostgresRawPayloadRepository
 from backend.integrations.raw import RawPayload
+from backend.results import apply_stake_answer, stake_result_requests
 
 router = APIRouter(prefix="/api/stake")
 
@@ -276,10 +277,11 @@ async def heartbeat(body: Heartbeat) -> dict[str, Any]:
                     variables["limit"] = cfg("stake.active_list_limit")  # all open bets, not just the first few
                 bet_list_request = {"operationName": op.operation_name, "query": op.query, "variables": variables}
         price_requests = await _price_requests_if_due(session)
+        result_requests = await stake_result_requests(session)
         await session.commit()
     return {"learn_mode": learn, "execution_enabled": enabled, "poll_seconds": 5,
             "bet_list_request": bet_list_request, "bet_list_every_seconds": 60,
-            "price_requests": price_requests}
+            "price_requests": price_requests, "result_requests": result_requests}
 
 
 async def _price_requests_if_due(session) -> list[dict[str, Any]] | None:
@@ -322,6 +324,20 @@ async def helper_prices(body: PriceAnswer) -> dict[str, Any]:
             "at": datetime.now(UTC).isoformat(), "fixtures": len(fixtures), "outcomes": len(outcomes)})
         await session.commit()
     return {"fixtures": len(fixtures), "outcomes": len(outcomes)}
+
+
+class ResultAnswer(BaseModel):
+    fixture_id: str
+    data: dict[str, Any] | None = None
+
+
+@router.post("/helper/results")
+async def helper_results(body: ResultAnswer) -> dict[str, Any]:
+    """Stake's fixture page for one finished fixture: the final score (read-only; never bets)."""
+    async with AsyncSessionFactory() as session:
+        result = await apply_stake_answer(session, body.fixture_id, _scrub(body.data or {}))
+        await session.commit()
+    return result
 
 
 @router.get("/helper/token")

@@ -327,6 +327,15 @@ const post = <T>(path: string, body?: unknown) =>
     body: body === undefined ? undefined : JSON.stringify(body),
   })
 
+export type ResultsStatus = {
+  recent_by_source: Record<string, number>
+  waiting_for_result: number
+  espn_last?: { at: string } & Record<string, number | string>
+  fdcuk_at?: string
+  stake_last?: { at: string; outcome: string; match_status?: string; fixture_status?: string }
+  stake_counts?: Record<string, number>
+}
+
 export const api = {
   health: () => request<Health>('/api/health'),
   providers: () => request<Provider[]>('/api/providers'),
@@ -403,6 +412,7 @@ export const api = {
   matchPlayers: (id: number) => request<{ home: TeamPlayers; away: TeamPlayers }>(`/api/matches/${id}/players`),
   ledger: (status = '') => request<LedgerBet[]>(`/api/strategies/bets?limit=200${status ? `&status=${status}` : ''}`),
   automation: () => request<Automation>('/api/strategies/automation'),
+  resultsStatus: () => request<ResultsStatus>('/api/results/status'),
   identityReview: () => request<IdentityReview>('/api/identity/review'),
   resolveMapping: (id: number, teamId: number) => post(`/api/identity/${id}/resolve`, { team_id: teamId }),
   rejectMapping: (id: number) => post(`/api/identity/${id}/reject`),

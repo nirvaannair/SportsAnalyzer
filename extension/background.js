@@ -31,6 +31,8 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
         }
         case 'prices':
           return reply({ ok: true, result: await call('/helper/prices', 'POST', message.payload) });
+        case 'results':
+          return reply({ ok: true, result: await call('/helper/results', 'POST', message.payload) });
         case 'bets':
           return reply({ ok: true, result: await call('/helper/bets', 'POST', message.payload) });
         case 'captured':
