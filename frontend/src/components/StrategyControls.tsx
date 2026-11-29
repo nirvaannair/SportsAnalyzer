@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Play, RotateCcw } from 'lucide-react'
+import { Eye, Play, RotateCcw } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { api, type StrategyRow } from '../lib/api'
+import { api, type SlipPreview, type StrategyRow } from '../lib/api'
+import MatchAnalysisDialog from './MatchAnalysis'
 import { Badge, Card, CardHeader } from './ui'
 import { refresh } from '../lib/settings'
 
@@ -35,8 +36,67 @@ function ReinvestSlider({ value, onCommit }: { value: number; onCommit: (v: numb
   )
 }
 
+function Segmented<T extends string>({ value, options, onChange }: {
+  value: T; options: { value: T; label: string; hint: string }[]; onChange: (v: T) => void
+}) {
+  return (
+    <div className="flex rounded-lg border border-zinc-200 p-0.5 text-xs dark:border-zinc-800">
+      {options.map((o) => (
+        <button key={o.value} title={o.hint} onClick={() => o.value !== value && onChange(o.value)}
+          className={`rounded-md px-2.5 py-1 ${value === o.value ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900' : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+const pctText = (v: number) => `${(v * 100).toFixed(1)}%`
+
+/** What the strategy would bet right now: the multi slip or the singles, each match clickable. */
+function Preview({ data, onOpen }: { data: SlipPreview; onOpen: (matchId: number) => void }) {
+  return (
+    <div className="mt-3 rounded-lg border border-zinc-200 p-3 text-sm dark:border-zinc-800">
+      <div className="mb-2 text-xs text-zinc-500 dark:text-zinc-400">
+        Analysed {data.analysed} upcoming matches · {data.priced} with prices · {data.candidates} picks passed the filters
+        {data.target_window && ` · looking for total odds ${data.target_window[0]}–${data.target_window[1]}`}
+      </div>
+      {data.bets.length === 0 && <p className="text-zinc-500">Nothing to bet right now{data.notes.length ? `: ${data.notes.join('; ')}` : ''}.</p>}
+      {data.bets.map((b, i) => (
+        <div key={i} className="mb-3 last:mb-0">
+          {b.type === 'multi' && (
+            <div className="mb-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+              <span className="font-semibold">Multi · {b.legs.length} legs</span>
+              <span>Total odds <b className="tabular">{b.price.toFixed(2)}</b></span>
+              <span>Model chance <b className="tabular">{pctText(b.p)}</b></span>
+              <span className={b.edge > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'}>Value {b.edge > 0 ? '+' : ''}{pctText(b.edge)}</span>
+              <span>Stake ₹{b.stake} → returns ₹{b.returns.toLocaleString('en-IN')}</span>
+            </div>
+          )}
+          <ul className="divide-y divide-zinc-100 dark:divide-zinc-800">
+            {b.legs.map((l) => (
+              <li key={`${l.match_id}-${l.market}`} className="grid grid-cols-[1fr_auto] items-center gap-2 py-1.5 sm:grid-cols-[1fr_9rem_3.5rem_3.5rem_4rem]">
+                <button onClick={() => onOpen(l.match_id)} className="truncate text-left hover:underline" title="Open the match analysis">
+                  <span className="font-medium">{l.pick}</span>
+                  <span className="ml-2 text-xs text-zinc-500">{l.match} · {new Date(l.kickoff_at ?? l.date).toLocaleString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
+                </button>
+                <span className="hidden text-xs text-zinc-500 sm:block">chance {pctText(l.p)} (fair {l.fair_price})</span>
+                <span className="tabular hidden text-right sm:block">{l.price.toFixed(2)}</span>
+                <span className={`tabular hidden text-right text-xs sm:block ${l.edge >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'}`}>{l.edge >= 0 ? '+' : ''}{pctText(l.edge)}</span>
+                <span className="tabular text-right text-xs text-zinc-500">{b.type === 'single' ? `₹${b.stake}` : ''}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function StrategyRowView({ s }: { s: StrategyRow }) {
   const queryClient = useQueryClient()
+  const [openMatch, setOpenMatch] = useState<number | null>(null)
+  const preview = useMutation({ mutationFn: () => api.previewStrategy(s.id) })
   const update = useMutation({
     mutationFn: (body: Parameters<typeof api.updateStrategy>[1]) => api.updateStrategy(s.id, body),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['strategies'] }),
@@ -62,7 +122,8 @@ function StrategyRowView({ s }: { s: StrategyRow }) {
         <div className="min-w-0 flex-1">
           <div className="font-medium">{s.name}</div>
           <div className="text-xs text-zinc-500 dark:text-zinc-400">
-            {s.kind === 'kelly' ? `${s.kelly_fraction}× Kelly` : s.kind === 'multi' ? `${s.multi_legs}-leg multi · ${s.stake_pct}% of pot` : `${s.stake_pct}% of pot per bet`}
+            {s.bet_style === 'multi' ? (s.target_odds ? `multi near ${s.target_odds}× odds · ` : `${s.multi_legs}-leg multi · `) : 'singles · '}
+            {s.kind === 'kelly' ? `${s.kelly_fraction}× Kelly` : `${s.stake_pct}% of pot per ${s.bet_style === 'multi' ? 'slip' : 'bet'}`}
             {' '}· chances {Math.round(s.min_prob * 100)}–{Math.round(s.max_prob * 100)}% · min edge {Math.round(s.min_edge * 100)}%
             · {s.markets.join(', ')} · max {s.max_bets_per_day}/day · stop at −{s.drawdown_stop_pct}%
           </div>
@@ -78,6 +139,37 @@ function StrategyRowView({ s }: { s: StrategyRow }) {
           ))}
         </div>
       </div>
+
+      <div className="mt-3 flex flex-wrap items-end gap-4">
+        <div>
+          <div className="mb-1 text-xs text-zinc-500 dark:text-zinc-400">Bet type</div>
+          <Segmented value={s.bet_style} onChange={(v) => update.mutate({ bet_style: v })} options={[
+            { value: 'singles', label: 'Individual bets', hint: 'One bet per pick' },
+            { value: 'multi', label: 'Multi bet', hint: 'One slip combining several matches' },
+          ]} />
+        </div>
+        {s.bet_style === 'multi' && (
+          <NumberField label="Target total odds (0 = fixed legs)" value={s.target_odds ?? 0} step={0.5} suffix="×"
+            onSave={(v) => update.mutate({ target_odds: v })} />
+        )}
+        {s.bet_style === 'multi' && !s.target_odds && (
+          <NumberField label="Legs" value={s.multi_legs} step={1} onSave={(v) => update.mutate({ multi_legs: v })} />
+        )}
+        <div>
+          <div className="mb-1 text-xs text-zinc-500 dark:text-zinc-400">Stake size</div>
+          <Segmented value={s.kind} onChange={(v) => update.mutate({ kind: v })} options={[
+            { value: 'flat', label: '% of pot', hint: 'A fixed share of the pot: grows as the pot compounds' },
+            { value: 'kelly', label: 'Kelly', hint: 'Sized by how much value the model sees' },
+          ]} />
+        </div>
+        <button onClick={() => preview.mutate()} disabled={preview.isPending}
+          className="ml-auto flex items-center gap-1 rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-800 dark:hover:bg-zinc-800">
+          <Eye className="size-3.5" /> {preview.isPending ? 'Analysing all matches…' : 'Preview bets'}
+        </button>
+      </div>
+      {preview.data && <Preview data={preview.data} onOpen={setOpenMatch} />}
+      {preview.error && <p className="mt-2 text-xs text-rose-600">{(preview.error as Error).message}</p>}
+      {openMatch !== null && <MatchAnalysisDialog matchId={openMatch} onClose={() => setOpenMatch(null)} />}
 
       <div className="mt-3 grid gap-4 sm:grid-cols-2">
         <div>
@@ -146,11 +238,10 @@ function StrategySettings({ s, onSave }: { s: StrategyRow; onSave: (body: Partia
       <NumberField label="Min edge" value={pct(s.min_edge)} step={1} suffix="%" onSave={(v) => onSave({ min_edge: v / 100 })} />
       {s.kind === 'kelly'
         ? <NumberField label="Kelly fraction" value={s.kelly_fraction} step={0.05} onSave={(v) => onSave({ kelly_fraction: v })} />
-        : <NumberField label="Stake per bet" value={s.stake_pct} step={0.5} suffix="% of pot" onSave={(v) => onSave({ stake_pct: v })} />}
+        : <NumberField label={s.bet_style === 'multi' ? 'Stake per slip' : 'Stake per bet'} value={s.stake_pct} step={0.5} suffix="% of pot" onSave={(v) => onSave({ stake_pct: v })} />}
       <NumberField label="Max stake" value={s.max_stake} step={1} suffix="₹" onSave={(v) => onSave({ max_stake: v })} />
       <NumberField label="Bets per day" value={s.max_bets_per_day} step={1} onSave={(v) => onSave({ max_bets_per_day: v })} />
       <NumberField label="Drawdown stop" value={s.drawdown_stop_pct} step={5} suffix="%" onSave={(v) => onSave({ drawdown_stop_pct: v })} />
-      {s.kind === 'multi' && <NumberField label="Legs" value={s.multi_legs} step={1} onSave={(v) => onSave({ multi_legs: v })} />}
       <NumberField label="Starting bankroll" value={s.bankroll_start} step={50} suffix="₹" onSave={(v) => onSave({ bankroll_start: v })} />
       <div className="col-span-2 sm:col-span-4">
         <span className="text-xs text-zinc-500 dark:text-zinc-400">Markets</span>

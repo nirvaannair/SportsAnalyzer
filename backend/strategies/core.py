@@ -178,3 +178,50 @@ def multi_result(leg_results: Iterable[bool | None]) -> bool | None:
     if all(r is True for r in results):
         return True
     return None
+
+
+def build_target_multi(candidates: Iterable[Candidate], target_odds: float, *, tolerance: float,
+                       min_legs: int, max_legs: int, price_step: float, min_edge: float = 0.0) -> Multi | None:
+    """The best slip whose total odds land within `tolerance` of `target_odds`.
+
+    Looks at every candidate (one leg per match at most) and keeps, for each number of legs and each
+    total-odds level (log odds rounded to `price_step`), the combination with the highest chance of
+    winning. Among slips inside the odds window it returns the one with the highest expected value
+    (chance x odds), so a slip that pays a little more or less than the target can still win if the
+    models like it more. None when nothing fits or the best slip's value is below `min_edge`.
+    """
+    import math
+
+    lo, hi = math.log(target_odds * (1 - tolerance)), math.log(target_odds * (1 + tolerance))
+    by_match: dict[int, list[Candidate]] = {}
+    for c in candidates:
+        if c.price > 1 and c.p > 0 and math.log(c.price) <= hi:
+            by_match.setdefault(c.match_id, []).append(c)
+    # state: (legs, odds level) -> (sum log p, legs chosen)
+    states: dict[tuple[int, int], tuple[float, tuple[Candidate, ...]]] = {(0, 0): (0.0, ())}
+    for options in by_match.values():
+        updates: dict[tuple[int, int], tuple[float, tuple[Candidate, ...]]] = {}
+        for (n, level), (logp, legs) in states.items():
+            if n >= max_legs:
+                continue
+            for c in options:
+                new_level = level + round(math.log(c.price) / price_step)
+                if new_level * price_step > hi:
+                    continue
+                key, value = (n + 1, new_level), logp + math.log(c.p)
+                best = updates.get(key) or states.get(key)
+                if best is None or value > best[0]:
+                    updates[key] = (value, (*legs, c))
+        for key, value in updates.items():
+            if key not in states or value[0] > states[key][0]:
+                states[key] = value
+    best_multi: Multi | None = None
+    for (n, _), (_, legs) in states.items():
+        if n < min_legs:
+            continue
+        multi = Multi(legs)
+        if not lo <= math.log(multi.price) <= hi:
+            continue
+        if best_multi is None or multi.p * multi.price > best_multi.p * best_multi.price:
+            best_multi = multi
+    return best_multi if best_multi is not None and best_multi.edge >= min_edge else None

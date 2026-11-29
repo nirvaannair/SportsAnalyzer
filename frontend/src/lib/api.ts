@@ -151,7 +151,8 @@ export type StakeOrder = {
 }
 
 export type StrategyRow = {
-  id: number; name: string; kind: 'flat' | 'kelly' | 'multi'; mode: 'paper' | 'approve' | 'auto'; enabled: boolean
+  id: number; name: string; kind: 'flat' | 'kelly'; mode: 'paper' | 'approve' | 'auto'; enabled: boolean
+  bet_style: 'singles' | 'multi'; target_odds: number | null
   paused_reason: string | null; model: string; bankroll_start: number; reinvest_pct: number; stake_pct: number
   kelly_fraction: number; max_stake: number; min_edge: number; min_price: number; max_price: number
   min_prob: number; max_prob: number; multi_legs: number
@@ -159,6 +160,35 @@ export type StrategyRow = {
   bankroll: { pot: number; available: number; banked: number; open_stakes: number; profit: number;
               drawdown_pct: number; roi: number | null }
   bets: Record<string, number>
+}
+export type SlipLeg = {
+  match_id: number; match: string; home: string; away: string; kickoff_at: string | null; date: string
+  market: string; selection: string; pick: string; p: number; price: number; fair_price: number; edge: number
+  price_source: string
+}
+export type SlipPreview = {
+  strategy: StrategyRow; analysed: number; priced: number; candidates: number; available: number; notes: string[]
+  target_window: [number, number] | null
+  bets: { type: 'single' | 'multi'; legs: SlipLeg[]; price: number; p: number; edge: number; stake: number; returns: number }[]
+}
+export type AnalysisMetric = {
+  group: string; feature: string; label: string; about: string; better: string; digits: number
+  home: number | null; away: number | null; favours: 'home' | 'away' | 'level' | null
+}
+export type FormRow = { date: string; opponent: string; venue: 'H' | 'A'; score: string; result: 'W' | 'D' | 'L' }
+export type NewsRow = { id: number; published_at: string; headline: string; url: string | null; sentiment: number; injury: boolean; mood: 'good' | 'bad' | 'neutral' }
+export type TeamPlayers = { best_xi_impact: number; top: { id: number; name: string; position: string | null; impact: number; minutes: number; goals: number; assists: number }[] } | null
+export type MatchAnalysis = {
+  match: { id: number; date: string; kickoff_at: string | null; status: string; home_goals: number | null; away_goals: number | null; league: string; league_name: string }
+  home: { id: number; name: string }; away: { id: number; name: string }
+  models: { model: string; default: boolean; p_home: number; p_draw: number; p_away: number; p_over25: number | null; p_btts: number | null; exp_home_goals: number | null; exp_away_goals: number | null }[]
+  default_model: string
+  markets: { market: string; selection: string; p: number | null; price: number | null; price_source: string | null; fair_price: number | null; edge: number | null }[]
+  metrics: AnalysisMetric[]; tally: { home: number; away: number; level: number }; metrics_note: string | null
+  form: { home: FormRow[]; away: FormRow[] }
+  h2h: { date: string; home: string; away: string; score: string; winner: 'home' | 'away' | null }[]
+  news: { home: NewsRow[]; away: NewsRow[] }
+  players: { home: TeamPlayers; away: TeamPlayers }
 }
 export type LedgerBet = {
   id: number; strategy: string; match: string; date: string; kickoff_at: string | null; score: string | null
@@ -360,6 +390,8 @@ export const api = {
   updateStrategy: (id: number, body: Partial<StrategyRow> & { resume?: boolean; confirm_real_money?: boolean }) =>
     patch<StrategyRow>(`/api/strategies/${id}`, body),
   runStrategies: () => post('/api/strategies/run'),
+  previewStrategy: (id: number) => post<SlipPreview>(`/api/strategies/${id}/preview`),
+  matchAnalysis: (id: number) => request<MatchAnalysis>(`/api/matches/${id}/analysis`),
   ledger: (status = '') => request<LedgerBet[]>(`/api/strategies/bets?limit=200${status ? `&status=${status}` : ''}`),
   automation: () => request<Automation>('/api/strategies/automation'),
   identityReview: () => request<IdentityReview>('/api/identity/review'),

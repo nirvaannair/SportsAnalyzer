@@ -753,7 +753,10 @@ class Strategy(Base):
     max_price: Mapped[float] = mapped_column(Float, nullable=False, server_default="6")
     min_prob: Mapped[float] = mapped_column(Float, nullable=False, server_default="0")  # confidence band
     max_prob: Mapped[float] = mapped_column(Float, nullable=False, server_default="1")
-    multi_legs: Mapped[int] = mapped_column(Integer, nullable=False, server_default="3")  # for kind="multi"
+    # bet_style: singles (one bet per pick) | multi (one slip of several legs)
+    bet_style: Mapped[str] = mapped_column(String(16), nullable=False, server_default="singles")
+    multi_legs: Mapped[int] = mapped_column(Integer, nullable=False, server_default="3")  # multi without a target
+    target_odds: Mapped[float | None] = mapped_column(Float)  # multi: build the best slip near these total odds
     markets: Mapped[list[str]] = mapped_column(JSONB, nullable=False, server_default='["1x2"]')
     leagues: Mapped[list[str]] = mapped_column(JSONB, nullable=False, server_default="[]")  # [] = all
     max_bets_per_day: Mapped[int] = mapped_column(Integer, nullable=False, server_default="5")

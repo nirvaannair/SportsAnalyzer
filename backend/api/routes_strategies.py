@@ -14,7 +14,7 @@ from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
 from backend.database.models import AppSetting, Match, StakeOrder, Strategy, StrategyBet, Team
 from backend.strategies.core import MARKETS
-from backend.strategies.engine import run_cycle, strategy_bankroll
+from backend.strategies.engine import plan, run_cycle, strategy_bankroll
 
 router = APIRouter(prefix="/api/strategies")
 
@@ -24,7 +24,7 @@ def _json(s: Strategy) -> dict[str, Any]:
     return {c: getattr(s, c) for c in (
         "id", "name", "kind", "mode", "enabled", "paused_reason", "model", "bankroll_start", "reinvest_pct",
         "stake_pct", "kelly_fraction", "max_stake", "min_edge", "min_price", "max_price", "min_prob", "max_prob",
-        "multi_legs", "markets", "leagues",
+        "bet_style", "multi_legs", "target_odds", "markets", "leagues",
         "max_bets_per_day", "drawdown_stop_pct", "created_at")}
 
 
@@ -62,7 +62,8 @@ async def list_strategies() -> list[dict[str, Any]]:
 
 class StrategyFields(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=80)
-    kind: Literal["flat", "kelly", "multi"] | None = None
+    kind: Literal["flat", "kelly"] | None = None  # how stakes are sized (also for multis)
+    bet_style: Literal["singles", "multi"] | None = None
     mode: Literal["paper", "approve", "auto"] | None = None
     enabled: bool | None = None
     bankroll_start: float | None = Field(None, gt=0)
@@ -76,6 +77,7 @@ class StrategyFields(BaseModel):
     min_prob: float | None = Field(None, ge=0, le=1)
     max_prob: float | None = Field(None, ge=0, le=1)
     multi_legs: int | None = Field(None, ge=2, le=6)
+    target_odds: float | None = Field(None, ge=0)  # multi: total odds to aim for; 0 = no target (fixed legs)
     markets: list[str] | None = None
     leagues: list[str] | None = None
     max_bets_per_day: int | None = Field(None, ge=1, le=100)
@@ -88,6 +90,12 @@ def _validate(fields: StrategyFields, current_mode: str | None) -> dict[str, Any
     values = fields.model_dump(exclude_none=True, exclude={"resume", "confirm_real_money"})
     if fields.markets is not None and (not fields.markets or set(fields.markets) - set(MARKETS)):
         raise HTTPException(400, f"Markets must be among {', '.join(MARKETS)}")
+    if fields.target_odds:
+        low, high = cfg("strategies.multi.target_odds_min"), cfg("strategies.multi.target_odds_max")
+        if not low <= fields.target_odds <= high:
+            raise HTTPException(400, f"Target odds must be between {low} and {high}")
+    if fields.target_odds == 0:
+        values["target_odds"] = None
     if fields.leagues is not None and set(fields.leagues) - set(LEAGUES_BY_CODE):
         raise HTTPException(400, "Unknown league code")
     if fields.mode in ("approve", "auto") and fields.mode != current_mode and not fields.confirm_real_money:
@@ -115,7 +123,10 @@ async def update_strategy(strategy_id: int, fields: StrategyFields) -> dict[str,
         strategy = await session.get(Strategy, strategy_id)
         if strategy is None:
             raise HTTPException(404, "Strategy not found")
-        for key, value in _validate(fields, strategy.mode).items():
+        values = _validate(fields, strategy.mode)
+        if fields.target_odds == 0:
+            strategy.target_odds = None
+        for key, value in values.items():
             setattr(strategy, key, value)
         if fields.resume:
             strategy.paused_reason = None
@@ -161,3 +172,55 @@ async def automation() -> dict[str, Any]:
     async with AsyncSessionFactory() as session:
         row = await session.get(AppSetting, "automation")
     return row.value if row else {}
+
+
+_SELECTION_LABEL = {("1x2", "home"): "{home} to win", ("1x2", "draw"): "Draw", ("1x2", "away"): "{away} to win",
+                    ("ou25", "over"): "Over 2.5 goals", ("ou25", "under"): "Under 2.5 goals",
+                    ("btts", "yes"): "Both teams score", ("btts", "no"): "Not both teams score"}
+
+
+async def _leg_details(session, legs: list) -> list[dict[str, Any]]:
+    home, away = aliased(Team), aliased(Team)
+    ids = [c.match_id for c in legs]
+    rows = {m.id: (m, h, a) for m, h, a in (await session.execute(
+        select(Match, home.name, away.name).join(home, home.id == Match.home_team_id)
+        .join(away, away.id == Match.away_team_id).where(Match.id.in_(ids)))).all()}
+    out = []
+    for c in legs:
+        m, h, a = rows[c.match_id]
+        out.append({"match_id": c.match_id, "match": f"{h} v {a}", "home": h, "away": a,
+                    "kickoff_at": m.kickoff_at, "date": m.match_date, "market": c.market, "selection": c.selection,
+                    "pick": _SELECTION_LABEL[(c.market, c.selection)].format(home=h, away=a),
+                    "p": round(c.p, 4), "price": c.price, "fair_price": round(1 / c.p, 2),
+                    "edge": round(c.edge, 4), "price_source": c.price_source})
+    return out
+
+
+@router.post("/{strategy_id}/preview")
+async def preview(strategy_id: int) -> dict[str, Any]:
+    """What the strategy would bet right now, without placing anything (also works while it is off)."""
+    async with AsyncSessionFactory() as session:
+        strategy = await session.get(Strategy, strategy_id)
+        if strategy is None:
+            raise HTTPException(404, "Strategy not found")
+        planned = await plan(session, strategy)
+        bets = []
+        for item in planned["bets"]:
+            if "multi" in item:
+                m = item["multi"]
+                legs = await _leg_details(session, list(m.legs))
+                bets.append({"type": "multi", "legs": legs, "price": m.price, "p": round(m.p, 4),
+                             "edge": round(m.edge, 4), "stake": item["stake"],
+                             "returns": round(item["stake"] * m.price, 2)})
+            else:
+                c = item["single"]
+                legs = await _leg_details(session, [c])
+                bets.append({"type": "single", "legs": legs, "price": c.price, "p": round(c.p, 4),
+                             "edge": round(c.edge, 4), "stake": item["stake"],
+                             "returns": round(item["stake"] * c.price, 2)})
+    tol = cfg("strategies.multi.target_tolerance")
+    return {"strategy": _json(strategy), "analysed": planned["analysed"], "priced": planned["priced"],
+            "candidates": planned["candidates"], "available": planned["available"], "notes": planned["notes"],
+            "target_window": [round(strategy.target_odds * (1 - tol), 2), round(strategy.target_odds * (1 + tol), 2)]
+            if strategy.bet_style == "multi" and strategy.target_odds else None,
+            "bets": bets}

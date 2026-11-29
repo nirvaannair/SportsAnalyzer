@@ -1,6 +1,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import MatchAnalysisDialog from '../components/MatchAnalysis'
 import { Badge, Card, CardHeader, PageHeader } from '../components/ui'
 import { api, type MatchRow } from '../lib/api'
 import { leagues } from '../lib/settings'
@@ -110,6 +111,7 @@ export default function Matches() {
   const [league, setLeague] = useState(() => leagues()[0]?.code ?? '')
   const [season, setSeason] = useState<number | null>(null)
   const [page, setPage] = useState(0)
+  const [openMatch, setOpenMatch] = useState<number | null>(null)
 
   const seasons = competitions.data?.find((c) => c.code === league)?.seasons ?? []
   const activeSeason = season ?? seasons[0]?.start_year ?? null
@@ -130,7 +132,7 @@ export default function Matches() {
     <>
       <PageHeader
         title="Matches"
-        description="Model predictions (made before each match, from football data only) next to the bookmakers' prices."
+        description="Model predictions (made before each match, from football data only) next to the bookmakers' prices. Click a match for the full analysis."
         actions={
           <div className="flex gap-2">
             <Select value={league} onChange={(v) => { setLeague(v); setSeason(null) }}>
@@ -171,7 +173,8 @@ export default function Matches() {
           </thead>
           <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
             {(matches.data?.items ?? []).map((m) => (
-              <tr key={m.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40">
+              <tr key={m.id} onClick={() => setOpenMatch(m.id)} title="Click for the full match analysis"
+                className="cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800/40">
                 <td className="tabular whitespace-nowrap px-5 py-2.5 text-zinc-500 dark:text-zinc-400">
                   {new Date(m.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
                 </td>
@@ -224,6 +227,7 @@ export default function Matches() {
           </div>
         )}
       </Card>
+      {openMatch !== null && <MatchAnalysisDialog matchId={openMatch} onClose={() => setOpenMatch(null)} />}
     </>
   )
 }
