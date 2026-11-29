@@ -188,7 +188,6 @@ export type MatchAnalysis = {
   form: { home: FormRow[]; away: FormRow[] }
   h2h: { date: string; home: string; away: string; score: string; winner: 'home' | 'away' | null }[]
   news: { home: NewsRow[]; away: NewsRow[] }
-  players: { home: TeamPlayers; away: TeamPlayers }
 }
 export type LedgerBet = {
   id: number; strategy: string; match: string; date: string; kickoff_at: string | null; score: string | null
@@ -392,6 +391,7 @@ export const api = {
   runStrategies: () => post('/api/strategies/run'),
   previewStrategy: (id: number) => post<SlipPreview>(`/api/strategies/${id}/preview`),
   matchAnalysis: (id: number) => request<MatchAnalysis>(`/api/matches/${id}/analysis`),
+  matchPlayers: (id: number) => request<{ home: TeamPlayers; away: TeamPlayers }>(`/api/matches/${id}/players`),
   ledger: (status = '') => request<LedgerBet[]>(`/api/strategies/bets?limit=200${status ? `&status=${status}` : ''}`),
   automation: () => request<Automation>('/api/strategies/automation'),
   identityReview: () => request<IdentityReview>('/api/identity/review'),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import Counter, defaultdict
 from typing import Any
@@ -17,7 +18,7 @@ from backend.models.data import load_lineups, load_matches
 from backend.models.players import PlayerRatings, player_features
 
 router = APIRouter(prefix="/api/players")
-_cache: dict[str, Any] = {"at": 0.0, "table": None}
+_cache: dict[str, Any] = {"at": 0.0, "table": None, "task": None}
 
 
 
@@ -35,9 +36,26 @@ def position_group(code: str | None) -> str | None:
 
 
 async def _table() -> pd.DataFrame:
-    """One row per player with ratings and totals. Recomputed at most every 10 minutes."""
-    if _cache["table"] is not None and time.monotonic() - _cache["at"] < cfg("players.cache_seconds"):
+    """One row per player with ratings and totals.
+
+    Rebuilding replays every lineup (minutes of CPU), so once a table exists it is served straight away
+    and refreshed in the background when older than players.cache_seconds; the automation loop keeps
+    it warm. Only the very first call waits."""
+    if _cache["table"] is not None:
+        if time.monotonic() - _cache["at"] >= cfg("players.cache_seconds"):
+            refresh_in_background()
         return _cache["table"]
+    return await refresh_table()
+
+
+def refresh_in_background() -> None:
+    task = _cache["task"]
+    if task is None or task.done():
+        _cache["task"] = asyncio.create_task(refresh_table())
+
+
+async def refresh_table() -> pd.DataFrame:
+    """Rebuild the player table (database reads here, the heavy maths in a worker thread)."""
     async with AsyncSessionFactory() as session:
         matches = await load_matches(session)
         lineups, goals = await load_lineups(session)
@@ -55,7 +73,13 @@ async def _table() -> pd.DataFrame:
         league_of_team = dict((await session.execute(
             select(Match.home_team_id, Competition.code).join(Competition, Competition.id == Match.competition_id)
             .order_by(Match.match_date))).all())  # latest league each team played in
+    table = await asyncio.to_thread(_build_table, matches, lineups, goals, names, teams, positions, scored,
+                                    assists, league_of_team)
+    _cache.update(at=time.monotonic(), table=table)
+    return table
 
+
+def _build_table(matches, lineups, goals, names, teams, positions, scored, assists, league_of_team) -> pd.DataFrame:
     ratings = PlayerRatings()
     player_features(matches, lineups, goals, ratings)
     usual: dict[int, Counter] = defaultdict(Counter)
@@ -89,7 +113,6 @@ async def _table() -> pd.DataFrame:
         club_active = club_latest >= latest - pd.Timedelta(days=cfg("players.active_club_days"))
         table["current"] = recent_for_club & club_active
         table["last_played"] = table["last_played"].dt.date.astype(str)
-    _cache.update(at=time.monotonic(), table=table)
     return table
 
 

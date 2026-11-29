@@ -129,6 +129,20 @@ function Players({ data }: { data: TeamPlayers }) {
   )
 }
 
+function PlayersSection({ a }: { a: Analysis }) {
+  const q = useQuery({ queryKey: ['analysis-players', a.match.id], queryFn: () => api.matchPlayers(a.match.id) })
+  return (
+    <Section title="Most influential players (with/without impact)">
+      {q.data ? (
+        <div className="grid gap-6 sm:grid-cols-2">
+          <div><div className="mb-2 text-sm font-medium">{a.home.name}</div><Players data={q.data.home} /></div>
+          <div><div className="mb-2 text-sm font-medium">{a.away.name}</div><Players data={q.data.away} /></div>
+        </div>
+      ) : <p className="text-sm text-zinc-500">{q.error ? (q.error as Error).message : 'Loading player ratings…'}</p>}
+    </Section>
+  )
+}
+
 function Body({ a }: { a: Analysis }) {
   const main = a.models.find((m) => m.default) ?? a.models[0]
   const groups = [...new Set(a.metrics.map((m) => m.group))]
@@ -240,12 +254,7 @@ function Body({ a }: { a: Analysis }) {
         ) : <p className="text-sm text-zinc-500">They haven't met in the data we hold.</p>}
       </Section>
 
-      <Section title="Most influential players (with/without impact)">
-        <div className="grid gap-6 sm:grid-cols-2">
-          <div><div className="mb-2 text-sm font-medium">{a.home.name}</div><Players data={a.players.home} /></div>
-          <div><div className="mb-2 text-sm font-medium">{a.away.name}</div><Players data={a.players.away} /></div>
-        </div>
-      </Section>
+      <PlayersSection a={a} />
 
       <Section title="Latest news">
         <div className="grid gap-6 sm:grid-cols-2">

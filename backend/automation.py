@@ -36,6 +36,7 @@ async def _save(state: dict[str, Any]) -> None:
 
 
 async def refresh_fixtures_and_predictions() -> dict[str, Any]:
+    from backend.api.routes_players import refresh_table
     from backend.ingestion.fdcuk import import_fixtures
     from backend.pipeline import predict_and_store
 
@@ -43,7 +44,8 @@ async def refresh_fixtures_and_predictions() -> dict[str, Any]:
     async with AsyncSessionFactory() as session:
         predicted = await predict_and_store(session, date.today())
         await session.commit()
-    return {"fixtures": sum(counts.values()), "predicted": predicted}
+    players = await refresh_table()  # keeps the Players page and match analysis window fast
+    return {"fixtures": sum(counts.values()), "predicted": predicted, "players": int(len(players))}
 
 
 async def strategy_cycle() -> dict[str, Any]:
