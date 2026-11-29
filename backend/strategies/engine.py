@@ -51,6 +51,9 @@ from backend.strategies.core import (
 )
 
 REAL_MODES = ("approve", "auto")
+# One strategy cycle at a time: the 15-minute loop and the dashboard's "Run cycle now" button
+# share this lock, so the same bet can never be created twice.
+CYCLE_LOCK = asyncio.Lock()
 
 
 # ----------------------------------------------------------------------------- inputs
@@ -286,6 +289,7 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
         return {"created": 0, "skipped": "disabled" if not strategy.enabled else "paused"}
     planned = await plan(session, strategy)
     real, notes, created = planned["real"], list(planned["notes"]), 0
+    decisions: list[dict[str, Any]] = []  # what it chose and what became of it (Autopilot page)
     for item in planned["bets"]:
         stake = item["stake"]
         if "multi" in item:
@@ -302,6 +306,12 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
                               mode=strategy.mode, p_model=c.p, price=c.price, price_source=c.price_source,
                               edge=round(c.edge, 4), stake=stake)
             outcome_ids, first = [c.outcome_id], c.match_id
+        chosen = item["multi"] if "multi" in item else item["single"]
+        decision = {"type": "multi" if "multi" in item else "single",
+                    "legs": [_leg_json(c) for c in (chosen.legs if "multi" in item else [chosen])],
+                    "price": round(chosen.price, 3), "p": round(chosen.p, 4), "edge": round(chosen.edge, 4),
+                    "stake": stake, "order_id": None, "result": "paper bet recorded"}
+        decisions.append(decision)
         if real:
             outcomes = [(await session.execute(select(StakeOutcome).where(
                 StakeOutcome.outcome_id == o))).scalar_one() for o in outcome_ids]
@@ -311,12 +321,17 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
                                                  auto_approve=strategy.mode == "auto", match_id=first)
             except GuardrailError as exc:
                 notes.append(str(exc))
+                decision["result"] = f"blocked: {exc}"
                 continue
             bet.stake_order_id = order.id
+            decision["order_id"] = order.id
+            decision["result"] = ("sent to the Stake helper queue" if strategy.mode == "auto"
+                                  else "waiting for your approval on the Stake page")
         session.add(bet)
         created += 1
     await session.flush()
-    return {"created": created, "candidates": planned["candidates"], "analysed": planned["analysed"], "notes": notes}
+    return {"created": created, "candidates": planned["candidates"], "analysed": planned["analysed"],
+            "priced": planned["priced"], "notes": notes, "decisions": decisions}
 
 
 async def apply_drawdown_stop(session: AsyncSession, strategy: Strategy) -> bool:
@@ -328,13 +343,24 @@ async def apply_drawdown_stop(session: AsyncSession, strategy: Strategy) -> bool
     return False
 
 
-async def run_cycle(session: AsyncSession) -> dict[str, Any]:
+async def run_cycle(session: AsyncSession, trigger: str = "automation") -> dict[str, Any]:
+    async with CYCLE_LOCK:
+        report = await _run_cycle(session)
+        from backend.autopilot import record
+
+        await record(session, report, trigger)
+        return report
+
+
+async def _run_cycle(session: AsyncSession) -> dict[str, Any]:
     settled = await settle(session)
     strategies = (await session.execute(select(Strategy).order_by(Strategy.id))).scalars().all()
     report: dict[str, Any] = {"settled": settled, "strategies": {}}
     for strategy in strategies:
         paused_now = await apply_drawdown_stop(session, strategy)
         result = await generate(session, strategy)
+        result.update(id=strategy.id, mode=strategy.mode, enabled=strategy.enabled, bet_style=strategy.bet_style,
+                      model=strategy.model)
         if paused_now:
             result["paused"] = strategy.paused_reason
         report["strategies"][strategy.name] = result

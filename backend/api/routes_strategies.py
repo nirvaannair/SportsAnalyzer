@@ -138,9 +138,18 @@ async def update_strategy(strategy_id: int, fields: StrategyFields) -> dict[str,
 async def run_now() -> dict[str, Any]:
     async with AsyncSessionFactory() as session:
         await _ensure_defaults(session)
-        report = await run_cycle(session)
+        report = await run_cycle(session, trigger="button")
         await session.commit()
     return report
+
+
+@router.get("/autopilot")
+async def autopilot() -> dict[str, Any]:
+    """Every recent cycle: what each strategy analysed, picked and did; and the real orders' journey."""
+    from backend.autopilot import view
+
+    async with AsyncSessionFactory() as session:
+        return await view(session)
 
 
 @router.get("/bets")

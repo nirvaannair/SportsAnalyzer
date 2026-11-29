@@ -336,6 +336,30 @@ export type ResultsStatus = {
   stake_counts?: Record<string, number>
 }
 
+export type AutopilotLeg = {
+  match_id: number; market: string; selection: string; p: number; price: number; price_source: string
+  match: string; pick: string; kickoff_at: string | null; score: string | null
+}
+export type AutopilotDecision = {
+  type: 'multi' | 'single'; legs: AutopilotLeg[]; price: number; p: number; edge: number; stake: number
+  order_id: number | null; order_status?: string | null; result: string
+}
+export type AutopilotStrategy = {
+  id: number; name: string; mode: string; enabled: boolean; model: string | null
+  analysed: number | null; priced: number | null; candidates: number | null; created: number
+  reason: string; decisions: AutopilotDecision[]
+}
+export type AutopilotOrder = {
+  id: number; created_at: string; source: string; strategy: string | null; kind: string; description: string
+  amount: number; currency: string; status: string; status_detail: string | null; price: number | null
+  legs: AutopilotLeg[] | null; bet_status: string | null; profit: number | null
+}
+export type AutopilotView = {
+  log: { at: string; trigger: string; settled: number; strategies: AutopilotStrategy[] }[]
+  orders: AutopilotOrder[]
+  next_cycle_at: string | null
+}
+
 export const api = {
   health: () => request<Health>('/api/health'),
   providers: () => request<Provider[]>('/api/providers'),
@@ -405,6 +429,7 @@ export const api = {
   updateStrategy: (id: number, body: Partial<StrategyRow> & { resume?: boolean; confirm_real_money?: boolean }) =>
     patch<StrategyRow>(`/api/strategies/${id}`, body),
   runStrategies: () => post('/api/strategies/run'),
+  autopilot: () => request<AutopilotView>('/api/strategies/autopilot'),
   previewStrategy: (id: number) => post<SlipPreview>(`/api/strategies/${id}/preview`),
   valueBets: (f: { model: string; market: string; league: string; source: string; min_edge: string }) =>
     request<ValueBets>(`/api/value?${new URLSearchParams(Object.entries(f).filter(([, v]) => v !== ''))}`),

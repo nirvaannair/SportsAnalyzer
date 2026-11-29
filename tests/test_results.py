@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 
-from backend.database.models import Competition, Match, ProviderEntityMapping, ScrapedItem, Season, Team
+from backend.database.models import (
+    Competition,
+    Match,
+    ProviderEntityMapping,
+    ScrapedItem,
+    Season,
+    Team,
+)
 from backend.identity.mappings import MappingStatus
 from backend.results import apply_espn_results, apply_result, parse_stake_result
 

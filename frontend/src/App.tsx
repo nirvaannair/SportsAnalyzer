@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import {
-  Brain, Bug, CalendarDays, FlaskConical, Database, GitMerge, GraduationCap, LayoutDashboard,
+  Bot, Brain, Bug, CalendarDays, FlaskConical, Database, GitMerge, GraduationCap, LayoutDashboard,
   Newspaper, Power, Receipt, Settings, Sparkles, Users, Wallet,
 } from 'lucide-react'
 import type { ComponentType } from 'react'
@@ -8,6 +8,7 @@ import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import { GUIDE_RAIL_ID } from './components/Guide'
 import { StatusDot } from './components/ui'
 import { api } from './lib/api'
+import Autopilot from './pages/Autopilot'
 import DataSources from './pages/DataSources'
 import ForwardTest from './pages/ForwardTest'
 import IdentityReview from './pages/IdentityReview'
@@ -38,6 +39,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
     section: 'Betting',
     items: [
       { to: '/', label: 'Overview', icon: LayoutDashboard },
+      { to: '/autopilot', label: 'Autopilot', icon: Bot },
       { to: '/matches', label: 'Matches', icon: CalendarDays },
       { to: '/value', label: 'Value bets', icon: Sparkles },
       { to: '/ledger', label: 'Bet ledger', icon: Receipt },
@@ -152,6 +154,7 @@ export default function App() {
         <div className="w-full min-w-0 max-w-6xl">
           <Routes>
             <Route path="/" element={<Overview />} />
+            <Route path="/autopilot" element={<Autopilot />} />
             <Route path="/sources" element={<DataSources />} />
             <Route path="/matches" element={<Matches />} />
             <Route path="/value" element={<ValueBets />} />
