@@ -237,6 +237,8 @@ mood_positive_above = 0.15      # Team news page: mood labels
 mood_negative_below = -0.15
 spiders = ["espn_news", "rss_news"]   # news spiders the automation runs every `every_minutes`
 vader_languages = ["en"]       # VADER (general sentiment model) only understands English
+# Link parameters that only track where a reader came from; ignored when spotting the same story in two feeds
+tracking_params = ["utm_", "at_", "ito", "cmpid", "ns_", "ocid", "src", "ref"]
 # How ESPN's own news feed appears on the Team news page (RSS feeds carry their own label below)
 espn_source = { name = "espn", label = "ESPN", language = "en", country = "International", league = "" }
 
