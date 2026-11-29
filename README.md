@@ -325,6 +325,18 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
 - `GET /api/results/status` (scores per source over the last 2 weeks, matches still waiting); **Results** line on the
   Overview System card. Tests: `tests/test_results.py`.
 
+### Autopilot page: see what the automatic betting does (2026-11-29)
+- The owner couldn't see where the analysis happens or what bets are made. **Autopilot** (`/autopilot`, second item
+  in the sidebar) shows, for the latest cycle and the last day of cycles (`autopilot.history_cycles`): per strategy,
+  how many upcoming matches were analysed, how many have prices, how many picks passed its filters, the slip it chose
+  (legs with team names, kickoff, price, model chance, value, stake, returns) and, in one plain sentence, why it bet
+  or didn't (switched off, daily limit, no slip near the target odds, blocked by a limit...). Below that: every real
+  Stake order with its status (waiting for approval -> queued for the helper -> sent -> placed / failed) and the
+  bet's result, and a **Run cycle now** button.
+- Backend: `backend/autopilot.py` (`record` after every `run_cycle`, `view` for `GET /api/strategies/autopilot`);
+  `run_cycle` now holds `CYCLE_LOCK`, so the button and the 15-minute loop never run at the same time (no double bets).
+  Tests: `tests/test_autopilot.py`.
+
 ### Next steps (in order)
 0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.5**, loaded from
    `C:\Users\Nirvaan\Desktop\SportsAnalyzer\extension`) and keep a logged-in Stake tab open. Until then, Stake

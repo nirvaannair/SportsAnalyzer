@@ -489,6 +489,11 @@ default_model = "blend"
 # Multi bets ("Bet type: multi" on a strategy). With a target-odds value the app searches every
 # analysed upcoming match for the slip whose total odds land near the target and that the models
 # rate best (highest chance x odds); without one it builds a slip of a fixed number of legs.
+# Autopilot page: what every strategy cycle analysed, picked and did.
+[autopilot]
+history_cycles = 96             # cycles kept (96 x 15 min = one day)
+orders_shown = 40               # latest real orders listed
+
 [strategies.multi]
 target_tolerance = 0.15         # accept total odds within ±15% of the target (5 -> 4.25 to 5.75)
 min_legs = 2
