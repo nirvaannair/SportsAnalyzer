@@ -3,18 +3,24 @@
 // learned, and, ONLY if execution is switched on in the dashboard, asks for the next bet
 // you approved and places it from this tab, using this tab's own logged-in session.
 
-const VERSION = '0.1.5';
+const VERSION = '0.1.6';
 const MARK = '__sportsanalyzer__';
 const POLL_MS = 5000;
+const REQUEST_TIMEOUT_MS = 30000; // a request that hangs (e.g. the app restarting) is given up after this
+const WATCHDOG_MS = 180000; // a tick stuck longer than this is abandoned so the helper never freezes
 const BALANCES = `query UserBalances { user { id balances { available { amount currency } vault { amount currency } } } }`;
 
 let learnMode = false;
 let busy = false;
+let busySince = 0;
 let captured = { operations: [], responses: [] };
 let hookStats = null; // what the in-page listener has noticed (counts only)
 let lastBetList = 0; // when your Stake bets were last refreshed
 
-const send = (message) => new Promise((resolve) => chrome.runtime.sendMessage(message, resolve));
+const send = (message) => Promise.race([
+  new Promise((resolve) => chrome.runtime.sendMessage(message, resolve)),
+  new Promise((resolve) => setTimeout(() => resolve({ ok: false, error: 'timeout' }), REQUEST_TIMEOUT_MS)),
+]);
 
 function cookie(name) {
   const match = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
@@ -31,6 +37,7 @@ async function accessToken() {
 async function graphql(body) {
   const { token } = await accessToken();
   const response = await fetch(`${location.origin}/_api/graphql`, {
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     method: 'POST',
     credentials: 'include',
     headers: { 'content-type': 'application/json', ...(token ? { 'x-access-token': token } : {}) },
@@ -159,8 +166,9 @@ async function placeNext() {
 }
 
 async function tick() {
-  if (busy) return;
+  if (busy && Date.now() - busySince < WATCHDOG_MS) return;
   busy = true;
+  busySince = Date.now();
   try {
     let bal = null;
     let error = null;

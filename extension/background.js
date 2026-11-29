@@ -7,6 +7,7 @@ const HEADERS = { 'Content-Type': 'application/json', 'X-Requested-By': 'sportsa
 
 async function call(path, method = 'GET', body) {
   const response = await fetch(API + path, {
+    signal: AbortSignal.timeout(20000), // the app restarting must not leave a request hanging forever
     method,
     headers: HEADERS,
     body: body === undefined ? undefined : JSON.stringify(body),
