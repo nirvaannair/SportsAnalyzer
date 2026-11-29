@@ -175,7 +175,7 @@ async def growth(starting_bet: float = 1.0, odds: float = 5.0, reinvest_pct: flo
     if wallet is None:
         async with AsyncSessionFactory() as session:
             wallet = await stake_wallet(session)
-        wallet = wallet if wallet is not None else cfg("strategies.starter_defaults.bankroll_start")
+        wallet = round(wallet, 2) if wallet is not None else cfg("strategies.starter_defaults.bankroll_start")
     c = cfg("strategies.compound")
     return {
         "starting_bet": starting_bet, "odds": odds, "reinvest_pct": reinvest_pct, "chance": chance,
