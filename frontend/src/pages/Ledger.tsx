@@ -79,7 +79,7 @@ export default function Ledger() {
                       {b.legs && (
                         <ul className="mt-1 space-y-0.5 text-xs text-zinc-500 dark:text-zinc-400">
                           {b.legs.map((leg, i) => (
-                            <li key={i}>match #{leg.match_id} · {SELECTION_LABEL[leg.selection] ?? leg.selection} @ {leg.price.toFixed(2)}</li>
+                            <li key={i}>{leg.match ?? `match #${leg.match_id}`} · {SELECTION_LABEL[leg.selection] ?? leg.selection} @ {leg.price.toFixed(2)}{leg.score ? ` · ${leg.score}` : ''}</li>
                           ))}
                         </ul>
                       )}
