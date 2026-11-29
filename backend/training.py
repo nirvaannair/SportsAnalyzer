@@ -238,7 +238,6 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
     feats = apply_feature_groups(all_feats, feature_groups)
     finished = matches[matches["status"] == "finished"][["match_id", "home_goals", "away_goals", "season", "league"]]
     upcoming = upcoming_rows(feats, pd.Timestamp(as_of))
-    await asyncio.to_thread(save_live_features, upcoming)
     results["data"] = {"matches": int(len(matches)), "training_rows": int(len(training_rows(feats))),
                        "features": len(FEATURE_COLUMNS), "upcoming": int(len(upcoming)),
                        "matches_with_lineups": int(lineups["match_id"].nunique()) if not lineups.empty else 0,
@@ -364,6 +363,7 @@ async def ml_live_predictions(matches: pd.DataFrame, as_of: date,
         return {}
     feats = await asyncio.to_thread(build_features, matches, lineups, goal_events, news, team_stats, injuries)
     upcoming = upcoming_rows(feats, pd.Timestamp(as_of))
+    await asyncio.to_thread(save_live_features, upcoming)  # for the match analysis window
     out: dict[str, pd.DataFrame] = {}
     autos = []
     for family in saved:

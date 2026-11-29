@@ -67,3 +67,26 @@ def test_compare_skips_missing_metrics():
     rows = compare({"home_elo": 1600.0, "away_elo": 1500.0, "home_att": float("nan"), "away_att": float("nan")})
     assert [r["feature"] for r in rows] == ["elo"]
     assert rows[0]["favours"] == "home"
+
+
+def test_live_features_round_trip(tmp_path, monkeypatch):
+    import pandas as pd
+
+    from backend import training
+    from backend.api import routes_analysis
+
+    monkeypatch.setattr(training, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(routes_analysis, "PROJECT_ROOT", tmp_path)
+    training.save_live_features(pd.DataFrame({"match_id": [7], "home_elo": [1600.0], "away_elo": [1500.0]}))
+    frame = routes_analysis.live_features()
+    row = frame[frame["match_id"] == 7].iloc[0].to_dict()
+    assert compare(row)[0]["favours"] == "home"
+
+
+def test_live_predictions_save_the_inputs():
+    import inspect
+
+    from backend import training
+
+    assert "save_live_features" in inspect.getsource(training.ml_live_predictions)
+    assert "save_live_features" not in inspect.getsource(training._train)  # training rows are blanked
