@@ -22,6 +22,7 @@ import Training from './pages/Training'
 import Overview from './pages/Overview'
 import Players from './pages/Players'
 import Placeholder from './pages/Placeholder'
+import ValueBets from './pages/ValueBets'
 import { refresh } from './lib/settings'
 
 type NavItem = {
@@ -38,7 +39,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
     items: [
       { to: '/', label: 'Overview', icon: LayoutDashboard },
       { to: '/matches', label: 'Matches', icon: CalendarDays },
-      { to: '/value', label: 'Value bets', icon: Sparkles, phase: 4, blurb: 'Opportunities ranked by edge and confidence, with approve and reject for approve-mode strategies.' },
+      { to: '/value', label: 'Value bets', icon: Sparkles },
       { to: '/ledger', label: 'Bet ledger', icon: Receipt },
       { to: '/stake', label: 'Stake', icon: Wallet },
     ],
@@ -153,6 +154,7 @@ export default function App() {
             <Route path="/" element={<Overview />} />
             <Route path="/sources" element={<DataSources />} />
             <Route path="/matches" element={<Matches />} />
+            <Route path="/value" element={<ValueBets />} />
             <Route path="/models" element={<Models />} />
             <Route path="/forward" element={<ForwardTest />} />
             <Route path="/training" element={<Training />} />

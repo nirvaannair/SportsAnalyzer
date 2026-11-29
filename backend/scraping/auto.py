@@ -106,30 +106,40 @@ async def cycle(session: AsyncSession, today: date | None = None) -> dict[str, A
         if due and not any(r.status in ACTIVE for r in news):
             report[spider] = f"run #{await _launch(spider, {})}"
 
-    active = [r for r in runs if r.status in ACTIVE and r.spider == "espn_matches"]
-    if active:
+    matches_runs = [r for r in runs if r.spider == "espn_matches"]
+    active = [r for r in matches_runs if r.status in ACTIVE]
+    if any(r.status == "running" for r in active):
         last = _last_load.get("espn")
-        if active[0].status == "running" and (last is None or datetime.now(UTC) - last >= timedelta(minutes=cfg("scraper.load_every_minutes"))):
+        if last is None or datetime.now(UTC) - last >= timedelta(minutes=cfg("scraper.load_every_minutes")):
             from backend.scraping.loaders import load_espn
 
             _last_load["espn"] = datetime.now(UTC)
             loaded = await load_espn(session)
             report["loaded_while_running"] = {k: v for k, v in loaded.items() if k in ("loaded", "waiting_for_links", "skipped")}
-        return {**report, "scraper": f"run #{active[0].id} {active[0].status}"}
 
-    finished = [r for r in runs if r.status == "finished" and r.spider == "espn_matches"]
-    todo = [(a, b) for a, b in backfill_chunks(today) if not any(_covers(r, a, b) for r in finished)]
-    if todo:
-        start, end = todo[0]
-        run_id = await _start(start, end)
-        action = f"history backfill {start} to {end} as run #{run_id} (newest first)"
+    actions = []
+    # 1. Recent results and upcoming fixtures come first and run alongside the history backfill:
+    #    bets, mock bets and the models' corrections all wait on yesterday's scores.
+    recent = [r for r in matches_runs if not _is_backfill(r)]
+    if not any(r.status in ACTIVE for r in recent):
+        last_recent = max((r.created_at for r in recent), default=None)
+        if last_recent is None or datetime.now(UTC) - last_recent >= timedelta(hours=cfg("scraper.recent_every_hours")):
+            run_id = await _start(today - timedelta(days=cfg("scraper.recent_days_back")),
+                                  today + timedelta(days=cfg("scraper.recent_days_ahead")))
+            actions.append(f"run #{run_id}: recent results and upcoming matches")
     else:
-        last_recent = max((r.created_at for r in runs if r.spider == "espn_matches" and not _is_backfill(r)),
-                          default=None)
-        if last_recent and datetime.now(UTC) - last_recent < timedelta(hours=cfg("scraper.recent_every_hours")):
-            return {**report, "scraper": "up to date"}
-        run_id = await _start(today - timedelta(days=cfg("scraper.recent_days_back")),
-                              today + timedelta(days=cfg("scraper.recent_days_ahead")))
-        action = f"started run #{run_id} (recent and upcoming matches)"
+        actions.append(f"run #{next(r.id for r in recent if r.status in ACTIVE)}: recent results")
+    # 2. History backfill, newest first, one chunk at a time.
+    backfill = [r for r in active if _is_backfill(r)]
+    if backfill:
+        actions.append(f"run #{backfill[0].id}: history backfill {backfill[0].status}")
+    else:
+        finished = [r for r in matches_runs if r.status == "finished"]
+        todo = [(a, b) for a, b in backfill_chunks(today) if not any(_covers(r, a, b) for r in finished)]
+        if todo:
+            start, end = todo[0]
+            run_id = await _start(start, end)
+            actions.append(f"run #{run_id}: history backfill {start} to {end} (newest first)")
+    action = "; ".join(actions) or "up to date"
     await set_auto(session, last_action={"at": datetime.now(UTC).isoformat(), "action": action})
     return {**report, "scraper": action}

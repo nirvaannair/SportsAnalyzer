@@ -157,14 +157,18 @@ async def settings(body: SettingsBody) -> dict[str, Any]:
 
 
 @router.get("/outcomes")
-async def outcomes(q: str = "", main_markets: bool = True, limit: int = 120) -> list[dict[str, Any]]:
-    """Outcomes seen on Stake, for matches in our leagues first (1X2 / totals / BTTS by default)."""
+async def outcomes(q: str = "", main_markets: bool = True, limit: int = 120,
+                   include_started: bool = False) -> list[dict[str, Any]]:
+    """Outcomes seen on Stake, for matches in our leagues first (1X2 / totals / BTTS by default).
+    Matches that have kicked off are left out unless include_started (their prices can't be bet)."""
     async with AsyncSessionFactory() as session:
         query = (select(StakeOutcome, StakeFixture)
                  .join(StakeFixture, StakeFixture.id == StakeOutcome.stake_fixture_id, isouter=True)
                  .order_by(StakeFixture.league_code.is_(None), StakeFixture.start_time, StakeOutcome.market_code,
                            StakeOutcome.specifiers, StakeOutcome.id)
                  .limit(limit))
+        if not include_started:
+            query = query.where((StakeFixture.start_time.is_(None)) | (StakeFixture.start_time > func.now()))
         if main_markets:
             query = query.where(StakeOutcome.selection.is_not(None), StakeFixture.league_code.is_not(None),
                                 (StakeOutcome.market_code != "18") | (StakeOutcome.specifiers == "total=2.5"))
@@ -271,9 +275,53 @@ async def heartbeat(body: Heartbeat) -> dict[str, Any]:
                 if "limit" in variables:
                     variables["limit"] = cfg("stake.active_list_limit")  # all open bets, not just the first few
                 bet_list_request = {"operationName": op.operation_name, "query": op.query, "variables": variables}
+        price_requests = await _price_requests_if_due(session)
         await session.commit()
     return {"learn_mode": learn, "execution_enabled": enabled, "poll_seconds": 5,
-            "bet_list_request": bet_list_request, "bet_list_every_seconds": 60}
+            "bet_list_request": bet_list_request, "bet_list_every_seconds": 60,
+            "price_requests": price_requests}
+
+
+async def _price_requests_if_due(session) -> list[dict[str, Any]] | None:
+    """Stake's own tournament request for each league, once every stake.price_refresh_minutes.
+    Built from the request learned in Learn mode (same query; only the league and market group change)."""
+    last = await _get(session, "stake_price_refresh_at")
+    now = datetime.now(UTC)
+    if last and now - datetime.fromisoformat(last) < timedelta(minutes=cfg("stake.price_refresh_minutes")):
+        return None
+    op = (await session.execute(select(StakeOperation).where(
+        StakeOperation.operation_name == cfg("stake.price_refresh_operation")))).scalar_one_or_none()
+    if op is None:
+        return None
+    requests = []
+    for league in cfg("leagues"):
+        if not league.get("stake_slug"):
+            continue
+        category, tournament = league["stake_slug"].split("/", 1)
+        for group in cfg("stake.price_refresh_groups"):
+            requests.append({"operationName": op.operation_name, "query": op.query, "variables": {
+                **(op.sample_variables or {}), "sport": cfg("stake.price_refresh_sport"),
+                "category": category, "tournament": tournament, "group": group}})
+    await _put(session, "stake_price_refresh_at", now.isoformat())
+    return requests or None
+
+
+class PriceAnswer(BaseModel):
+    data: dict[str, Any] | None = None
+
+
+@router.post("/helper/prices")
+async def helper_prices(body: PriceAnswer) -> dict[str, Any]:
+    """One answer to a price-refresh request: fixtures and prices (no Learn mode needed; read-only)."""
+    data = _scrub(body.data or {})
+    fixtures, outcomes = parse_payload(data)
+    async with AsyncSessionFactory() as session:
+        await store_parsed(session, fixtures, outcomes)
+        await link_stake_fixtures(session)
+        await _put(session, "stake_price_refresh_result", {
+            "at": datetime.now(UTC).isoformat(), "fixtures": len(fixtures), "outcomes": len(outcomes)})
+        await session.commit()
+    return {"fixtures": len(fixtures), "outcomes": len(outcomes)}
 
 
 @router.get("/helper/token")
