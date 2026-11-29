@@ -28,6 +28,7 @@ from backend.api.routes_settings import router as settings_router
 from backend.api.routes_stake import router as stake_router
 from backend.api.routes_strategies import router as strategies_router
 from backend.api.routes_training import router as training_router
+from backend.api.routes_value import router as value_router
 from backend.core.config import ENV_FILE
 from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory, dispose_database_engine
@@ -70,6 +71,7 @@ app.include_router(news_router)
 app.include_router(settings_router)
 app.include_router(forward_router)
 app.include_router(analysis_router)
+app.include_router(value_router)
 
 
 @app.middleware("http")

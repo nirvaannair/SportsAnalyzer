@@ -34,6 +34,7 @@ espn = "eng.1"
 thesportsdb = 4328
 football_data_org = "PL"
 stake_names = ["premier league"]
+stake_slug = "england/premier-league"          # Stake category/tournament (price refresh)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -47,6 +48,7 @@ espn = "eng.2"
 thesportsdb = 4329
 football_data_org = "ELC"
 stake_names = ["championship"]
+stake_slug = "england/championship"          # Stake category/tournament (price refresh)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -60,6 +62,7 @@ espn = "esp.1"
 thesportsdb = 4335
 football_data_org = "PD"
 stake_names = ["laliga", "la liga"]
+stake_slug = "spain/la-liga"          # Stake category/tournament (price refresh)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -73,6 +76,7 @@ espn = "esp.2"
 thesportsdb = 4400
 football_data_org = ""
 stake_names = ["laliga 2", "laliga hypermotion", "segunda division"]
+stake_slug = "spain/la-liga-2"          # Stake category/tournament (price refresh)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -86,6 +90,7 @@ espn = "ita.1"
 thesportsdb = 4332
 football_data_org = "SA"
 stake_names = ["serie a"]
+stake_slug = "italy/serie-a"          # Stake category/tournament (price refresh)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -99,6 +104,7 @@ espn = "ita.2"
 thesportsdb = 4394
 football_data_org = ""
 stake_names = ["serie b"]
+stake_slug = "italy/serie-b"          # Stake category/tournament (price refresh)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -112,6 +118,7 @@ espn = "ger.1"
 thesportsdb = 4331
 football_data_org = "BL1"
 stake_names = ["bundesliga"]
+stake_slug = "germany/bundesliga"          # Stake category/tournament (price refresh)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -126,6 +133,7 @@ thesportsdb = 4399
 football_data_org = ""
 openligadb = "bl2"
 stake_names = ["2. bundesliga", "2nd bundesliga"]
+stake_slug = "germany/2nd-bundesliga"          # Stake category/tournament (price refresh)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -139,6 +147,7 @@ espn = "fra.1"
 thesportsdb = 4334
 football_data_org = "FL1"
 stake_names = ["ligue 1"]
+stake_slug = "france/ligue-1"          # Stake category/tournament (price refresh)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -152,6 +161,7 @@ espn = "fra.2"
 thesportsdb = 4401
 football_data_org = ""
 stake_names = ["ligue 2"]
+stake_slug = "france/ligue-2"          # Stake category/tournament (price refresh)
 timezone = "Europe/London"
 
 # ---------------------------------------------------------------------------------------------
@@ -168,7 +178,7 @@ refresh_hours = 6           # refresh fixtures and re-predict upcoming matches
 history_start = "2019-07-01"    # oldest date the history backfill goes back to
 newest_first_years = 2          # backfill the last N years first, then the rest in chunks
 chunk_years = 2                 # size of each older chunk
-recent_every_hours = 6          # after the backfill: refresh recent matches this often
+recent_every_hours = 2          # fetch recent results + upcoming fixtures this often (alongside the backfill)
 recent_days_back = 10
 recent_days_ahead = 14
 load_every_minutes = 15         # load lineups this often while a long crawl runs
@@ -525,6 +535,13 @@ min_edge = 0.05
 max_bets_per_day = 1
 
 [stake]
+# Price refresh: every N minutes the helper re-sends Stake's own tournament request (learned in Learn
+# mode) for each league from your logged-in Stake tab, so strategies always have fresh Stake prices.
+# Read-only (prices); it never bets. groups = Stake market groups to fetch ("winner" = home/draw/away).
+price_refresh_minutes = 20
+price_refresh_operation = "TournamentIndex"
+price_refresh_sport = "soccer"
+price_refresh_groups = ["winner"]
 helper_stale_seconds = 30
 active_list_limit = 50
 sent_timeout_minutes = 2

@@ -281,6 +281,25 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
 - Limitation: a leg needs a price. Real-money modes use Stake prices only (captured by the helper for linked
   fixtures); paper mode can also use the market average, which many upcoming matches don't have yet.
 
+### Site fixes, Value bets page, recent results, Stake price refresh (2026-11-29)
+- **Team news mood by league** now uses the league each team plays in (its latest match), not the feed an
+  article came from (a 2. Bundesliga story mentioning Chelsea no longer puts Chelsea in 2. Bundesliga).
+- **Value bets page** (`/value`, `backend/api/routes_value.py`): every priced selection on every upcoming match,
+  ranked by edge, filters for model / league / market / price source / minimum edge; click a row for the match
+  analysis. Shows the price's implied chance next to the model's, with a warning that our models are still behind
+  the market, so very large edges are more often model error.
+- **Recent results first:** the scraper now runs a small "recent results + upcoming fixtures" crawl every
+  `scraper.recent_every_hours` (2) *alongside* the history backfill. Before, recent results waited for the whole
+  backfill, which restarted whenever the app restarted, so finished matches weren't loaded and nothing settled
+  (strategy bets, forward test).
+- **Stake page** hides prices for matches that have kicked off.
+- **Automatic Stake price refresh** (helper v0.1.4): every `stake.price_refresh_minutes` the app hands the helper
+  Stake's own `TournamentIndex` request (learned in Learn mode) for each league (`stake_slug` per league in
+  settings, slugs taken from Stake's responses) and market group (`stake.price_refresh_groups`, "winner" = 1X2).
+  The helper sends them from the logged-in Stake tab and posts the answers to `POST /api/stake/helper/prices`
+  (parsed, stored, linked to our matches). Read-only: it never bets. **Reload the extension** in
+  `chrome://extensions` after pulling (version 0.1.4), and keep a Stake tab open.
+
 ### Next steps (in order)
 1. Nothing to do by hand: the weekly retrain re-tests players, injuries and team stats as their data grows (lineups
    now 9,983 matches). Watch the Forward test page: calibration kicks in after 200 settled matches per model.

@@ -190,6 +190,12 @@ export type MatchAnalysis = {
   h2h: { date: string; home: string; away: string; score: string; winner: 'home' | 'away' | null }[]
   news: { home: NewsRow[]; away: NewsRow[] }
 }
+export type ValueRow = {
+  match_id: number; league: string; league_name: string; home: string; away: string; kickoff_at: string | null
+  date: string; market: string; selection: string; p: number; price: number; fair_price: number | null
+  edge: number; price_source: 'stake' | 'market_avg'
+}
+export type ValueBets = { model: string; analysed: number; priced: number; lookahead_days: number; rows: ValueRow[] }
 export type LedgerBet = {
   id: number; strategy: string; match: string; date: string; kickoff_at: string | null; score: string | null
   market: string; selection: string; mode: string; p_model: number; price: number; price_source: string
@@ -391,6 +397,8 @@ export const api = {
     patch<StrategyRow>(`/api/strategies/${id}`, body),
   runStrategies: () => post('/api/strategies/run'),
   previewStrategy: (id: number) => post<SlipPreview>(`/api/strategies/${id}/preview`),
+  valueBets: (f: { model: string; market: string; league: string; source: string; min_edge: string }) =>
+    request<ValueBets>(`/api/value?${new URLSearchParams(Object.entries(f).filter(([, v]) => v !== ''))}`),
   matchAnalysis: (id: number) => request<MatchAnalysis>(`/api/matches/${id}/analysis`),
   matchPlayers: (id: number) => request<{ home: TeamPlayers; away: TeamPlayers }>(`/api/matches/${id}/players`),
   ledger: (status = '') => request<LedgerBet[]>(`/api/strategies/bets?limit=200${status ? `&status=${status}` : ''}`),

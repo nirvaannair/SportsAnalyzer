@@ -3,7 +3,7 @@
 // learned, and, ONLY if execution is switched on in the dashboard, asks for the next bet
 // you approved and places it from this tab, using this tab's own logged-in session.
 
-const VERSION = '0.1.3';
+const VERSION = '0.1.4';
 const MARK = '__sportsanalyzer__';
 const POLL_MS = 5000;
 const BALANCES = `query UserBalances { user { id balances { available { amount currency } vault { amount currency } } } }`;
@@ -191,6 +191,16 @@ async function tick() {
         if (data && data.data) await send({ type: 'bets', payload: { data: data.data } });
       } catch (_) {
         // try again next minute
+      }
+    }
+    // Fresh prices for our leagues (read-only): the app sends Stake's own tournament request per
+    // league every few minutes; the answers go back to the app. Never places anything.
+    for (const request of beat.flags.price_requests || []) {
+      try {
+        const data = await graphql(request);
+        if (data && data.data) await send({ type: 'prices', payload: { data: data.data } });
+      } catch (_) {
+        // next refresh will try again
       }
     }
     // Bets you approved, and cash-outs you clicked (cash-outs don't need Execution to be on).
