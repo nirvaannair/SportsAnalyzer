@@ -300,7 +300,36 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
   (parsed, stored, linked to our matches). Read-only: it never bets. **Reload the extension** in
   `chrome://extensions` after pulling (version 0.1.4), and keep a Stake tab open.
 
+### Final scores within hours: ESPN, Stake and football-data.co.uk (2026-11-29, later)
+- **Problem found:** nothing had settled since the season's recent matches (0 of 312 forward-test matches, no strategy
+  bets), because final scores only came from football-data.co.uk's results file, and that file was only imported
+  by hand. ESPN already had the scores (the recent-results crawl), but the loader only used ESPN for lineups.
+- **`backend/results.py`**, run at the start of every automation cycle (before settling):
+  - **ESPN:** completed fixtures of the last `results.days_back` days -> linked matches (status in
+    `results.espn_final_statuses`). First test: 74 matches settled; on 98 matches that already had a score,
+    ESPN agreed with football-data.co.uk every time.
+  - **Stake** (owner's idea): every `results.stake_every_minutes` the heartbeat hands the helper Stake's own
+    fixture-page request (`FixturePage_SlugFixture`, learned in Learn mode) for up to `results.stake_batch` linked
+    fixtures that kicked off more than `results.stake_after_minutes` ago and still have no score. The helper
+    (**extension v0.1.5**) sends it from the logged-in Stake tab and posts the answer to `POST /api/stake/helper/results`.
+    Stake's `eventStatus` gives `matchStatus`, `homeScore`, `awayScore`. Final = status in
+    `results.stake_final_match_statuses` / `stake_final_fixture_statuses`. The status words Stake actually
+    sends are counted in app setting `results` (`stake_statuses_seen`): check them once and adjust the settings if
+    needed. Read-only; it never bets.
+  - **football-data.co.uk:** the current season's file is re-imported every `results.fdcuk_every_hours` (unchanged
+    files are skipped). It overwrites the row with the full record (shots, corners, closing odds), so it stays the
+    reference for training.
+  - The first source to report a score sets it (`matches.stats.result_source` = espn/stake); later ones are only
+    compared, and disagreements are logged and counted, never overwritten silently. A match whose kickoff is in the
+    future is never marked finished.
+- `GET /api/results/status` (scores per source over the last 2 weeks, matches still waiting); **Results** line on the
+  Overview System card. Tests: `tests/test_results.py`.
+
 ### Next steps (in order)
+0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.5**, loaded from
+   `C:\Users\Nirvaan\Desktop\SportsAnalyzer\extension`) and keep a logged-in Stake tab open. Until then, Stake
+   prices and Stake scores don't refresh and no real bet can go out. Real bets also need a strategy in Auto/Approve
+   mode switched on (strategy 6 is ready but still off/paper; that switch is the owner's).
 1. Nothing to do by hand: the weekly retrain re-tests players, injuries and team stats as their data grows (lineups
    now 9,983 matches). Watch the Forward test page: calibration kicks in after 200 settled matches per model.
 2. First real cash-out through the dashboard (owner's click) and first strategy multi in approve mode, to confirm end to end.

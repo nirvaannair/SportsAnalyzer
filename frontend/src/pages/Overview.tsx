@@ -43,6 +43,7 @@ export default function Overview() {
   const exposure = useQuery({ queryKey: ['exposure'], queryFn: api.exposure, refetchInterval: refresh('normal') })
   const automation = useQuery({ queryKey: ['automation'], queryFn: api.automation, refetchInterval: refresh('slow') })
   const scrapes = useQuery({ queryKey: ['scraper', 'runs'], queryFn: api.scraperRuns, refetchInterval: refresh('slow') })
+  const results = useQuery({ queryKey: ['results'], queryFn: api.resultsStatus, refetchInterval: refresh('slow') })
 
   const all = strategies.data ?? []
   const live = all.filter((x) => x.enabled)
@@ -80,6 +81,11 @@ export default function Overview() {
     ['Scraper', running ? 'ok' : lastRun?.status === 'failed' ? 'bad' : 'off',
       running ? `Run #${running.id} · ${(running.stats.items ?? 0).toLocaleString('en-IN')} items`
         : lastRun ? `Run #${lastRun.id} ${lastRun.status}` : 'No runs yet'],
+    ['Results', !results.data ? 'off' : results.data.waiting_for_result ? 'warn' : 'ok',
+      results.data
+        ? `${Object.entries(results.data.recent_by_source).map(([k, v]) => `${k} ${v}`).join(' · ') || 'none yet'}`
+          + (results.data.waiting_for_result ? ` · ${results.data.waiting_for_result} waiting` : '')
+        : '…'],
   ]
 
   return (
@@ -107,6 +113,12 @@ export default function Overview() {
           body: 'Collects lineups, substitutions and player stats from ESPN for the player features. It runs on its own and waits when ESPN asks it to slow down.',
           verdict: running ? 'good' : lastRun?.status === 'failed' ? 'bad' : 'medium',
           verdictLabel: running ? 'Collecting' : lastRun?.status === 'failed' ? 'Last run failed' : 'Idle',
+        },
+        {
+          title: 'Results',
+          body: 'Final scores of the last two weeks and where they came from: ESPN (minutes after the match), Stake (through the helper) or football-data.co.uk (a day or two later, with shots and corners; it replaces the quick score). Bets, mock bets and the models' self-correction settle as soon as a score arrives. "Waiting" = matches that should be over but have no score yet.',
+          verdict: !results.data ? 'medium' : results.data.waiting_for_result ? 'medium' : 'good',
+          verdictLabel: results.data?.waiting_for_result ? `${results.data.waiting_for_result} waiting` : 'Up to date',
         },
         {
           title: 'Top cards',

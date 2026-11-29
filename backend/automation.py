@@ -1,6 +1,7 @@
 """Background loop inside the API server: keeps fixtures, predictions and strategies moving.
 
-Every 15 minutes: settle finished bets, apply drawdown stops, let enabled strategies place bets.
+Every 15 minutes: load final scores (ESPN; football-data.co.uk every few hours; Stake via the
+helper, backend/results.py), settle finished bets, apply drawdown stops, let enabled strategies place bets.
 Every 6 hours (and at start-up): refresh upcoming fixtures and re-predict them.
 Every cycle: retrain the ML models if the last run is older than training.retrain_every_days.
 Every cycle: forward test (mock bets on upcoming matches, settle finished ones, re-learn calibration).
@@ -46,6 +47,12 @@ async def refresh_fixtures_and_predictions() -> dict[str, Any]:
         await session.commit()
     players = await refresh_table()  # keeps the Players page and match analysis window fast
     return {"fixtures": sum(counts.values()), "predicted": predicted, "players": int(len(players))}
+
+
+async def results_cycle() -> dict[str, Any]:
+    from backend.results import cycle
+
+    return await cycle(AsyncSessionFactory)
 
 
 async def strategy_cycle() -> dict[str, Any]:
@@ -110,7 +117,13 @@ async def loop() -> None:
             if last_refresh is None or now - last_refresh >= timedelta(hours=cfg("automation.refresh_hours")):
                 state["last_refresh"] = {"at": now.isoformat(), **(await refresh_fixtures_and_predictions())}
                 last_refresh = now
-            state["last_cycle"] = {"at": datetime.now(UTC).isoformat(), **(await strategy_cycle())}
+            try:  # scores first, so this cycle's settling sees them
+                results = await results_cycle()
+            except Exception as exc:
+                log.exception("results cycle failed")
+                results = {"error": f"{type(exc).__name__}: {exc}"}
+            state["last_cycle"] = {"at": datetime.now(UTC).isoformat(), **(await strategy_cycle()),
+                                   "results": results}
             try:
                 state["last_cycle"].update(await retrain_cycle())
             except Exception as exc:

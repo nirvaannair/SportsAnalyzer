@@ -3,7 +3,7 @@
 // learned, and, ONLY if execution is switched on in the dashboard, asks for the next bet
 // you approved and places it from this tab, using this tab's own logged-in session.
 
-const VERSION = '0.1.4';
+const VERSION = '0.1.5';
 const MARK = '__sportsanalyzer__';
 const POLL_MS = 5000;
 const BALANCES = `query UserBalances { user { id balances { available { amount currency } vault { amount currency } } } }`;
@@ -201,6 +201,16 @@ async function tick() {
         if (data && data.data) await send({ type: 'prices', payload: { data: data.data } });
       } catch (_) {
         // next refresh will try again
+      }
+    }
+    // Final scores (read-only): for our matches that should be over, the app sends Stake's own
+    // fixture-page request; the answer (score and status) goes back so bets settle quickly.
+    for (const item of beat.flags.result_requests || []) {
+      try {
+        const data = await graphql(item.request);
+        if (data && data.data) await send({ type: 'results', payload: { fixture_id: item.fixture_id, data: data.data } });
+      } catch (_) {
+        // asked again on the next batch
       }
     }
     // Bets you approved, and cash-outs you clicked (cash-outs don't need Execution to be on).
