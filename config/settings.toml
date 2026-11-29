@@ -184,7 +184,7 @@ stake_operation = "FixturePage_SlugFixture"   # Stake's own fixture-page request
 stake_after_minutes = 130       # ask Stake for a score this long after kickoff
 stake_every_minutes = 10        # how often the helper is handed a batch of score requests
 stake_batch = 10                # fixtures per batch
-stake_final_match_statuses = ["ended", "aet", "ap"]
+stake_final_match_statuses = ["ended", "aet", "ap", "PostMatch"]   # seen from Stake: "PostMatch" with fixture status "ended"
 stake_final_fixture_statuses = ["ended", "closed"]
 
 # ---------------------------------------------------------------------------------------------
