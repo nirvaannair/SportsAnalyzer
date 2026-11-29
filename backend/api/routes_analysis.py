@@ -69,15 +69,32 @@ def favours(home: float | None, away: float | None, better: str) -> str | None:
     return "home" if home_better else "away"
 
 
-def compare(row: dict[str, Any] | None) -> list[dict[str, Any]]:
+def standing(value: float | None, others: pd.Series, better: str) -> float | None:
+    """Where a value sits among every team playing soon, 0..1, oriented so that 1 = best
+    (for "lower is better" metrics the scale is flipped; for "none" it is the plain percentile)."""
+    if value is None or others.empty:
+        return None
+    share = float(((others < value).sum() + 0.5 * (others == value).sum()) / len(others))
+    return round(1 - share if better == "lower" else share, 3)
+
+
+def compare(row: dict[str, Any] | None, frame: pd.DataFrame | None = None) -> list[dict[str, Any]]:
+    """Each [analysis] metric for both teams: values, which side it favours, and each side's standing
+    among all teams in `frame` (the saved inputs of every upcoming match)."""
     if row is None:
         return []
     out = []
     for metric in cfg("analysis.metrics"):
-        home, away = _num(row.get(f"home_{metric['feature']}")), _num(row.get(f"away_{metric['feature']}"))
+        feature, better = metric["feature"], metric["better"]
+        home, away = _num(row.get(f"home_{feature}")), _num(row.get(f"away_{feature}"))
         if home is None and away is None:
             continue
-        out.append({**metric, "home": home, "away": away, "favours": favours(home, away, metric["better"])})
+        others = pd.Series(dtype=float)
+        if frame is not None:
+            columns = [c for c in (f"home_{feature}", f"away_{feature}") if c in frame]
+            others = pd.concat([frame[c] for c in columns]).dropna() if columns else others
+        out.append({**metric, "home": home, "away": away, "favours": favours(home, away, better),
+                    "home_standing": standing(home, others, better), "away_standing": standing(away, others, better)})
     return out
 
 
@@ -193,7 +210,7 @@ async def analysis(match_id: int) -> dict[str, Any]:
         hit = frame[frame["match_id"] == match_id]
         if not hit.empty:
             feature_row = hit.iloc[0].to_dict()
-    metrics = compare(feature_row)
+    metrics = compare(feature_row, frame)
     tally = {side: sum(1 for m in metrics if m["favours"] == side) for side in ("home", "away", "level")}
 
     return {

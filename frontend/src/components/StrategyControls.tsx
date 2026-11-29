@@ -75,15 +75,18 @@ function Preview({ data, onOpen }: { data: SlipPreview; onOpen: (matchId: number
           )}
           <ul className="divide-y divide-zinc-100 dark:divide-zinc-800">
             {b.legs.map((l) => (
-              <li key={`${l.match_id}-${l.market}`} className="grid grid-cols-[1fr_auto] items-center gap-2 py-1.5 sm:grid-cols-[1fr_9rem_3.5rem_3.5rem_4rem]">
-                <button onClick={() => onOpen(l.match_id)} className="truncate text-left hover:underline" title="Open the match analysis">
-                  <span className="font-medium">{l.pick}</span>
-                  <span className="ml-2 text-xs text-zinc-500">{l.match} · {new Date(l.kickoff_at ?? l.date).toLocaleString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
+              <li key={`${l.match_id}-${l.market}`} className="flex items-start justify-between gap-3 py-2">
+                <button onClick={() => onOpen(l.match_id)} className="min-w-0 text-left hover:underline" title="Open the match analysis">
+                  <div className="font-medium">{l.pick}</div>
+                  <div className="text-xs text-zinc-500">
+                    {l.match} · {new Date(l.kickoff_at ?? l.date).toLocaleString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                  </div>
+                  <div className="text-xs text-zinc-500">model chance {pctText(l.p)} · fair odds {l.fair_price}{b.type === 'single' ? ` · stake ₹${b.stake}` : ''}</div>
                 </button>
-                <span className="hidden text-xs text-zinc-500 sm:block">chance {pctText(l.p)} (fair {l.fair_price})</span>
-                <span className="tabular hidden text-right sm:block">{l.price.toFixed(2)}</span>
-                <span className={`tabular hidden text-right text-xs sm:block ${l.edge >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'}`}>{l.edge >= 0 ? '+' : ''}{pctText(l.edge)}</span>
-                <span className="tabular text-right text-xs text-zinc-500">{b.type === 'single' ? `₹${b.stake}` : ''}</span>
+                <div className="shrink-0 text-right">
+                  <div className="tabular font-medium">{l.price.toFixed(2)}</div>
+                  <div className={`tabular text-xs ${l.edge >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'}`}>{l.edge >= 0 ? '+' : ''}{pctText(l.edge)}</div>
+                </div>
               </li>
             ))}
           </ul>
