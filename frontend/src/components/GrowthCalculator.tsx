@@ -66,10 +66,11 @@ export default function GrowthCalculator({ startingBet, odds, reinvestPct, onApp
       )}
 
       {g && (
-        <div className="mt-4 grid gap-6 lg:grid-cols-2">
+        <div className="mt-4 grid gap-6 2xl:grid-cols-2">
           <div>
             <div className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-500">If every bet wins</div>
-            <table className="w-full text-sm">
+            <div className="overflow-x-auto">
+            <table className="w-full min-w-[480px] whitespace-nowrap text-sm">
               <thead>
                 <tr className="text-left text-xs text-zinc-500">
                   <th className="py-1 font-medium">Step</th>
@@ -93,6 +94,7 @@ export default function GrowthCalculator({ startingBet, odds, reinvestPct, onApp
                 ))}
               </tbody>
             </table>
+            </div>
             <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
               Each win: the stake returns × odds; {reinvest}% of the profit rides on the next bet, the rest is banked.
               A loss costs that stake and the ladder starts again from {rupees(bet)}. "Chance" = winning every step up to there.
@@ -109,7 +111,7 @@ export default function GrowthCalculator({ startingBet, odds, reinvestPct, onApp
               <div className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-500">
                 {sim.runs.toLocaleString('en-IN')} simulated runs of {sim.bets} bets, from {rupees(sim.wallet)}
               </div>
-              <dl className="grid grid-cols-2 gap-3">
+              <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {[
                   ['Typical result (median)', rupees(sim.median)],
                   ['Average result', rupees(sim.mean)],
