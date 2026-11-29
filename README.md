@@ -357,8 +357,13 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
 - **Wallet strip** above the strategies: Stake wallet, money in open Stake bets (and payout if all win), vault,
   per-bet limit and today's count, test budget left.
 
+### Helper v0.1.6: survives app restarts (2026-11-29)
+- After every app restart the helper froze until the Stake tab was reloaded: a request cut off by the restart hung
+  forever and the helper waited on it. Now every request has a time limit (30 s to Stake / the background, 20 s to the
+  app) and a watchdog abandons a tick stuck for 3 minutes. Reload the extension once in `chrome://extensions`.
+
 ### Next steps (in order)
-0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.5**, loaded from
+0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.6**, loaded from
    `C:\Users\Nirvaan\Desktop\SportsAnalyzer\extension`) and keep a logged-in Stake tab open. Until then, Stake
    prices and Stake scores don't refresh and no real bet can go out. Real bets also need a strategy in Auto/Approve
    mode switched on (strategy 6 is ready but still off/paper; that switch is the owner's).
