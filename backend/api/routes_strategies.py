@@ -13,8 +13,9 @@ from backend.core.leagues import LEAGUES_BY_CODE
 from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
 from backend.database.models import AppSetting, Match, StakeOrder, Strategy, StrategyBet, Team
-from backend.strategies.core import MARKETS
-from backend.strategies.engine import plan, run_cycle, strategy_bankroll
+from backend.execution.guardrails import Limits
+from backend.strategies.core import MARKETS, ladder_simulation, ladder_table
+from backend.strategies.engine import ladder_stake, plan, run_cycle, stake_wallet, strategy_bankroll
 
 router = APIRouter(prefix="/api/strategies")
 
@@ -25,7 +26,7 @@ def _json(s: Strategy) -> dict[str, Any]:
         "id", "name", "kind", "mode", "enabled", "paused_reason", "model", "bankroll_start", "reinvest_pct",
         "stake_pct", "kelly_fraction", "max_stake", "min_edge", "min_price", "max_price", "min_prob", "max_prob",
         "bet_style", "multi_legs", "target_odds", "markets", "leagues",
-        "max_bets_per_day", "drawdown_stop_pct", "created_at")}
+        "max_bets_per_day", "drawdown_stop_pct", "starting_bet", "archived", "created_at")}
 
 
 async def _ensure_defaults(session) -> None:
@@ -35,16 +36,19 @@ async def _ensure_defaults(session) -> None:
     if not missing:
         return
     for d in missing:
-        session.add(Strategy(mode="paper", enabled=False, bankroll_start=500.0, max_stake=10.0,
-                             markets=["1x2", "ou25", "btts"], leagues=[], **d))
+        session.add(Strategy(**{"mode": "paper", "enabled": False, "markets": ["1x2", "ou25", "btts"], "leagues": [],
+                                **cfg("strategies.starter_defaults"), **d}))
     await session.commit()
 
 
 @router.get("")
-async def list_strategies() -> list[dict[str, Any]]:
+async def list_strategies(include_archived: bool = False) -> list[dict[str, Any]]:
     async with AsyncSessionFactory() as session:
         await _ensure_defaults(session)
-        strategies = (await session.execute(select(Strategy).order_by(Strategy.id))).scalars().all()
+        query = select(Strategy).order_by(Strategy.id)
+        if not include_archived:
+            query = query.where(Strategy.archived.is_(False))
+        strategies = (await session.execute(query)).scalars().all()
         out = []
         for s in strategies:
             bank = await strategy_bankroll(session, s)
@@ -52,7 +56,8 @@ async def list_strategies() -> list[dict[str, Any]]:
                 StrategyBet.strategy_id == s.id).group_by(StrategyBet.status))).all())
             staked = (await session.execute(select(func.coalesce(func.sum(StrategyBet.stake), 0.0)).where(
                 StrategyBet.strategy_id == s.id, StrategyBet.status.in_(["won", "lost"])))).scalar_one()
-            out.append({**_json(s), "bankroll": {
+            ladder = await ladder_stake(session, s) if s.kind == "compound" else None
+            out.append({**_json(s), "next_ladder_stake": ladder, "bankroll": {
                 "pot": bank.pot, "available": bank.available, "banked": bank.banked, "open_stakes": bank.open_stakes,
                 "profit": bank.profit, "drawdown_pct": round(bank.drawdown_pct, 1),
                 "roi": round(bank.profit / staked, 4) if staked else None,
@@ -62,7 +67,9 @@ async def list_strategies() -> list[dict[str, Any]]:
 
 class StrategyFields(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=80)
-    kind: Literal["flat", "kelly"] | None = None  # how stakes are sized (also for multis)
+    kind: Literal["flat", "kelly", "compound"] | None = None  # how stakes are sized (also for multis)
+    starting_bet: float | None = Field(None, ge=1)  # compound ladder
+    archived: bool | None = None
     bet_style: Literal["singles", "multi"] | None = None
     mode: Literal["paper", "approve", "auto"] | None = None
     enabled: bool | None = None
@@ -150,6 +157,34 @@ async def autopilot() -> dict[str, Any]:
 
     async with AsyncSessionFactory() as session:
         return await view(session)
+
+
+@router.get("/growth")
+async def growth(starting_bet: float = 1.0, odds: float = 5.0, reinvest_pct: float = 100.0,
+                 chance: float | None = None, wallet: float | None = None) -> dict[str, Any]:
+    """Compounding calculator: how money grows step by step at these odds, and many simulated runs.
+
+    chance = the chance each bet wins (default: what the odds pay for, plus the strategies' min value);
+    wallet = money to start from (default: the Stake wallet, else the default strategy bankroll)."""
+    if starting_bet <= 0 or odds <= 1 or not 0 <= reinvest_pct <= 100:
+        raise HTTPException(400, "starting bet > 0, odds > 1 and reinvest 0-100% please")
+    if chance is None:
+        chance = min(1.0, (1 + cfg("strategies.compound.default_value")) / odds)
+    if not 0 < chance <= 1:
+        raise HTTPException(400, "chance must be between 0 and 1")
+    if wallet is None:
+        async with AsyncSessionFactory() as session:
+            wallet = await stake_wallet(session)
+        wallet = wallet if wallet is not None else cfg("strategies.starter_defaults.bankroll_start")
+    c = cfg("strategies.compound")
+    return {
+        "starting_bet": starting_bet, "odds": odds, "reinvest_pct": reinvest_pct, "chance": chance,
+        "break_even_chance": round(1 / odds, 4),
+        "steps": ladder_table(starting_bet, odds, reinvest_pct, chance, c["calculator_steps"]),
+        "simulation": ladder_simulation(starting_bet, odds, reinvest_pct, chance, c["simulate_bets"],
+                                        c["simulate_runs"], wallet, c["simulate_seed"]),
+        "max_bet": Limits.from_env().max_bet,
+    }
 
 
 @router.get("/bets")
