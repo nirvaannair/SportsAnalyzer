@@ -206,5 +206,14 @@ async def analysis(match_id: int) -> dict[str, Any]:
         "metrics_note": None if feature_row is not None else
         "Side-by-side model inputs are kept for upcoming matches only (saved at each prediction refresh).",
         "form": form, "h2h": h2h, "news": news,
-        "players": {"home": await _players(home.id), "away": await _players(away.id)},
     }
+
+
+@router.get("/{match_id}/players")
+async def players(match_id: int) -> dict[str, Any]:
+    """Most influential current players of both teams (loaded after the rest of the window)."""
+    async with AsyncSessionFactory() as session:
+        match = await session.get(Match, match_id)
+    if match is None:
+        raise HTTPException(404, "Match not found")
+    return {"home": await _players(match.home_team_id), "away": await _players(match.away_team_id)}
