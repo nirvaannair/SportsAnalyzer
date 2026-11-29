@@ -40,22 +40,56 @@ async def _table() -> pd.DataFrame:
 
     Rebuilding replays every lineup (minutes of CPU), so once a table exists it is served straight away
     and refreshed in the background when older than players.cache_seconds; the automation loop keeps
-    it warm. Only the very first call waits."""
+    it warm, and the last table is saved to disk (players.table_file) so a restart doesn't wait either.
+    Only the very first build ever is waited for."""
+    if _cache["table"] is None:
+        saved = await asyncio.to_thread(_load_saved)
+        if saved is not None:
+            _cache.update(table=saved, at=float("-inf"))  # stale: refresh below
     if _cache["table"] is not None:
         if time.monotonic() - _cache["at"] >= cfg("players.cache_seconds"):
-            refresh_in_background()
+            _start_rebuild()
         return _cache["table"]
     return await refresh_table()
 
 
-def refresh_in_background() -> None:
+def _table_path():
+    from backend.core.config import PROJECT_ROOT
+
+    return PROJECT_ROOT / cfg("players.table_file")
+
+
+def _load_saved() -> pd.DataFrame | None:
+    path = _table_path()
+    try:
+        return pd.read_pickle(path) if path.exists() else None
+    except (OSError, ValueError, EOFError):
+        return None
+
+
+def _save(table: pd.DataFrame) -> None:
+    path = _table_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    table.to_pickle(tmp)
+    tmp.replace(path)
+
+
+def _start_rebuild() -> asyncio.Task:
+    """One rebuild at a time: everyone who needs a fresh table waits on the same one."""
     task = _cache["task"]
     if task is None or task.done():
-        _cache["task"] = asyncio.create_task(refresh_table())
+        task = _cache["task"] = asyncio.create_task(_rebuild())
+    return task
 
 
 async def refresh_table() -> pd.DataFrame:
-    """Rebuild the player table (database reads here, the heavy maths in a worker thread)."""
+    """Rebuild the player table now (shares a rebuild that is already running)."""
+    return await asyncio.shield(_start_rebuild())
+
+
+async def _rebuild() -> pd.DataFrame:
+    """Database reads here, the heavy maths in a worker thread."""
     async with AsyncSessionFactory() as session:
         matches = await load_matches(session)
         lineups, goals = await load_lineups(session)
@@ -76,6 +110,7 @@ async def refresh_table() -> pd.DataFrame:
     table = await asyncio.to_thread(_build_table, matches, lineups, goals, names, teams, positions, scored,
                                     assists, league_of_team)
     _cache.update(at=time.monotonic(), table=table)
+    await asyncio.to_thread(_save, table)
     return table
 
 

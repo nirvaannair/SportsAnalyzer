@@ -433,6 +433,7 @@ warmup_days = 365
 # Players
 # ---------------------------------------------------------------------------------------------
 [players]
+table_file = "data/players_table.pkl"   # last built player table, served at start-up while a new one builds
 shrink_90s = 8.0                # ratings need ~this many full matches on and off to move halfway
 half_life_days = 365            # older matches fade with this half-life
 regular_window_matches = 6      # "regulars" = 11 most-used players over this many matches
