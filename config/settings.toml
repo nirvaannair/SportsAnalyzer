@@ -236,23 +236,338 @@ sentiment_weights = { words = 0.6, vader = 0.4 }
 mood_positive_above = 0.15      # Team news page: mood labels
 mood_negative_below = -0.15
 spiders = ["espn_news", "rss_news"]   # news spiders the automation runs every `every_minutes`
+vader_languages = ["en"]       # VADER (general sentiment model) only understands English
+# How ESPN's own news feed appears on the Team news page (RSS feeds carry their own label below)
+espn_source = { name = "espn", label = "ESPN", language = "en", country = "International", league = "" }
 
-# RSS feeds (football sections). Each site's robots.txt allows reading these.
+# RSS feeds (football sections), checked 2026-11-29: each site's robots.txt allows them and they are
+# published for feed readers. Only the headline, summary, date and link are kept.
+# language: which word list scores the text ([news.words] for "en", [news.languages.<code>] otherwise).
+# league: set when the feed covers one league (its articles are filed under it); "" = mixed.
 # Teams are found by name in the headline and summary (see aliases below).
+# Not used: club official sites (none of the tracked clubs offers a working feed), Transfermarkt (forbids
+# automated collection), feeds.as.com (robots.txt refuses), AS's and Marca's own feeds (stopped updating),
+# The Telegraph (answers automated readers with 402 Payment Required), sites whose feeds return 403/404.
+
 [[news.rss]]
 name = "bbc"
 label = "BBC Sport"
 url = "https://feeds.bbci.co.uk/sport/football/rss.xml"
+language = "en"
+country = "England"
+league = ""
+
+[[news.rss]]
+name = "bbc_premier_league"
+label = "BBC Sport · Premier League"
+url = "https://feeds.bbci.co.uk/sport/football/premier-league/rss.xml"
+language = "en"
+country = "England"
+league = "ENG1"
+
+[[news.rss]]
+name = "bbc_championship"
+label = "BBC Sport · Championship"
+url = "https://feeds.bbci.co.uk/sport/football/championship/rss.xml"
+language = "en"
+country = "England"
+league = "ENG2"
+
+[[news.rss]]
+name = "bbc_european"
+label = "BBC Sport · European football"
+url = "https://feeds.bbci.co.uk/sport/football/european/rss.xml"
+language = "en"
+country = "England"
+league = ""
 
 [[news.rss]]
 name = "guardian"
 label = "The Guardian"
 url = "https://www.theguardian.com/football/rss"
+language = "en"
+country = "England"
+league = ""
+
+[[news.rss]]
+name = "guardian_premier_league"
+label = "The Guardian · Premier League"
+url = "https://www.theguardian.com/football/premierleague/rss"
+language = "en"
+country = "England"
+league = "ENG1"
+
+[[news.rss]]
+name = "guardian_championship"
+label = "The Guardian · Championship"
+url = "https://www.theguardian.com/football/championship/rss"
+language = "en"
+country = "England"
+league = "ENG2"
+
+[[news.rss]]
+name = "guardian_la_liga"
+label = "The Guardian · La Liga"
+url = "https://www.theguardian.com/football/laligafootball/rss"
+language = "en"
+country = "England"
+league = "ESP1"
+
+[[news.rss]]
+name = "guardian_serie_a"
+label = "The Guardian · Serie A"
+url = "https://www.theguardian.com/football/serieafootball/rss"
+language = "en"
+country = "England"
+league = "ITA1"
+
+[[news.rss]]
+name = "guardian_bundesliga"
+label = "The Guardian · Bundesliga"
+url = "https://www.theguardian.com/football/bundesligafootball/rss"
+language = "en"
+country = "England"
+league = "GER1"
+
+[[news.rss]]
+name = "guardian_ligue_1"
+label = "The Guardian · Ligue 1"
+url = "https://www.theguardian.com/football/ligue1football/rss"
+language = "en"
+country = "England"
+league = "FRA1"
 
 [[news.rss]]
 name = "skysports"
 label = "Sky Sports"
 url = "https://www.skysports.com/rss/12040"
+language = "en"
+country = "England"
+league = ""
+
+[[news.rss]]
+name = "skysports_premier_league"
+label = "Sky Sports · Premier League"
+url = "https://www.skysports.com/rss/11095"
+language = "en"
+country = "England"
+league = "ENG1"
+
+[[news.rss]]
+name = "skysports_championship"
+label = "Sky Sports · Championship"
+url = "https://www.skysports.com/rss/11688"
+language = "en"
+country = "England"
+league = "ENG2"
+
+[[news.rss]]
+name = "mirror"
+label = "The Mirror"
+url = "https://www.mirror.co.uk/sport/football/?service=rss"
+language = "en"
+country = "England"
+league = ""
+
+[[news.rss]]
+name = "dailymail"
+label = "Daily Mail"
+url = "https://www.dailymail.co.uk/sport/football/index.rss"
+language = "en"
+country = "England"
+league = ""
+
+[[news.rss]]
+name = "football_italia"
+label = "Football Italia"
+url = "https://www.football-italia.net/feed"
+language = "en"
+country = "Italy"
+league = "ITA1"
+
+[[news.rss]]
+name = "elmundo_primera"
+label = "El Mundo · Primera"
+url = "https://www.elmundo.es/rss/deportes/futbol/primera-division.xml"
+language = "es"
+country = "Spain"
+league = "ESP1"
+
+[[news.rss]]
+name = "elmundo_segunda"
+label = "El Mundo · Segunda"
+url = "https://www.elmundo.es/rss/deportes/futbol/segunda-division.xml"
+language = "es"
+country = "Spain"
+league = "ESP2"
+
+[[news.rss]]
+name = "mundodeportivo_laliga"
+label = "Mundo Deportivo · LaLiga"
+url = "https://www.mundodeportivo.com/rss/futbol/laliga.xml"
+language = "es"
+country = "Spain"
+league = "ESP1"
+
+[[news.rss]]
+name = "abc"
+label = "ABC · Fútbol"
+url = "https://www.abc.es/rss/2.0/deportes/futbol/"
+language = "es"
+country = "Spain"
+league = ""
+
+[[news.rss]]
+name = "mundodeportivo"
+label = "Mundo Deportivo"
+url = "https://www.mundodeportivo.com/rss/futbol.xml"
+language = "es"
+country = "Spain"
+league = ""
+
+[[news.rss]]
+name = "elmundo"
+label = "El Mundo · Fútbol"
+url = "https://www.elmundo.es/rss/deportes/futbol.xml"
+language = "es"
+country = "Spain"
+league = ""
+
+[[news.rss]]
+name = "lavanguardia"
+label = "La Vanguardia · Fútbol"
+url = "https://www.lavanguardia.com/rss/deportes/futbol.xml"
+language = "es"
+country = "Spain"
+league = ""
+
+[[news.rss]]
+name = "gazzetta_serie_a"
+label = "Gazzetta · Serie A"
+url = "https://www.gazzetta.it/dynamic-feed/rss/section/Calcio/Serie-A.xml"
+language = "it"
+country = "Italy"
+league = "ITA1"
+
+[[news.rss]]
+name = "gazzetta_serie_b"
+label = "Gazzetta · Serie B"
+url = "https://www.gazzetta.it/dynamic-feed/rss/section/Calcio/Serie-B.xml"
+language = "it"
+country = "Italy"
+league = "ITA2"
+
+[[news.rss]]
+name = "corriere_serie_a"
+label = "Corriere dello Sport · Serie A"
+url = "https://www.corrieredellosport.it/rss/calcio/serie-a"
+language = "it"
+country = "Italy"
+league = "ITA1"
+
+[[news.rss]]
+name = "corriere_serie_b"
+label = "Corriere dello Sport · Serie B"
+url = "https://www.corrieredellosport.it/rss/calcio/serie-b"
+language = "it"
+country = "Italy"
+league = "ITA2"
+
+[[news.rss]]
+name = "tuttosport_serie_a"
+label = "Tuttosport · Serie A"
+url = "https://www.tuttosport.com/rss/calcio/serie-a"
+language = "it"
+country = "Italy"
+league = "ITA1"
+
+[[news.rss]]
+name = "tuttosport_serie_b"
+label = "Tuttosport · Serie B"
+url = "https://www.tuttosport.com/rss/calcio/serie-b"
+language = "it"
+country = "Italy"
+league = "ITA2"
+
+[[news.rss]]
+name = "tuttomercatoweb"
+label = "TuttoMercatoWeb"
+url = "https://www.tuttomercatoweb.com/rss/"
+language = "it"
+country = "Italy"
+league = ""
+
+[[news.rss]]
+name = "kicker_bundesliga"
+label = "kicker · Bundesliga"
+url = "https://newsfeed.kicker.de/news/bundesliga"
+language = "de"
+country = "Germany"
+league = "GER1"
+
+[[news.rss]]
+name = "kicker_2_bundesliga"
+label = "kicker · 2. Bundesliga"
+url = "https://newsfeed.kicker.de/news/2-bundesliga"
+language = "de"
+country = "Germany"
+league = "GER2"
+
+[[news.rss]]
+name = "sportschau_bundesliga"
+label = "Sportschau · Bundesliga"
+url = "https://www.sportschau.de/fussball/bundesliga/index~rss2.xml"
+language = "de"
+country = "Germany"
+league = "GER1"
+
+[[news.rss]]
+name = "sportschau_2_bundesliga"
+label = "Sportschau · 2. Bundesliga"
+url = "https://www.sportschau.de/fussball/bundesliga2/index~rss2.xml"
+language = "de"
+country = "Germany"
+league = "GER2"
+
+[[news.rss]]
+name = "lequipe_ligue_1"
+label = "L'Équipe · Ligue 1"
+url = "https://dwh.lequipe.fr/api/edito/rss?path=/Football/Ligue-1/"
+language = "fr"
+country = "France"
+league = "FRA1"
+
+[[news.rss]]
+name = "lequipe_ligue_2"
+label = "L'Équipe · Ligue 2"
+url = "https://dwh.lequipe.fr/api/edito/rss?path=/Football/Ligue-2/"
+language = "fr"
+country = "France"
+league = "FRA2"
+
+[[news.rss]]
+name = "rmcsport"
+label = "RMC Sport · Football"
+url = "https://rmcsport.bfmtv.com/rss/football/"
+language = "fr"
+country = "France"
+league = ""
+
+[[news.rss]]
+name = "lefigaro"
+label = "Le Figaro · Football"
+url = "https://www.lefigaro.fr/rss/figaro_football.xml"
+language = "fr"
+country = "France"
+league = ""
+
+[[news.rss]]
+name = "footmercato"
+label = "Foot Mercato"
+url = "https://www.footmercato.net/flux-rss"
+language = "fr"
+country = "France"
+league = ""
 
 [news.team_names]
 min_alias_length = 4            # shorter names (e.g. "PSV") are too easy to mis-match
@@ -278,6 +593,16 @@ psg = "Paris SG"
 juve = "Juventus"
 bayern = "Bayern Munich"
 "bvb" = "Dortmund"
+# Names used by the Spanish, Italian, German and French feeds
+"atletico de madrid" = "Ath Madrid"
+"bayern munchen" = "Bayern Munich"
+gladbach = "M'gladbach"
+"borussia monchengladbach" = "M'gladbach"
+hsv = "Hamburg"
+"koln" = "FC Koln"
+"olympique de marseille" = "Marseille"
+"olympique lyonnais" = "Lyon"
+"paris saint germain" = "Paris SG"
 
 [news.words]
 positive = ["win", "wins", "won", "victory", "victories", "beat", "beats", "thrash", "thrashed", "rout", "routed",
@@ -302,6 +627,68 @@ form = ["unbeaten", "winless", "winning run", "losing run", "streak", "in form",
 transfer = ["transfer", "signs", "signing", "bid", "loan", "deal", "linked with", "rumour", "rumor"]
 betting = ["odds", "betting", "bet ", "bookmaker", "tips", "prediction", "accumulator", "acca"]   # removed before scoring
 prefixes = ["humiliat", "frustrat", "embarrass", "criticis"]   # stems that match any ending
+
+# Word lists for feeds in other languages (same roles as [news.words]). VADER only reads English
+# (news.vader_languages), so other languages are scored by these lists alone.
+[news.languages.es]
+positive = ["victoria", "gana", "ganó", "golea", "goleada", "remontada", "invicto", "buena racha", "líder", "liderato",
+  "recupera", "vuelve", "regresa", "alta médica", "ascenso", "asciende", "triunfo", "brillante", "exhibición",
+  "hat-trick", "imbatido", "portería a cero", "golazo"]
+negative = ["derrota", "pierde", "perdió", "cae", "cayó", "crisis", "destituido", "cesado", "cese", "despido", "lesión",
+  "lesionado", "baja", "bajas", "sancionado", "sanción", "expulsado", "roja", "descenso", "colista", "sin ganar",
+  "mala racha", "polémica", "error", "fracaso", "golpe", "duda", "pitada", "bronca", "decepción"]
+injury = ["lesión", "lesionado", "se lesiona", "baja", "rotura", "esguince", "molestias", "quirófano", "operado",
+  "isquiotibiales", "rodilla", "tobillo", "muscular", "ligamento", "cruzado", "se pierde", "parte médico"]
+manager = ["entrenador", "técnico", "destituido", "cesado", "cese", "banquillo", "dimite", "dimisión", "interino"]
+form = ["racha", "invicto", "sin ganar", "mala racha", "buena racha"]
+transfer = ["fichaje", "ficha", "traspaso", "cesión", "oferta", "mercado", "renovación", "renueva"]
+betting = ["apuestas", "apuesta", "cuotas", "pronóstico", "casas de apuestas"]
+prefixes = []
+
+[news.languages.it]
+positive = ["vittoria", "vince", "vinto", "battuto", "travolge", "rimonta", "imbattuto", "serie positiva", "capolista",
+  "primo posto", "rientra", "recuperato", "torna", "promozione", "promosso", "tripletta", "porta inviolata", "successo",
+  "trionfo", "goleada"]
+negative = ["sconfitta", "perde", "perso", "ko", "crisi", "esonerato", "esonero", "infortunio", "infortunato",
+  "squalificato", "squalifica", "espulso", "rosso", "retrocessione", "ultimo posto", "senza vittorie", "polemica",
+  "errore", "contestazione", "flop", "delusione", "dubbio", "disastro", "lesione", "crociato", "in dubbio"]
+injury = ["infortunio", "infortunato", "lesione", "stop", "distorsione", "risentimento", "ginocchio", "caviglia",
+  "muscolare", "legamento", "crociato", "operazione", "operato", "salta", "a rischio", "in dubbio"]
+manager = ["allenatore", "tecnico", "esonero", "esonerato", "panchina", "dimissioni", "mister"]
+form = ["serie positiva", "imbattuto", "senza vittorie", "striscia", "crisi di risultati"]
+transfer = ["calciomercato", "mercato", "trattativa", "acquisto", "cessione", "prestito", "offerta", "rinnovo"]
+betting = ["scommesse", "scommessa", "quote", "pronostico", "pronostici"]
+prefixes = []
+
+[news.languages.de]
+positive = ["sieg", "siegt", "gewinnt", "gewonnen", "kantersieg", "aufholjagd", "ungeschlagen", "tabellenführer",
+  "rückkehr", "zurück", "comeback", "aufstieg", "aufsteiger", "hattrick", "zu null", "triumph", "souverän", "erfolg"]
+negative = ["niederlage", "verliert", "verloren", "pleite", "krise", "entlassen", "entlassung", "freigestellt",
+  "trennt sich", "verletzung", "verletzt", "gesperrt", "sperre", "rote karte", "platzverweis", "abstieg",
+  "abstiegskampf", "tabellenletzter", "sieglos", "fehler", "patzer", "ärger", "enttäuschung", "frust", "debakel",
+  "kreuzbandriss", "muskelfaserriss", "fällt aus", "ausfall", "fraglich", "zerrung"]
+injury = ["verletzung", "verletzt", "fällt aus", "ausfall", "muskelfaserriss", "kreuzbandriss", "knie", "sprunggelenk",
+  "oberschenkel", "operation", "angeschlagen", "fraglich", "zerrung"]
+manager = ["trainer", "entlassen", "entlassung", "freigestellt", "trennt sich", "cheftrainer", "interimstrainer",
+  "rücktritt"]
+form = ["serie", "ungeschlagen", "sieglos", "negativlauf", "formkrise"]
+transfer = ["transfer", "wechsel", "wechselt", "verpflichtet", "leihe", "ausgeliehen", "angebot", "vertrag"]
+betting = ["wetten", "wette", "quoten", "tipp", "tipps", "prognose"]
+prefixes = []
+
+[news.languages.fr]
+positive = ["victoire", "gagne", "s'impose", "large victoire", "remontada", "invaincu", "leader", "en tête", "retour",
+  "revient", "de retour", "montée", "promu", "triplé", "clean sheet", "exploit", "brillant", "succès", "carton plein"]
+negative = ["défaite", "perd", "battu", "chute", "crise", "limogé", "limogeage", "viré", "blessure", "blessé",
+  "suspendu", "suspension", "carton rouge", "exclu", "relégation", "relégable", "lanterne rouge", "sans victoire",
+  "erreur", "polémique", "déception", "colère", "incertain", "doute", "naufrage", "fiasco", "forfait", "indisponible"]
+injury = ["blessure", "blessé", "forfait", "indisponible", "entorse", "genou", "cheville", "ischio", "musculaire",
+  "ligaments", "croisés", "opéré", "opération", "incertain", "touché", "pépin"]
+manager = ["entraîneur", "coach", "limogé", "limogeage", "démission", "intérim", "banc"]
+form = ["série", "invaincu", "sans victoire", "mauvaise passe", "dynamique"]
+transfer = ["mercato", "transfert", "prêt", "recrue", "offre", "signe", "prolongation", "prolonge"]
+betting = ["paris sportifs", "cotes", "pronostic", "pronostics", "parier"]
+prefixes = []
 
 # ---------------------------------------------------------------------------------------------
 # Free-plan API collector (Data sources page)
@@ -337,6 +724,7 @@ base_url = "https://api.football-data.org"
 plan = "Free: 10 requests/minute, 12 competitions incl. Champions League"
 seasons_back = 3                # current season and the N-1 before it
 extra_competitions = { CL = "Champions League", EC = "European Championship" }
+refresh_days = { teams = 7 }    # fetch squad lists again weekly (transfers, loans; Players page current clubs)
 min_interval_seconds = 7.0
 default_daily_budget = 500
 key_env = "FOOTBALL_DATA_API_KEY"
@@ -463,13 +851,19 @@ table_file = "data/players_table.pkl"   # last built player table, served at sta
 shrink_90s = 8.0                # ratings need ~this many full matches on and off to move halfway
 half_life_days = 365            # older matches fade with this half-life
 regular_window_matches = 6      # "regulars" = 11 most-used players over this many matches
-current_days = 150              # "current player" = played for the club within this many days of its latest match
+current_days = 150              # clubs without a squad list: "current" = played for the club within this many days of its latest match
 active_club_days = 365
 min_minutes_for_xi = 270
-list_min_minutes = 900          # Players page default
+list_min_minutes = 900          # Players page: most minutes a player needs to be listed...
+list_min_share = 0.25           # ...or this share of the most minutes anyone has in the season shown, if lower
+                                # (so the list isn't empty early in a season)
 formation = { GK = 1, DEF = 4, MID = 3, FWD = 3 }
 cache_seconds = 600
 impact_highlight = 0.15         # Players page: impact above/below this is coloured
+
+# Squad lists from football-data.org (API collector) confirm or correct each player's current club.
+[players.squad_lists]
+min_name_overlap = 0.5          # a club name that isn't an exact known name must share this share of words
 
 # ---------------------------------------------------------------------------------------------
 # Evaluation, strategies, Stake matching

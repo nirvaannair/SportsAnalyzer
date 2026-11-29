@@ -1,25 +1,34 @@
-"""Players page: individual player ratings (with/without impact), team squads and best XI."""
+"""Players page: player stats per club and season, ratings (with/without impact), team squads and best XI."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections import Counter, defaultdict
 from typing import Any
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, select, union_all
 
 from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
-from backend.database.models import Competition, Match, MatchPlayer, Player, Team
+from backend.database.models import Competition, Match, MatchPlayer, Player, Season, Team
 from backend.models.data import load_lineups, load_matches
+from backend.models.player_stats import APPEARANCE_COLUMNS, STAT_COLUMNS, current_clubs, stints
 from backend.models.players import PlayerRatings, player_features
 
 router = APIRouter(prefix="/api/players")
+log = logging.getLogger("players")
 _cache: dict[str, Any] = {"at": 0.0, "table": None, "task": None}
-
+ALL_SEASONS = "all"
+# One row per (player, club, season). Player-level columns (rating, current club) repeat on each row.
+TABLE_COLUMNS: tuple[str, ...] = (
+    "id", "name", "position", "team_id", "team", "league", "season_start", "season", *STAT_COLUMNS,
+    "last_played", "impact", "on_gd90", "off_gd90", "career_minutes", "current_team_id", "current_team",
+    "current_league", "current", "club_source",
+)
 
 
 def position_group(code: str | None) -> str | None:
@@ -36,7 +45,7 @@ def position_group(code: str | None) -> str | None:
 
 
 async def _table() -> pd.DataFrame:
-    """One row per player with ratings and totals.
+    """The player table (see TABLE_COLUMNS).
 
     Rebuilding replays every lineup (minutes of CPU), so once a table exists it is served straight away
     and refreshed in the background when older than players.cache_seconds; the automation loop keeps
@@ -62,9 +71,11 @@ def _table_path():
 def _load_saved() -> pd.DataFrame | None:
     path = _table_path()
     try:
-        return pd.read_pickle(path) if path.exists() else None
+        table = pd.read_pickle(path) if path.exists() else None
     except (OSError, ValueError, EOFError):
         return None
+    # A table saved by an older version (other columns) is rebuilt instead of served.
+    return table if table is not None and list(table.columns) == list(TABLE_COLUMNS) else None
 
 
 def _save(table: pd.DataFrame) -> None:
@@ -90,6 +101,9 @@ async def refresh_table() -> pd.DataFrame:
 
 async def _rebuild() -> pd.DataFrame:
     """Database reads here, the heavy maths in a worker thread."""
+    from backend.api.routes_news import team_leagues
+    from backend.collector.squads import load_squad_lists
+
     async with AsyncSessionFactory() as session:
         matches = await load_matches(session)
         lineups, goals = await load_lineups(session)
@@ -98,23 +112,32 @@ async def _rebuild() -> pd.DataFrame:
         positions = (await session.execute(
             select(MatchPlayer.player_id, MatchPlayer.position, func.count())
             .where(MatchPlayer.position.is_not(None)).group_by(MatchPlayer.player_id, MatchPlayer.position))).all()
-        scored = dict((await session.execute(
-            select(MatchPlayer.player_id, func.sum(MatchPlayer.stats["totalGoals"].as_float()))
-            .group_by(MatchPlayer.player_id))).all())
-        assists = dict((await session.execute(
-            select(MatchPlayer.player_id, func.sum(MatchPlayer.stats["goalAssists"].as_float()))
-            .group_by(MatchPlayer.player_id))).all())
-        league_of_team = dict((await session.execute(
-            select(Match.home_team_id, Competition.code).join(Competition, Competition.id == Match.competition_id)
-            .order_by(Match.match_date))).all())  # latest league each team played in
-    table = await asyncio.to_thread(_build_table, matches, lineups, goals, names, teams, positions, scored,
-                                    assists, league_of_team)
+        appearances = pd.DataFrame((await session.execute(
+            select(MatchPlayer.player_id, MatchPlayer.team_id, Match.match_date, Season.start_year, Season.label,
+                   Competition.code, MatchPlayer.started, MatchPlayer.minute_on, MatchPlayer.minute_off,
+                   MatchPlayer.stats["totalGoals"].as_float(), MatchPlayer.stats["goalAssists"].as_float())
+            .join(Match, Match.id == MatchPlayer.match_id).join(Season, Season.id == Match.season_id)
+            .join(Competition, Competition.id == Match.competition_id)
+            .where(Match.status == "finished"))).all(), columns=list(APPEARANCE_COLUMNS))
+        sides = union_all(select(Match.home_team_id.label("team"), Match.season_id.label("season_id")),
+                          select(Match.away_team_id.label("team"), Match.season_id.label("season_id"))).subquery()
+        club_season = {int(t): int(y) for t, y in (await session.execute(
+            select(sides.c.team, func.max(Season.start_year)).join(Season, Season.id == sides.c.season_id)
+            .group_by(sides.c.team))).all()}
+        league_of_team = await team_leagues(session)
+        squads, unmatched = await load_squad_lists(session, league_of_team)
+    if unmatched:
+        log.info("Squad lists: clubs not matched to ours: %s", ", ".join(sorted(unmatched)))
+    table = await asyncio.to_thread(_build_table, matches, lineups, goals, names, teams, positions, appearances,
+                                    club_season, squads, league_of_team)
     _cache.update(at=time.monotonic(), table=table)
     await asyncio.to_thread(_save, table)
     return table
 
 
-def _build_table(matches, lineups, goals, names, teams, positions, scored, assists, league_of_team) -> pd.DataFrame:
+def _build_table(matches, lineups, goals, names, teams, positions, appearances, club_season, squads,
+                 league_of_team) -> pd.DataFrame:
+    """One row per (player, club, season) with that stint's stats, plus the player's rating and current club."""
     ratings = PlayerRatings()
     player_features(matches, lineups, goals, ratings)
     usual: dict[int, Counter] = defaultdict(Counter)
@@ -122,88 +145,139 @@ def _build_table(matches, lineups, goals, names, teams, positions, scored, assis
         group = position_group(position)
         if group:
             usual[player_id][group] += n
-    rows = []
-    for player_id, s in ratings.players.items():
-        team = ratings.team_of.get(player_id)
-        rows.append({
+    if appearances.empty:
+        return pd.DataFrame(columns=list(TABLE_COLUMNS))
+    appearances = appearances.assign(date=pd.to_datetime(appearances["date"]))
+    rows = stints(appearances)
+    clubs = current_clubs(appearances, names, club_season, squads).set_index("player_id")
+    career = rows.groupby("player_id")["minutes"].sum()
+    info = []
+    for player_id in rows["player_id"].unique():
+        s = ratings.players.get(player_id)
+        club = clubs.loc[player_id] if player_id in clubs.index else None
+        team = int(club["current_team_id"]) if club is not None else None
+        info.append({
             "id": player_id, "name": names.get(player_id, f"#{player_id}"),
-            "team_id": team, "team": teams.get(team), "league": league_of_team.get(team),
             "position": usual[player_id].most_common(1)[0][0] if usual[player_id] else None,
-            "apps": ratings.apps[player_id], "starts": ratings.starts[player_id],
-            "minutes": round(ratings.total_minutes[player_id]),
-            "goals": int(scored.get(player_id) or 0), "assists": int(assists.get(player_id) or 0),
-            "impact": round(s.impact, 3),
-            "on_gd90": round(s.on_gd / s.on_90s, 2) if s.on_90s > 0.5 else None,
-            "off_gd90": round(s.off_gd / s.off_90s, 2) if s.off_90s > 0.5 else None,
-            "last_played": ratings.last_played.get(player_id),
+            "impact": round(s.impact, 3) if s else 0.0,
+            "on_gd90": round(s.on_gd / s.on_90s, 2) if s and s.on_90s > 0.5 else None,
+            "off_gd90": round(s.off_gd / s.off_90s, 2) if s and s.off_90s > 0.5 else None,
+            "career_minutes": int(career.get(player_id, 0)),
+            "current_team_id": team, "current_team": teams.get(team), "current_league": league_of_team.get(team),
+            "current": bool(club["current"]) if club is not None else False,
+            "club_source": club["club_source"] if club is not None else None,
         })
-    table = pd.DataFrame(rows)
-    if not table.empty:
-        # "Current" = played for his (last) club within CURRENT_DAYS of that club's latest match we
-        # hold, and that club has played in the last year. A player who moved to a league we haven't
-        # loaded yet (e.g. De Bruyne to Napoli) drops out of his old club's squad this way.
-        latest = table["last_played"].max()
-        club_latest = table.groupby("team_id")["last_played"].transform("max")
-        recent_for_club = table["last_played"] >= club_latest - pd.Timedelta(days=cfg("players.current_days"))
-        club_active = club_latest >= latest - pd.Timedelta(days=cfg("players.active_club_days"))
-        table["current"] = recent_for_club & club_active
-        table["last_played"] = table["last_played"].dt.date.astype(str)
-    return table
+    table = rows.rename(columns={"player_id": "id"}).merge(pd.DataFrame(info), on="id", how="left")
+    table["team"] = table["team_id"].map(teams)
+    # "current" on a row = this row is the player's current club and he is a current player there.
+    table["current"] = table["current"].astype(bool) & (table["team_id"] == table["current_team_id"])
+    table["last_played"] = pd.to_datetime(table["last_played"]).dt.date.astype(str)
+    return table.reindex(columns=list(TABLE_COLUMNS))
 
 
 def _records(frame: pd.DataFrame) -> list[dict[str, Any]]:
     return frame.astype(object).where(frame.notna(), None).to_dict("records")
 
 
+def seasons_in(table: pd.DataFrame) -> list[str]:
+    """Season labels, newest first."""
+    pairs = set(zip(table["season_start"], table["season"], strict=True))
+    return [label for _, label in sorted(pairs, reverse=True)]
+
+
+def season_view(table: pd.DataFrame, season: str) -> pd.DataFrame:
+    """The rows of one season, or with ALL_SEASONS each player's seasons at a club added up (one row per club)."""
+    if season != ALL_SEASONS:
+        return table[table["season"] == season]
+    keys = ["id", "team_id"]
+    ordered = table.sort_values("season_start")
+    totals = ordered.groupby(keys, as_index=False)[list(STAT_COLUMNS)].sum()
+    span = ordered.groupby(keys, as_index=False).agg(first=("season", "first"), last=("season", "last"),
+                                                     last_played=("last_played", "max"), league=("league", "last"))
+    rest = ordered.groupby(keys, as_index=False).last().drop(columns=[*STAT_COLUMNS, "last_played", "league", "season"])
+    out = rest.merge(totals, on=keys).merge(span, on=keys)
+    out["season"] = out["first"].where(out["first"] == out["last"], out["first"] + " to " + out["last"])
+    return out.reindex(columns=list(TABLE_COLUMNS))
+
+
 @router.get("")
 async def players(league: str | None = None, team_id: int | None = None, q: str | None = None,
-                  min_minutes: int | None = None, current: bool = True,
+                  season: str | None = None, min_minutes: int | None = None, current: bool = True,
                   limit: int = Query(100, le=1000)) -> dict[str, Any]:
+    """Players with their stats for one season (default: the latest) at each club they played for.
+    current=True keeps only each player's current club, and only players still there."""
     table = await _table()
     if table.empty:
-        return {"total": 0, "players": [], "rated_players": 0}
-    view = table[table["minutes"] >= (cfg("players.list_min_minutes") if min_minutes is None else min_minutes)]
+        return {"total": 0, "players": [], "rated_players": 0, "seasons": [], "season": None, "min_minutes": 0}
+    seasons = seasons_in(table)
+    chosen = season if season in (*seasons, ALL_SEASONS) else seasons[0]
+    view = season_view(table, chosen)
     if current:
-        view = view[view["current"]]
+        view = view[view["current"].fillna(False).astype(bool)]
     if league:
         view = view[view["league"] == league.upper()]
     if team_id:
         view = view[view["team_id"] == team_id]
+    if min_minutes is None:
+        # A share of the most minutes anyone has here (capped), so the start of a season isn't empty.
+        top = float(view["minutes"].max()) if not view.empty else 0.0
+        min_minutes = int(round(min(cfg("players.list_min_minutes"), cfg("players.list_min_share") * top)))
+    view = view[view["minutes"] >= min_minutes]
     if q:
         view = view[view["name"].str.contains(q, case=False, na=False)]
     view = view.sort_values("impact", ascending=False)
     return {"total": int(len(view)), "players": _records(view.head(limit)),
-            "rated_players": int(len(table))}
+            "rated_players": int(table["id"].nunique()), "seasons": seasons, "season": chosen,
+            "min_minutes": min_minutes}
 
 
 @router.get("/teams")
 async def teams(league: str | None = None) -> list[dict[str, Any]]:
+    """Clubs with current players, under the league each plays in now."""
     table = await _table()
     if table.empty:
         return []
-    view = table if not league else table[table["league"] == league.upper()]
-    view = view[view["current"]]
-    grouped = view.groupby(["team_id", "team", "league"], dropna=True).agg(players=("id", "count")).reset_index()
+    view = table[table["current"].fillna(False).astype(bool)].drop_duplicates("id")
+    view = view.rename(columns={"current_team_id": "tid", "current_team": "tname", "current_league": "tleague"})
+    if league:
+        view = view[view["tleague"] == league.upper()]
+    grouped = view.groupby(["tid", "tname", "tleague"], dropna=True).agg(players=("id", "count")).reset_index()
+    grouped = grouped.rename(columns={"tid": "team_id", "tname": "team", "tleague": "league"})
     return _records(grouped.sort_values(["league", "team"]))
 
 
 @router.get("/teams/{team_id}")
-async def squad(team_id: int) -> dict[str, Any]:
+async def squad(team_id: int, season: str | None = None) -> dict[str, Any]:
+    """The club's current players with their stats for it this season (or `season`), and a best XI."""
     table = await _table()
     if table.empty or team_id not in set(table["team_id"].dropna()):
         raise HTTPException(404, "No player data for this team yet")
-    members = table[(table["team_id"] == team_id) & table["current"]].sort_values("minutes", ascending=False)
+    members = table[table["current"].fillna(False).astype(bool) & (table["current_team_id"] == team_id)]
     if members.empty:
         raise HTTPException(404, "No current players for this team")
-    eligible = members[members["minutes"] >= cfg("players.min_minutes_for_xi")]
+    club_rows = table[table["team_id"] == team_id]
+    label = season if season in set(club_rows["season"]) else \
+        club_rows.sort_values("season_start")["season"].iloc[-1]
+    this_season = club_rows[club_rows["season"] == label].set_index("id")
+    people = members.sort_values("season_start").drop_duplicates("id", keep="last").set_index("id")
+    rows = []
+    for player_id, p in people.iterrows():
+        stats = this_season.loc[player_id] if player_id in this_season.index else None
+        rows.append({**p.to_dict(), "id": player_id, "team_id": team_id, "team": p["current_team"], "season": label,
+                     **{c: int(stats[c]) if stats is not None else 0 for c in STAT_COLUMNS},
+                     "last_played": stats["last_played"] if stats is not None else p["last_played"]})
+    squad_frame = pd.DataFrame(rows).sort_values(["minutes", "career_minutes"], ascending=False)
+    eligible = squad_frame[squad_frame["career_minutes"] >= cfg("players.min_minutes_for_xi")]
     xi, used = [], set()
     for group, count in cfg("players.formation").items():
         pick = eligible[(eligible["position"] == group) & ~eligible["id"].isin(used)].nlargest(count, "impact")
         xi += [{**r, "slot": group} for r in _records(pick)]
         used |= set(pick["id"])
+    outfield = "-".join(str(n) for g, n in cfg("players.formation").items() if g != "GK")
     return {
-        "team_id": team_id, "team": members["team"].iloc[0], "league": members["league"].iloc[0],
-        "squad": _records(members), "best_xi": xi,
+        "team_id": team_id, "team": squad_frame["team"].iloc[0], "league": people["current_league"].iloc[0],
+        "season": label, "squad": _records(squad_frame), "best_xi": xi,
         "best_xi_impact": round(sum(p["impact"] for p in xi), 3),
-        "note": f"Best XI = the highest with/without impact per position ({'-'.join(str(n) for g, n in cfg('players.formation').items() if g != 'GK')}) among current players with {cfg('players.min_minutes_for_xi')}+ minutes.",
+        "note": f"Best XI = the highest with/without impact per position ({outfield}) among current players "
+                f"with {cfg('players.min_minutes_for_xi')}+ minutes in our data.",
     }

@@ -28,6 +28,12 @@ SPIDERS = ("espn_news", "rss_news")
 PROVIDER = "espn"
 
 
+def news_sources() -> list[dict[str, Any]]:
+    """Every news source: ESPN's feed and each RSS feed (name, label, language, country, league, url)."""
+    espn = dict(cfg("news.espn_source"))
+    return [{**espn, "url": cfg("scraper.espn.feed_url")}, *(dict(feed) for feed in cfg("news.rss"))]
+
+
 async def _mapping(session: AsyncSession, entity_type: str) -> dict[str, int]:
     rows = (await session.execute(
         select(ProviderEntityMapping.provider_entity_id, ProviderEntityMapping.canonical_id).where(
@@ -90,6 +96,7 @@ async def load_news(session: AsyncSession) -> dict[str, Any]:
     teams = await _mapping(session, "team")
     players = await _mapping(session, "player")
     aliases = await team_aliases(session)
+    languages = {source["name"]: source["language"] for source in news_sources()}
     items = (await session.execute(
         select(ScrapedItem).where(ScrapedItem.spider.in_(SPIDERS), ScrapedItem.item_type == "news",
                                   ScrapedItem.loaded_at.is_(None))
@@ -97,7 +104,7 @@ async def load_news(session: AsyncSession) -> dict[str, Any]:
     loaded = linked = 0
     for item in items:
         a = item.data
-        scored = analyse(a["headline"], a.get("summary"))
+        scored = analyse(a["headline"], a.get("summary"), a.get("language") or languages.get(a.get("source", PROVIDER), "en"))
         values = {
             "provider": a.get("source", PROVIDER), "external_id": a["id"], "league": a.get("league"),
             "published_at": datetime.fromisoformat(a["published"].replace("Z", "+00:00")),

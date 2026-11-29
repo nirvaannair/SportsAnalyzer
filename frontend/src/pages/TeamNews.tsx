@@ -26,14 +26,24 @@ export default function TeamNews() {
   const [league, setLeague] = useState('')
   const [team, setTeam] = useState<{ id: number; name: string } | null>(null)
   const [injuryOnly, setInjuryOnly] = useState(false)
+  const [source, setSource] = useState('')
+  const [showSources, setShowSources] = useState(false)
+  const sources = useQuery({ queryKey: ['news', 'sources'], queryFn: api.newsSources, refetchInterval: refresh('minute') })
   const mood = useQuery({ queryKey: ['news', 'teams', league], queryFn: () => api.newsTeams(league), refetchInterval: refresh('minute') })
   const articles = useQuery({
-    queryKey: ['news', 'articles', league, team?.id, injuryOnly],
-    queryFn: () => api.newsArticles({ league, team_id: team?.id, injury: injuryOnly || undefined }),
+    queryKey: ['news', 'articles', league, team?.id, injuryOnly, source],
+    queryFn: () => api.newsArticles({ league, team_id: team?.id, injury: injuryOnly || undefined, source }),
     refetchInterval: refresh('minute'),
   })
   const total = mood.data?.total_articles ?? 0
   const since = mood.data?.collecting_since
+  const sourceList = sources.data?.sources ?? []
+  const active = sourceList.filter((s) => s.recent > 0).length
+  const espnShare = (() => {
+    const recent = sourceList.reduce((n, s) => n + s.recent, 0)
+    const espn = sourceList.find((s) => s.source === 'espn')?.recent ?? 0
+    return recent ? espn / recent : 0
+  })()
 
   return (
     <>
@@ -56,11 +66,37 @@ export default function TeamNews() {
           verdictLabel: total > setting<number>('verdicts.news_enough') ? 'Enough history' : 'Building history',
         },
         {
+          title: 'Where the news comes from',
+          body: `${sourceList.length} sources: ESPN's news feed plus RSS feeds from British, Spanish, Italian, German and French outlets (league-specific where the site offers one). ${active} gave articles in the last ${sources.data?.days ?? setting<number>('news.feature_days')} days; ESPN is ${Math.round(espnShare * 100)}% of them. Feeds are listed in Settings → news.rss; each one's robots.txt allows automated reading. Spanish, Italian, German and French articles are scored with word lists in their own language (news.languages).`,
+          verdict: active >= 2 && espnShare < 0.5 ? 'good' : 'medium',
+          verdictLabel: espnShare < 0.5 ? 'Many sources' : 'Mostly ESPN',
+        },
+        {
           title: 'How the scoring works',
           body: `A transparent football word list (no black box, editable in Settings → news.words): "thrash", "unbeaten", "returns" count as good; "slump", "sacked", "ruled out" as bad; the headline counts ${setting<number>('news.headline_weight')}×. Betting talk is ignored. Hover a headline to see the words it found.`,
           verdict: 'info',
         },
       ]} />
+
+      <Card className="mb-6">
+        <CardHeader title={`Sources · last ${sources.data?.days ?? setting<number>('news.feature_days')} days`} aside={
+          <button onClick={() => setShowSources(!showSources)} className="text-xs text-zinc-500 hover:underline">
+            {showSources ? 'Hide' : `Show all ${sourceList.length}`}
+          </button>
+        } />
+        <div className="flex flex-wrap gap-2 px-5 pb-4">
+          {[...sourceList].sort((a, b) => b.recent - a.recent).filter((s) => showSources || s.recent > 0).map((s) => (
+            <button key={s.source} onClick={() => setSource(source === s.source ? '' : s.source)}
+              title={`${s.articles.toLocaleString('en-IN')} articles in total · ${s.linked_recent} recent ones linked to a team${s.latest ? ` · newest ${ago(s.latest)}` : ''}${s.configured ? '' : ' · no longer in settings'}`}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs ${source === s.source ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900' : 'border-zinc-200 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/40'}`}>
+              <span>{s.label}</span>
+              {s.language && s.language !== 'en' && <span className="uppercase text-[10px] opacity-60">{s.language}</span>}
+              <span className="tabular font-medium">{s.recent.toLocaleString('en-IN')}</span>
+            </button>
+          ))}
+          {sourceList.length === 0 && <span className="text-xs text-zinc-500">Loading…</span>}
+        </div>
+      </Card>
 
       <div className="grid gap-6 lg:grid-cols-5">
         <Card className="lg:col-span-2">
@@ -81,7 +117,7 @@ export default function TeamNews() {
                     <div className="min-w-0 flex-1">
                       <div className="truncate font-medium">{t.team}</div>
                       <div className="text-xs text-zinc-500 dark:text-zinc-400">
-                        {t.articles} articles{t.injury_stories > 0 ? ` · ${t.injury_stories.toFixed(1)} injury stories` : ''}
+                        {t.articles} articles · {t.sources} {t.sources === 1 ? 'source' : 'sources'}{t.injury_stories > 0 ? ` · ${t.injury_stories.toFixed(1)} injury stories` : ''}
                       </div>
                     </div>
                     <Mood value={t.sentiment} />
@@ -93,7 +129,7 @@ export default function TeamNews() {
         </Card>
 
         <Card className="lg:col-span-3">
-          <CardHeader title={team ? `News · ${team.name}` : 'Latest news'} aside={
+          <CardHeader title={`${team ? `News · ${team.name}` : 'Latest news'}${source ? ` · ${sourceList.find((s) => s.source === source)?.label ?? source}` : ''}`} aside={
             <label className="flex items-center gap-1.5 text-xs text-zinc-500">
               <input type="checkbox" checked={injuryOnly} onChange={(e) => setInjuryOnly(e.target.checked)} className="accent-zinc-900 dark:accent-zinc-100" />
               Injuries only
@@ -109,10 +145,11 @@ export default function TeamNews() {
                     </div>
                     {a.summary && <p className="mt-0.5 line-clamp-2 text-xs text-zinc-500 dark:text-zinc-400">{a.summary}</p>}
                     <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500">
-                      <span>{ago(a.published_at)} · {a.league}</span>
+                      <span>{ago(a.published_at)}{a.league ? ` · ${a.league}` : ''}</span>
+                      <span className="rounded border border-zinc-200 px-1.5 py-0.5 dark:border-zinc-700">{a.source_label}</span>
                       {a.teams.map((t) => <span key={t.name} className="rounded bg-zinc-100 px-1.5 py-0.5 dark:bg-zinc-800">{t.name}</span>)}
                       {a.injury && <VerdictBadge verdict="bad" label="Injury" />}
-                      {a.url && <a href={a.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 hover:underline">ESPN <ExternalLink className="size-3" /></a>}
+                      {a.url && <a href={a.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 hover:underline">Read <ExternalLink className="size-3" /></a>}
                     </div>
                   </div>
                   <Mood value={a.sentiment} />

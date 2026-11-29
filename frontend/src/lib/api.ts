@@ -241,21 +241,27 @@ export type Collector = { enabled: boolean; providers: CollectorProvider[] }
 
 export type PlayerRow = {
   id: number; name: string; team_id: number | null; team: string | null; league: string | null; position: string | null
-  apps: number; starts: number; minutes: number; goals: number; assists: number
+  season: string; apps: number; starts: number; minutes: number; goals: number; assists: number
   impact: number; on_gd90: number | null; off_gd90: number | null; last_played: string; current: boolean
+  career_minutes: number; current_team_id: number | null; current_team: string | null; current_league: string | null
+  club_source: 'lineups' | 'squad list' | 'lineups + squad list' | null
 }
 export type Squad = {
-  team_id: number; team: string; league: string | null; squad: PlayerRow[]
+  team_id: number; team: string; league: string | null; season: string; squad: PlayerRow[]
   best_xi: (PlayerRow & { slot: string })[]; best_xi_impact: number; note: string
 }
 
 export type NewsArticleRow = {
-  id: number; league: string | null; published_at: string; headline: string; summary: string | null; url: string | null
+  id: number; source: string; source_label: string; league: string | null; published_at: string; headline: string; summary: string | null; url: string | null
   sentiment: number; injury: boolean
-  signals: { positive: string[]; negative: string[]; injury_terms: string[]; manager: boolean; form: boolean; transfer: boolean }
+  signals: { positive: string[]; negative: string[]; injury_terms: string[]; manager: boolean; form: boolean; transfer: boolean; language?: string }
   teams: { id: number; name: string }[]; players: { id: number; name: string }[]
 }
-export type NewsTeamMood = { team_id: number; team: string; league: string | null; weight: number; sentiment: number | null; injury_stories: number; articles: number }
+export type NewsTeamMood = { team_id: number; team: string; league: string | null; weight: number; sentiment: number | null; injury_stories: number; articles: number; sources: number }
+export type NewsSource = {
+  source: string; label: string; language: string | null; country: string | null; league: string | null
+  articles: number; recent: number; linked_recent: number; latest: string | null; configured: boolean
+}
 
 export type ForwardRule = { bets: number; open: number; won: number; priced: number; profit: number; roi: number | null; cumulative: { t: string; profit: number }[] }
 export type ForwardModel = {
@@ -396,15 +402,16 @@ export const api = {
   setCollector: (body: { enabled?: boolean; providers?: Record<string, { enabled?: boolean; daily_budget?: number }> }) =>
     patch<Collector>('/api/collector', body),
   retryCollector: (name: string) => post(`/api/collector/providers/${name}/retry-failed`),
-  players: (params: { league?: string; team_id?: number; q?: string; min_minutes?: number; current?: boolean }) => {
+  players: (params: { league?: string; team_id?: number; q?: string; season?: string; min_minutes?: number; current?: boolean }) => {
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]))
-    return request<{ total: number; players: PlayerRow[]; rated_players: number }>(`/api/players?${qs}`)
+    return request<{ total: number; players: PlayerRow[]; rated_players: number; seasons: string[]; season: string | null; min_minutes: number }>(`/api/players?${qs}`)
   },
   playerTeams: (league?: string) => request<{ team_id: number; team: string; league: string; players: number }[]>(`/api/players/teams${league ? `?league=${league}` : ''}`),
   squad: (teamId: number) => request<Squad>(`/api/players/teams/${teamId}`),
   newsTeams: (league?: string) =>
     request<{ days: number; teams: NewsTeamMood[]; total_articles: number; collecting_since: string | null }>(`/api/news/teams${league ? `?league=${league}` : ''}`),
-  newsArticles: (params: { league?: string; team_id?: number; injury?: boolean }) => {
+  newsSources: () => request<{ days: number; sources: NewsSource[] }>('/api/news/sources'),
+  newsArticles: (params: { league?: string; team_id?: number; injury?: boolean; source?: string }) => {
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]))
     return request<NewsArticleRow[]>(`/api/news/articles?${qs}`)
   },

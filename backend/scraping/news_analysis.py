@@ -17,16 +17,23 @@ from backend.core.settings import cfg
 WORD_START = WORD_END = r"\b"  # regex word boundary
 
 
-def _words(kind: str) -> tuple[str, ...]:
-    """Word lists live in config/settings.toml under [news.words]."""
+def _words(kind: str, language: str = "en") -> tuple[str, ...]:
+    """Word lists live in config/settings.toml: [news.words] for English, [news.languages.<code>] for others.
+    A language without its own lists falls back to English."""
+    if language != "en":
+        try:
+            return tuple(cfg(f"news.languages.{language}.{kind}"))
+        except KeyError:
+            pass
     return tuple(cfg(f"news.words.{kind}"))
 
 
-def _terms(text: str, terms: tuple[str, ...]) -> list[str]:
-    """Whole words/phrases found in `text` (prefix match for the few stems in PREFIXES)."""
+def _terms(text: str, terms: tuple[str, ...], language: str = "en") -> list[str]:
+    """Whole words/phrases found in `text` (prefix match for the few stems in the language's prefixes)."""
     found = []
+    stems = _words("prefixes", language)
     for term in terms:
-        tail = "" if term in _words("prefixes") else WORD_END
+        tail = "" if term in stems else WORD_END
         if re.search(WORD_START + re.escape(term) + tail, text):
             found.append(term)
     return found
@@ -54,28 +61,38 @@ def _vader(headline: str, summary: str | None, headline_weight: float) -> float:
     return (headline_weight * head + body) / (headline_weight + 1)
 
 
-def analyse(headline: str, summary: str | None) -> dict[str, Any]:
+def analyse(headline: str, summary: str | None, language: str = "en") -> dict[str, Any]:
+    """Score one article. `language` picks the word lists; VADER is only used for news.vader_languages."""
+    lang = language or "en"
     head = (headline or "").lower()
     body = (summary or "").lower()
-    for word in _words("betting"):  # strip betting talk before scoring
+    for word in _words("betting", lang):  # strip betting talk before scoring
         head, body = head.replace(word, " "), body.replace(word, " ")
     weight = cfg("news.headline_weight")
-    pos = _terms(head, _words("positive")) * weight + _terms(body, _words("positive"))
-    neg = _terms(head, _words("negative")) * weight + _terms(body, _words("negative"))
+
+    def terms(text: str, kind: str) -> list[str]:
+        return _terms(text, _words(kind, lang), lang)
+
+    pos = terms(head, "positive") * weight + terms(body, "positive")
+    neg = terms(head, "negative") * weight + terms(body, "negative")
     text = f"{head} {body}"
     words_score = (len(pos) - len(neg)) / (len(pos) + len(neg) + weight)
-    vader_score = _vader(headline, summary, weight)
-    weights = cfg("news.sentiment_weights")
+    weights = dict(cfg("news.sentiment_weights"))
+    if lang in cfg("news.vader_languages"):
+        vader_score: float | None = _vader(headline, summary, weight)
+    else:
+        vader_score, weights["vader"] = None, 0.0  # VADER can't read this language
     total = weights["words"] + weights["vader"]
-    score = (weights["words"] * words_score + weights["vader"] * vader_score) / total if total else 0.0
+    score = (weights["words"] * words_score + weights["vader"] * (vader_score or 0.0)) / total if total else 0.0
     return {
         "sentiment": round(max(-1.0, min(1.0, score)), 3),
-        "injury": bool(_terms(text, _words("injury"))),
+        "injury": bool(terms(text, "injury")),
         "signals": {
-            "words_score": round(words_score, 3), "vader_score": round(vader_score, 3),
+            "language": lang, "words_score": round(words_score, 3),
+            "vader_score": round(vader_score, 3) if vader_score is not None else None,
             "positive": sorted(set(pos)), "negative": sorted(set(neg)),
-            "injury_terms": sorted(set(_terms(text, _words("injury")))),
-            "manager": bool(_terms(text, _words("manager"))), "form": bool(_terms(text, _words("form"))),
-            "transfer": bool(_terms(text, _words("transfer"))),
+            "injury_terms": sorted(set(terms(text, "injury"))),
+            "manager": bool(terms(text, "manager")), "form": bool(terms(text, "form")),
+            "transfer": bool(terms(text, "transfer")),
         },
     }

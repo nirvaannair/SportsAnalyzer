@@ -1,12 +1,18 @@
-"""Scrapy spider: football news from RSS feeds listed in config/settings.toml ([[news.rss]]).
+"""Scrapy spider: football news from the RSS feeds listed in config/settings.toml ([[news.rss]]).
 
-RSS is published for automated readers; each feed's robots.txt allows it. Only the headline,
-summary, date and link are kept. Teams are linked later by name (backend/scraping/news_loader.py).
+RSS is published for automated readers; each feed's robots.txt allows it (Scrapy obeys robots.txt,
+so a feed whose site later forbids it is skipped). Only the headline, summary, date and link are
+kept. Each article remembers its feed (the source shown on the Team news page), the feed's language
+(which word list scores it) and, for single-league feeds, the league. Teams are linked later by name
+(backend/scraping/news_loader.py).
 """
 
 from __future__ import annotations
 
 import hashlib
+import html
+import re
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -14,26 +20,54 @@ import scrapy
 
 from backend.core.settings import cfg
 
+_TAGS = re.compile(r"<[^>]+>")
+_SPACES = re.compile(r"\s+")
 
-def parse_feed(xml_items: list[dict[str, str]], feed: str) -> list[dict[str, Any]]:
-    """Items as {title, description, link, guid, pubDate} -> our article records."""
+
+def clean_text(value: str | None) -> str:
+    """Feed text without HTML tags or entities ('&egrave;' -> 'è', '<p>…</p>' -> '…')."""
+    text = html.unescape(html.unescape(value or ""))  # some feeds escape their entities twice
+    return _SPACES.sub(" ", _TAGS.sub(" ", text)).strip()
+
+
+def parse_date(value: str | None) -> str | None:
+    """RFC 822 dates (RSS) or ISO 8601 (some feeds, Atom) -> ISO 8601 with a time zone (UTC if none given)."""
+    value = (value or "").strip()
+    if not value:
+        return None
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        try:
+            when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return (when if when.tzinfo else when.replace(tzinfo=UTC)).isoformat()
+
+
+def parse_feed(xml_items: list[dict[str, str]], feed: str | dict[str, Any]) -> list[dict[str, Any]]:
+    """Items as {title, description, link, guid, pubDate (or date/published/updated)} -> our article records.
+    `feed` is the feed's settings entry (or just its name)."""
+    info = feed if isinstance(feed, dict) else {"name": feed}
+    name = info["name"]
     out = []
     for item in xml_items:
-        title, published = (item.get("title") or "").strip(), item.get("pubDate")
-        if not title or not published:
-            continue
-        try:
-            when = parsedate_to_datetime(published).isoformat()
-        except (TypeError, ValueError):
+        title = clean_text(item.get("title"))
+        when = parse_date(item.get("pubDate") or item.get("date") or item.get("published") or item.get("updated"))
+        if not title or not when:
             continue
         link = (item.get("link") or "").strip() or None
-        key = item.get("guid") or link or title
+        key = (item.get("guid") or "").strip() or link or title
         out.append({
-            "id": f"{feed}:{hashlib.sha1(key.encode()).hexdigest()[:20]}", "source": feed, "league": None,
-            "published": when, "headline": title, "summary": (item.get("description") or "").strip() or None,
+            "id": f"{name}:{hashlib.sha1(key.encode()).hexdigest()[:20]}", "source": name,
+            "league": info.get("league") or None, "language": info.get("language") or "en",
+            "published": when, "headline": title, "summary": clean_text(item.get("description")) or None,
             "url": link, "teams": [], "players": [], "topics": [],
         })
     return out
+
+
+FIELDS = ("title", "description", "link", "guid", "pubDate", "date", "published", "updated")
 
 
 class RssNewsSpider(scrapy.Spider):
@@ -42,11 +76,10 @@ class RssNewsSpider(scrapy.Spider):
 
     async def start(self):
         for feed in cfg("news.rss"):
-            yield scrapy.Request(feed["url"], callback=self.parse, cb_kwargs={"feed": feed["name"]})
+            yield scrapy.Request(feed["url"], callback=self.parse, cb_kwargs={"feed": dict(feed)})
 
-    def parse(self, response, feed: str):
+    def parse(self, response, feed: dict[str, Any]):
         response.selector.remove_namespaces()
-        items = [{field: node.xpath(f"string({field})").get() for field in ("title", "description", "link", "guid", "pubDate")}
-                 for node in response.xpath("//item")]
+        items = [{field: node.xpath(f"string({field})").get() for field in FIELDS} for node in response.xpath("//item")]
         for article in parse_feed(items, feed):
             yield {"item_type": "news", "key": article["id"], "source_url": response.url, "data": article}
