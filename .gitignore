@@ -58,4 +58,5 @@ data/models/
 data/training/
 data/logs/
 data/live_features.pkl
+data/players_table.pkl
 config/settings.local.json
