@@ -116,7 +116,7 @@ export default function Overview() {
         },
         {
           title: 'Results',
-          body: 'Final scores of the last two weeks and where they came from: ESPN (minutes after the match), Stake (through the helper) or football-data.co.uk (a day or two later, with shots and corners; it replaces the quick score). Bets, mock bets and the models' self-correction settle as soon as a score arrives. "Waiting" = matches that should be over but have no score yet.',
+          body: 'Final scores of the last two weeks and where they came from: ESPN (minutes after the match), Stake (through the helper) or football-data.co.uk (a day or two later, with shots and corners; it replaces the quick score). Bets, mock bets and the models’ self-correction settle as soon as a score arrives. "Waiting" = matches that should be over but have no score yet.',
           verdict: !results.data ? 'medium' : results.data.waiting_for_result ? 'medium' : 'good',
           verdictLabel: results.data?.waiting_for_result ? `${results.data.waiting_for_result} waiting` : 'Up to date',
         },
