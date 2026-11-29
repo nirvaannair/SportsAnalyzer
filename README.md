@@ -37,7 +37,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-11-29)
+## Project handover (last updated 2026-11-29, players + news sources)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -103,9 +103,9 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **Trained ML models**: XGBoost (CUDA) + residual neural net (PyTorch CUDA), each global + per-league fine-tuned + "auto" (best per league) + ensemble; Training page with live loss curves | ✅ (see "ML models" below) | `backend/models/features.py`, `backend/models/ml.py`, `backend/training.py`, Training page |
 | **Free-plan API collector**: on/off switch per provider, daily budgets, quota meters, persistent queue | ✅ running: API-Football (injuries, then xG + player stats per match, 90 requests/day), OpenLigaDB, TheSportsDB, football-data.org (key added 2026-11-26) | `backend/collector/`, Data sources page |
 | Cross-league strength (European cups / domestic cups data) | ⏳ partly: ratings carry across divisions; Champions League matches now collected from football-data.org | |
-| Player pages + player impact model (with/without), player vs opponent style | ⏳ after the backfill finishes | |
+| Player pages + player impact model (with/without), per-club per-season stats, current clubs (lineups + football-data.org squad lists) | ✅ (player vs opponent style ⏳) | `backend/models/player_stats.py`, Players page |
 | 3D team style maps | ⏳ | |
-| Injury/news spiders | ⏳ | |
+| News spiders: ESPN + 40 RSS feeds in 5 languages, per-source counts | ✅ (injury spiders ⏳) | `backend/scraping/spiders/rss_news.py`, Team news page |
 
 ### Known issues / gaps
 - Models are honest and calibrated but **weaker than the market**; the player layer and injuries are the plan to close the gap. Don't enable auto mode for real money until paper trading shows a calibrated, positive edge.
@@ -361,6 +361,55 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
 - After every app restart the helper froze until the Stake tab was reloaded: a request cut off by the restart hung
   forever and the helper waited on it. Now every request has a time limit (30 s to Stake / the background, 20 s to the
   app) and a watchdog abandons a tick stuck for 3 minutes. Reload the extension once in `chrome://extensions`.
+
+### Players page: per-club, per-season stats and reliable current clubs (2026-11-29)
+- **Bug:** minutes, goals and assists were lifetime totals (every club, every season since 2019) credited to the
+  player's latest club (Darnell Furlong: 23,937 minutes "at Ipswich"). Now `backend/models/player_stats.py` counts
+  them **per (player, club, season)** from league lineups (full match = 90 minutes, stoppage time not added; unused
+  substitutes count as "in the squad" but add no appearance). The page has a **Season** filter (default: latest;
+  "All seasons" adds each club's seasons up) and a **Club** filter; a player who moved shows one line per club.
+  Impact and on/off GD stay all-seasons (recent matches weigh more), as before.
+- **Current club** = club of the latest appearance, cross-checked with **football-data.org squad lists** (already
+  collected by the API collector; `backend/collector/squads.py` maps their clubs to ours by name within each league).
+  A squad list newer than the last appearance wins (summer signings who haven't played yet, e.g. Ramsdale ->
+  Southampton). Where a club has a squad list, a player missing from it who hasn't been named this season is no
+  longer "current" (summer departures). The collector now re-fetches squad lists weekly
+  (`collector.providers.football_data_org.refresh_days`). Each row shows "current · confirmed" (lineup and squad list
+  agree), "now X" (moved) or "left / unknown". football-data.org covers the five top divisions plus the Championship,
+  not the other four second tiers, which use the lineup rule alone (`players.current_days`).
+- Emiliano Martínez at **Chelsea is correct**: he joined from Aston Villa in August 2026 (ESPN lineups,
+  football-data.org's squad list and Wikipedia agree).
+- **Checked against Wikipedia (2026-11-29):** Martínez (Villa 2025/26 32 apps/0; Chelsea 2026/27 8/0), Furlong (Ipswich
+  40/1 + West Brom 3/0), Calvert-Lewin (Leeds 35/14), Haaland (35/27; 11/9), Ramsdale (Newcastle 12/0), Ferguson (Roma
+  16/3) all match. Small gaps: Calvert-Lewin 2026/27 goals 5 here vs 6 on Wikipedia; Kane 2025/26 30 apps here vs 31
+  (ESPN lineups). Known limit: loans to leagues we don't cover (Vermeeren, Leipzig -> Antwerp) still show the parent
+  club, because football-data.org lists him there too.
+- **Identity fix:** ESPN's "Deportivo" (La Coruña, promoted to La Liga) had been manually matched to the defunct
+  "Reus Deportiu" on 2026-11-29, so La Coruña's 13 La Liga matches had no lineups and 3 phantom Reus fixtures existed.
+  Re-pointed to La Coruna (team 66), phantom fixtures deleted, lineups loaded. On Identity review, check the
+  suggested club's recent matches before confirming.
+- Tests: `tests/test_player_stats.py`. The saved table (`players.table_file`) is rebuilt automatically when its
+  columns change.
+
+### Team news: 41 sources in five languages (2026-11-29)
+- ESPN was most of the news. Now **ESPN + 40 RSS feeds** (`[[news.rss]]`, each with `label`, `language`, `country`
+  and `league` for single-league feeds): BBC, Guardian, Sky (general + Premier League/Championship, Guardian also La
+  Liga/Serie A/Bundesliga/Ligue 1), Mirror, Daily Mail, Football Italia; **Spain** El Mundo (Primera, Segunda), Mundo
+  Deportivo (+ LaLiga), La Vanguardia, ABC; **Italy** Gazzetta, Corriere dello Sport, Tuttosport (Serie A and B),
+  TuttoMercatoWeb; **Germany** kicker and Sportschau (Bundesliga, 2. Bundesliga); **France** L'Équipe (Ligue 1, 2),
+  RMC Sport, Le Figaro, Foot Mercato. Every league has at least one dedicated feed. Robots.txt checked for each
+  (Scrapy obeys it on every run). First run: ~1,800 articles, ~40% linked to a team; ESPN fell to under 10% of the
+  week's articles.
+- **Not used:** club official sites (none of the tracked clubs has a working feed), Transfermarkt (forbids automated
+  collection), feeds.as.com (robots.txt refuses), AS and Marca's own feeds (stopped updating; AS's 2022 articles were
+  deleted so they don't leak into 2022 training features), The Telegraph (402 to automated readers).
+  API-Football injuries stay a model input only: the free plan has no current season.
+- **Foreign-language scoring:** `[news.languages.es|it|de|fr]` word lists (positive, negative, injury, manager,
+  form, transfer, betting). VADER only runs for `news.vader_languages` (English). HTML and entities are stripped from
+  summaries; ISO dates are accepted.
+- **Page:** a Sources strip with each source's article count over the last 7 days (click to filter, hover for totals
+  and how many were linked to a team), the source on every article, and "N sources" per team.
+  API: `GET /api/news/sources`, `GET /api/news/articles?source=`. Tests: `tests/test_news_sources.py`.
 
 ### Next steps (in order)
 0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.6**, loaded from

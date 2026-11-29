@@ -8,17 +8,25 @@ from typing import Any
 from fastapi import APIRouter, Query
 from sqlalchemy import Integer, cast, func, literal_column, select, union_all
 
+from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
 from backend.database.models import Competition, Match, NewsArticle, NewsMention, Team
+from backend.scraping.news_loader import news_sources
 
 router = APIRouter(prefix="/api/news")
 
 
+def _labels() -> dict[str, str]:
+    return {source["name"]: source["label"] for source in news_sources()}
+
+
 @router.get("/articles")
 async def articles(league: str | None = None, team_id: int | None = None, injury: bool | None = None,
-                   limit: int = Query(60, le=300)) -> list[dict[str, Any]]:
+                   source: str | None = None, limit: int = Query(60, le=300)) -> list[dict[str, Any]]:
     async with AsyncSessionFactory() as session:
         query = select(NewsArticle).order_by(NewsArticle.published_at.desc()).limit(limit)
+        if source:
+            query = query.where(NewsArticle.provider == source)
         if league:
             query = query.where(NewsArticle.league == league.upper())
         if injury is not None:
@@ -34,7 +42,9 @@ async def articles(league: str | None = None, team_id: int | None = None, injury
     for article_id, team, label, player in mentions:
         entry = tags.setdefault(article_id, {"teams": [], "players": []})
         (entry["players"] if player or team is None else entry["teams"]).append({"id": team or player, "name": label})
-    return [{"id": a.id, "league": a.league, "published_at": a.published_at, "headline": a.headline,
+    labels = _labels()
+    return [{"id": a.id, "source": a.provider, "source_label": labels.get(a.provider, a.provider),
+             "league": a.league, "published_at": a.published_at, "headline": a.headline,
              "summary": a.summary, "url": a.url, "sentiment": a.sentiment, "injury": a.injury,
              "signals": a.signals, **tags.get(a.id, {"teams": [], "players": []})} for a in rows]
 
@@ -60,7 +70,7 @@ async def team_mood(league: str | None = None, days: int = 7) -> dict[str, Any]:
             select(NewsMention.team_id, Team.name,
                    func.sum(NewsMention.weight), func.sum(NewsMention.weight * NewsArticle.sentiment),
                    func.sum(NewsMention.weight * cast(NewsArticle.injury, Integer)),
-                   func.count())
+                   func.count(), func.count(func.distinct(NewsArticle.provider)))
             .join(NewsArticle, NewsArticle.id == NewsMention.article_id)
             .join(Team, Team.id == NewsMention.team_id)
             .where(NewsArticle.published_at >= since)
@@ -73,7 +83,38 @@ async def team_mood(league: str | None = None, days: int = 7) -> dict[str, Any]:
     # A team belongs to the league it plays in, not to the feed an article came from (a 2. Bundesliga
     # story can mention Chelsea).
     teams = [{"team_id": t, "team": name, "league": leagues.get(t), "weight": round(w, 2),
-              "sentiment": round(s / w, 3) if w else None, "injury_stories": round(i or 0, 2), "articles": n}
-             for t, name, w, s, i, n in rows if not league or leagues.get(t) == league.upper()]
+              "sentiment": round(s / w, 3) if w else None, "injury_stories": round(i or 0, 2), "articles": n,
+              "sources": k}
+             for t, name, w, s, i, n, k in rows if not league or leagues.get(t) == league.upper()]
     teams.sort(key=lambda r: (r["sentiment"] is None, -(r["sentiment"] or 0)))
     return {"days": days, "teams": teams, "total_articles": total, "collecting_since": oldest}
+
+
+@router.get("/sources")
+async def sources(days: int | None = None) -> dict[str, Any]:
+    """Every news source with how many articles it gave: in total, in the last `days` (default news.feature_days),
+    how many of those were linked to one of our teams, and its newest article."""
+    days = days or cfg("news.feature_days")
+    since = datetime.now(UTC) - timedelta(days=days)
+    async with AsyncSessionFactory() as session:
+        recent = NewsArticle.published_at >= since
+        rows = (await session.execute(
+            select(NewsArticle.provider, func.count(), func.count().filter(recent), func.max(NewsArticle.published_at))
+            .group_by(NewsArticle.provider))).all()
+        linked = dict((await session.execute(
+            select(NewsArticle.provider, func.count(func.distinct(NewsArticle.id)))
+            .join(NewsMention, NewsMention.article_id == NewsArticle.id)
+            .where(recent, NewsMention.team_id.is_not(None)).group_by(NewsArticle.provider))).all())
+    counts = {provider: (total, last, newest) for provider, total, last, newest in rows}
+    out = []
+    for source in news_sources():  # sources in settings, in their order, even before their first article
+        total, last, newest = counts.pop(source["name"], (0, 0, None))
+        out.append({"source": source["name"], "label": source["label"], "language": source.get("language"),
+                    "country": source.get("country"), "league": source.get("league") or None,
+                    "articles": total, "recent": last, "linked_recent": linked.get(source["name"], 0),
+                    "latest": newest, "configured": True})
+    for provider, (total, last, newest) in counts.items():  # removed from settings, articles kept
+        out.append({"source": provider, "label": provider, "language": None, "country": None, "league": None,
+                    "articles": total, "recent": last, "linked_recent": linked.get(provider, 0), "latest": newest,
+                    "configured": False})
+    return {"days": days, "sources": out}

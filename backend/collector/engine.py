@@ -108,13 +108,28 @@ async def plan(session: AsyncSession) -> dict[str, int]:
                                            .returning(CollectorTask.id))
             added[name] = len(result.all())
     added["api_football_followups"] = await expand_followups(session)
+    # Kinds that go stale (e.g. squad lists) are fetched again every refresh_days; a copy older than that
+    # in the raw store doesn't count as collected.
+    rules = [(name, kind, int(days)) for name, provider in PROVIDERS.items()
+             for kind, days in (provider.settings.get("refresh_days") or {}).items()]
+    for name, kind, days in rules:
+        result = await session.execute(text("""
+            UPDATE collector_tasks SET status = 'pending', attempts = 0, error = NULL
+            WHERE provider = :provider AND kind = :kind AND status = 'done'
+              AND done_at < now() - make_interval(days => :days)
+        """), {"provider": name, "kind": kind, "days": days})
+        added[f"{name}_{kind}_refresh"] = result.rowcount
     await session.execute(text("""
         UPDATE collector_tasks t SET status = 'done', done_at = now(), error = 'already collected earlier'
         WHERE t.status = 'pending' AND EXISTS (
             SELECT 1 FROM raw_provider_observations r
             WHERE r.provider_name = t.provider AND r.endpoint = t.endpoint
-              AND r.request_parameters = t.params AND r.status IN ('stored', 'success'))
-    """))
+              AND r.request_parameters = t.params AND r.status IN ('stored', 'success')
+              AND NOT EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(CAST(:rules AS jsonb)) rule
+                  WHERE rule->>0 = t.provider AND rule->>1 = t.kind
+                    AND r.received_at < now() - make_interval(days => (rule->>2)::int)))
+    """), {"rules": json.dumps(rules)})
     return added
 
 
