@@ -201,7 +201,7 @@ export type LedgerBet = {
   market: string; selection: string; mode: string; p_model: number; price: number; price_source: string
   edge: number; stake: number; status: string; profit: number | null; order_status: string | null
   created_at: string; settled_at: string | null
-  legs: { match_id: number; market: string; selection: string; p: number; price: number }[] | null
+  legs: { match_id: number; market: string; selection: string; p: number; price: number; match: string | null; score: string | null }[] | null
 }
 export type Exposure = {
   real: { bets: number; stake: number; potential_payout: number; cashout_value: number }
