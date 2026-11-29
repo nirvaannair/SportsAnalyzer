@@ -78,3 +78,27 @@ async def test_espn_completed_fixture_settles_linked_match(db_session) -> None:
     counts = await apply_espn_results(db_session)
     assert counts.get("set") == 1
     assert (match.status, match.home_goals, match.away_goals) == ("finished", 0, 2)
+
+
+async def test_fixtures_file_never_wipes_a_score(db_session) -> None:
+    """The fixtures file lists matches without a score; re-importing it must keep a known result."""
+    from backend.core.leagues import LEAGUES
+    from backend.ingestion.catalog import TeamDirectory, ensure_competitions, ensure_season
+    from backend.ingestion.fdcuk import ParsedMatch, _upsert
+
+    league = LEAGUES[0]
+    competition_id = (await ensure_competitions(db_session))[league.code]
+    season_id = await ensure_season(db_session, competition_id, 2026)
+    teams = TeamDirectory("football_data_co_uk")
+    await teams.load(db_session)
+    day = date.today() - timedelta(days=1)
+
+    def parsed(hg, ag):
+        return ParsedMatch(day, None, "Keep Home", "Keep Away", hg, ag, None, None, {} if hg is None else {"HS": 9})
+
+    await _upsert(db_session, competition_id, season_id, league, [parsed(2, 0)], teams)
+    await _upsert(db_session, competition_id, season_id, league, [parsed(None, None)], teams)  # fixtures file
+    db_session.expire_all()
+    from sqlalchemy import select
+    match = (await db_session.execute(select(Match).where(Match.match_date == day))).scalars().one()
+    assert (match.status, match.home_goals, match.away_goals, match.stats) == ("finished", 2, 0, {"HS": 9})

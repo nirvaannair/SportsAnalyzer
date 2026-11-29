@@ -20,6 +20,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import httpx
+from sqlalchemy import case
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -229,11 +230,14 @@ async def _upsert(session: AsyncSession, competition_id: int, season_id: int, le
         return 0, 0
 
     statement = insert(Match).values(match_rows)
+    # A row without a score (the fixtures file) never wipes a score we already have (from an
+    # earlier results import, ESPN or Stake); it may still update the kickoff time.
+    has_score = statement.excluded.home_goals.is_not(None)
     statement = statement.on_conflict_do_update(
         constraint="uq_matches_teams_date",
-        set_={c: statement.excluded[c] for c in (
-            "kickoff_at", "status", "home_goals", "away_goals", "ht_home_goals", "ht_away_goals", "stats",
-        )},
+        set_={"kickoff_at": statement.excluded.kickoff_at,
+              **{c: case((has_score, statement.excluded[c]), else_=getattr(Match, c)) for c in (
+                  "status", "home_goals", "away_goals", "ht_home_goals", "ht_away_goals", "stats")}},
     ).returning(Match.id, Match.home_team_id, Match.away_team_id, Match.match_date)
     ids = {(h, a, d): mid for mid, h, a, d in (await session.execute(statement))}
 

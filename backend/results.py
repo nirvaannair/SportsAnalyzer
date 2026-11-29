@@ -185,7 +185,7 @@ async def apply_stake_answer(session: AsyncSession, fixture_id: str, data: Any) 
         seen[key] = seen.get(key, 0) + 1
         outcome = "not_final"
         if parsed["final"]:
-            fixture = await session.get(StakeFixture, parsed["fixture_id"] or fixture_id)
+            fixture = await session.get(StakeFixture, fixture_id)  # the fixture we asked about (ids in the answer can differ)
             outcome = "unlinked" if fixture is None or fixture.match_id is None else await apply_result(
                 session, fixture.match_id, parsed["home"], parsed["away"], "stake")
     counts = state.setdefault("stake_counts", {})
