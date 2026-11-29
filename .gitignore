@@ -56,4 +56,6 @@ frontend/dist/
 data/scraper/
 data/models/
 data/training/
+data/logs/
+data/live_features.pkl
 config/settings.local.json

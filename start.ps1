@@ -2,6 +2,8 @@
 #   Double-click "Start SportsAnalyzer.cmd" (or the desktop shortcut) to run this.
 # Safe to run again: anything already running is left alone.
 # Waits and ports come from [startup] in config/settings.toml.
+# -Unattended (used by the log-on task): no prompts, longer Docker wait, retries, log in data/logs.
+param([switch]$Unattended, [int]$Attempt = 1)
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -13,6 +15,17 @@ function Done($text) { Write-Host "  $text" -ForegroundColor Green }
 function Listening($port) { [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) }
 function Fail($text) {
     Write-Host "`n  $text" -ForegroundColor Red
+    if ($Unattended) {
+        if ($s -and $Attempt -lt $s.autostart_attempts) {
+            Write-Host "  Trying again in $($s.autostart_retry_seconds) seconds (attempt $($Attempt + 1) of $($s.autostart_attempts))..."
+            Start-Sleep -Seconds $s.autostart_retry_seconds
+            Stop-Transcript *> $null
+            & $PSCommandPath -Unattended -Attempt ($Attempt + 1)
+            exit $LASTEXITCODE
+        }
+        Stop-Transcript *> $null
+        exit 1
+    }
     Read-Host "`nPress Enter to close"
     exit 1
 }
@@ -33,6 +46,13 @@ if ($LASTEXITCODE -ne 0) { Fail "Could not read config/settings.toml (see the er
 $s = $json | ConvertFrom-Json
 $apiPort = [int]$s.api_port
 $webPort = [int]$s.dashboard_port
+$dockerWait = if ($Unattended) { $s.autostart_docker_wait_seconds } else { $s.docker_wait_seconds }
+if ($Unattended) {
+    $log = Join-Path $root $s.autostart_log
+    New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
+    Start-Transcript -Path $log -Append | Out-Null
+    Write-Host "Log-on start, attempt $Attempt of $($s.autostart_attempts), $(Get-Date)"
+}
 
 function WaitFor([scriptblock]$ready, [int]$seconds) {
     $deadline = (Get-Date).AddSeconds($seconds)
@@ -54,7 +74,7 @@ if ($LASTEXITCODE -ne 0) {
     if (-not (Test-Path $docker)) { Fail "Docker Desktop is not installed." }
     Start-Process $docker
     Write-Host "  Starting Docker Desktop (this can take a minute)..."
-    $up = WaitFor { docker info *> $null; $LASTEXITCODE -eq 0 } $s.docker_wait_seconds
+    $up = WaitFor { docker info *> $null; $LASTEXITCODE -eq 0 } $dockerWait
     if (-not $up) { Fail "Docker Desktop did not start. Open it by hand, then run this again." }
 }
 Done "running"
@@ -111,4 +131,5 @@ Start-Process "http://localhost:$webPort"
 Write-Host "`nAll running. The dashboard is open in your browser." -ForegroundColor Green
 Write-Host "For Stake: open Chrome with the SportsAnalyzer Stake Helper extension and a logged-in stake.com tab."
 Write-Host "To stop everything: double-click 'Stop SportsAnalyzer'."
+if ($Unattended) { Stop-Transcript | Out-Null }
 Start-Sleep -Seconds $s.close_after_seconds
