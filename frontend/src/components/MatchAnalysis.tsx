@@ -45,25 +45,30 @@ function fmt(v: number | null, digits: number) {
   return v == null ? '—' : v.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits })
 }
 
-/** Home value | bars | away value, the side the metric favours highlighted. */
+/** Home value | bars | away value. Bar length = standing among every team playing soon (longer = better). */
 function MetricRow({ m }: { m: AnalysisMetric }) {
-  const both = m.home != null && m.away != null && m.home >= 0 && m.away >= 0
-  const top = both ? Math.max(m.home!, m.away!) || 1 : 1
   const win = (side: 'home' | 'away') =>
     m.favours === side ? 'font-semibold text-emerald-700 dark:text-emerald-400' : 'text-zinc-600 dark:text-zinc-300'
   const bar = (side: 'home' | 'away') =>
     m.favours === side ? 'bg-emerald-500' : m.favours === 'level' ? 'bg-zinc-400' : 'bg-zinc-300 dark:bg-zinc-600'
+  const tip = (side: 'home' | 'away') => {
+    const v = side === 'home' ? m.home_standing : m.away_standing
+    if (v == null) return m.about || undefined
+    const text = m.better === 'none' ? `higher than ${Math.round(v * 100)}% of teams playing soon` : `better than ${Math.round(v * 100)}% of teams playing soon`
+    return m.about ? `${m.about} ${text}.` : `${text[0].toUpperCase()}${text.slice(1)}.`
+  }
+  const width = (v: number | null) => `${Math.max(2, (v ?? 0) * 100)}%`
   return (
-    <div className="grid grid-cols-[4.5rem_1fr_minmax(8rem,12rem)_1fr_4.5rem] items-center gap-2 py-1 text-sm" title={m.about || undefined}>
-      <span className={`tabular text-right ${win('home')}`}>{fmt(m.home, m.digits)}</span>
-      <div className="flex justify-end">
-        {both && <div className={`h-2 rounded-l-full ${bar('home')}`} style={{ width: `${(m.home! / top) * 100}%` }} />}
+    <div className="grid grid-cols-[4.5rem_1fr_minmax(8rem,12rem)_1fr_4.5rem] items-center gap-2 py-1 text-sm">
+      <span className={`tabular text-right ${win('home')}`} title={tip('home')}>{fmt(m.home, m.digits)}</span>
+      <div className="flex h-2 justify-end rounded-l-full bg-zinc-100 dark:bg-zinc-800" title={tip('home')}>
+        {m.home_standing != null && <div className={`h-2 rounded-l-full ${bar('home')}`} style={{ width: width(m.home_standing) }} />}
       </div>
-      <span className="text-center text-xs text-zinc-500 dark:text-zinc-400">{m.label}</span>
-      <div>
-        {both && <div className={`h-2 rounded-r-full ${bar('away')}`} style={{ width: `${(m.away! / top) * 100}%` }} />}
+      <span className="text-center text-xs text-zinc-500 dark:text-zinc-400" title={m.about || undefined}>{m.label}</span>
+      <div className="h-2 rounded-r-full bg-zinc-100 dark:bg-zinc-800" title={tip('away')}>
+        {m.away_standing != null && <div className={`h-2 rounded-r-full ${bar('away')}`} style={{ width: width(m.away_standing) }} />}
       </div>
-      <span className={`tabular ${win('away')}`}>{fmt(m.away, m.digits)}</span>
+      <span className={`tabular ${win('away')}`} title={tip('away')}>{fmt(m.away, m.digits)}</span>
     </div>
   )
 }
@@ -222,7 +227,7 @@ function Body({ a }: { a: Analysis }) {
         <p className="mt-2 text-xs text-zinc-400">Edge = model chance × price − 1. Positive means the price pays more than the model thinks is fair. Prices are never model inputs.</p>
       </Section>
 
-      <Section title="Team comparison" aside={<span className="text-xs text-zinc-400">green = better for that team · hover a row for details</span>}>
+      <Section title="Team comparison" aside={<span className="text-xs text-zinc-400">bar = how good vs every team playing soon · green = ahead in this match</span>}>
         {a.metrics_note && <p className="text-sm text-zinc-500">{a.metrics_note}</p>}
         {groups.map((g) => (
           <div key={g} className="mb-3">

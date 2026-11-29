@@ -63,6 +63,17 @@ def test_favours_respects_direction_and_close_margin():
     assert favours(3, 1, "none") is None
 
 
+def test_standing_is_oriented_so_longer_is_better():
+    import pandas as pd
+
+    from backend.api.routes_analysis import standing
+
+    others = pd.Series([1.0, 2.0, 3.0, 4.0])
+    assert standing(4.0, others, "higher") > standing(1.0, others, "higher")
+    assert standing(1.0, others, "lower") > standing(4.0, others, "lower")
+    assert standing(None, others, "higher") is None
+
+
 def test_compare_skips_missing_metrics():
     rows = compare({"home_elo": 1600.0, "away_elo": 1500.0, "home_att": float("nan"), "away_att": float("nan")})
     assert [r["feature"] for r in rows] == ["elo"]

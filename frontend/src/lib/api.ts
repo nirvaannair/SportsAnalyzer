@@ -174,6 +174,7 @@ export type SlipPreview = {
 export type AnalysisMetric = {
   group: string; feature: string; label: string; about: string; better: string; digits: number
   home: number | null; away: number | null; favours: 'home' | 'away' | 'level' | null
+  home_standing: number | null; away_standing: number | null
 }
 export type FormRow = { date: string; opponent: string; venue: 'H' | 'A'; score: string; result: 'W' | 'D' | 'L' }
 export type NewsRow = { id: number; published_at: string; headline: string; url: string | null; sentiment: number; injury: boolean; mood: 'good' | 'bad' | 'neutral' }
