@@ -459,6 +459,18 @@ lookahead_days = 4
 stake_price_max_age_hours = 6
 default_model = "blend"
 
+# Multi bets ("Bet type: multi" on a strategy). With a target-odds value the app searches every
+# analysed upcoming match for the slip whose total odds land near the target and that the models
+# rate best (highest chance x odds); without one it builds a slip of a fixed number of legs.
+[strategies.multi]
+target_tolerance = 0.15         # accept total odds within ±15% of the target (5 -> 4.25 to 5.75)
+min_legs = 2
+max_legs = 8
+price_step = 0.005              # search resolution on log(total odds); smaller = finer but slower
+min_leg_edge = 0.0              # each leg must be at least fair value by the model (0 = fair)
+target_odds_min = 1.5           # the smallest / largest target you can type on the strategy
+target_odds_max = 1000
+
 # Strategies created the first time the app starts (all off, paper mode). Edit freely.
 [[strategies.starters]]
 name = "Steady (flat 2%)"
@@ -492,13 +504,24 @@ max_prob = 0.5
 
 [[strategies.starters]]
 name = "Treble (3-leg multi)"
-kind = "multi"
+kind = "flat"
+bet_style = "multi"
 multi_legs = 3
 stake_pct = 1
 reinvest_pct = 100
 min_edge = 0.1
 min_prob = 0.4
 max_prob = 0.85
+
+[[strategies.starters]]
+name = "5x multi, compounding"
+kind = "flat"
+bet_style = "multi"
+target_odds = 5.0
+stake_pct = 2
+reinvest_pct = 100
+min_edge = 0.05
+max_bets_per_day = 1
 
 [stake]
 helper_stale_seconds = 30
@@ -536,6 +559,220 @@ max_goals = 10
 
 [ingestion]
 fdcuk_request_gap_seconds = 1.5
+
+# ---------------------------------------------------------------------------------------------
+# Match analysis window (click a match): side-by-side comparison of the two teams.
+# Each metric is a model input saved for upcoming matches when predictions are refreshed.
+# better = "higher" or "lower" (which value is good for a team); digits = decimals shown.
+# ---------------------------------------------------------------------------------------------
+[analysis]
+live_features_file = "data/live_features.pkl"
+form_matches = 6                # recent results shown per team
+h2h_matches = 6                 # previous meetings shown
+news_articles = 5               # latest articles shown per team
+news_days = 14                  # how far back the news list looks
+top_players = 5                 # most influential current players shown per team
+close_margin = 0.05             # metric differences smaller than this share are shown as "level"
+
+[[analysis.metrics]]
+group = "Strength"
+feature = "elo"
+label = "Elo rating"
+about = "Overall strength from every result so far (1500 = average)."
+better = "higher"
+digits = 0
+
+[[analysis.metrics]]
+group = "Strength"
+feature = "att"
+label = "Attack rating"
+about = "How many goals they score compared with what their opponents usually allow."
+better = "higher"
+digits = 2
+
+[[analysis.metrics]]
+group = "Strength"
+feature = "def"
+label = "Defence rating"
+about = "How few goals they concede compared with what their opponents usually score."
+better = "higher"
+digits = 2
+
+[[analysis.metrics]]
+group = "Strength"
+feature = "sot_att"
+label = "Chance creation rating"
+about = "Shots on target created, opponent-adjusted."
+better = "higher"
+digits = 2
+
+[[analysis.metrics]]
+group = "Form (last 5)"
+feature = "pts_l5"
+label = "Points per game"
+about = "3 for a win, 1 for a draw, averaged over the last 5 matches."
+better = "higher"
+digits = 2
+
+[[analysis.metrics]]
+group = "Form (last 5)"
+feature = "gf_l5"
+label = "Goals scored per game"
+about = ""
+better = "higher"
+digits = 2
+
+[[analysis.metrics]]
+group = "Form (last 5)"
+feature = "ga_l5"
+label = "Goals conceded per game"
+about = ""
+better = "lower"
+digits = 2
+
+[[analysis.metrics]]
+group = "Form (last 5)"
+feature = "stf_l5"
+label = "Shots on target per game"
+about = ""
+better = "higher"
+digits = 1
+
+[[analysis.metrics]]
+group = "Form (last 5)"
+feature = "sta_l5"
+label = "Shots on target faced per game"
+about = ""
+better = "lower"
+digits = 1
+
+[[analysis.metrics]]
+group = "Form (last 10)"
+feature = "pts_l10"
+label = "Points per game"
+about = ""
+better = "higher"
+digits = 2
+
+[[analysis.metrics]]
+group = "Form (last 10)"
+feature = "finishing_l10"
+label = "Finishing (goals per shot on target)"
+about = "Above about 0.33 is usually lucky or very clinical."
+better = "higher"
+digits = 2
+
+[[analysis.metrics]]
+group = "Home / away form"
+feature = "venue_pts_l5"
+label = "Points per game at this venue"
+about = "Home form for the home team, away form for the away team."
+better = "higher"
+digits = 2
+
+[[analysis.metrics]]
+group = "Home / away form"
+feature = "venue_gf_l5"
+label = "Goals scored at this venue"
+about = ""
+better = "higher"
+digits = 2
+
+[[analysis.metrics]]
+group = "Home / away form"
+feature = "venue_ga_l5"
+label = "Goals conceded at this venue"
+about = ""
+better = "lower"
+digits = 2
+
+[[analysis.metrics]]
+group = "Players"
+feature = "xi_impact"
+label = "Expected XI impact"
+about = "Sum of the with/without impact of the players expected to start."
+better = "higher"
+digits = 2
+
+[[analysis.metrics]]
+group = "Players"
+feature = "regulars_out"
+label = "Regulars missing"
+about = "Usual starters not in the expected XI."
+better = "lower"
+digits = 0
+
+[[analysis.metrics]]
+group = "News"
+feature = "news_sentiment7"
+label = "News mood (7 days)"
+about = "-1 bad news .. +1 good news."
+better = "higher"
+digits = 2
+
+[[analysis.metrics]]
+group = "News"
+feature = "news_n7"
+label = "Articles (7 days)"
+about = ""
+better = "none"
+digits = 0
+
+[[analysis.metrics]]
+group = "News"
+feature = "news_injury7"
+label = "Injury stories (7 days)"
+about = ""
+better = "lower"
+digits = 0
+
+[[analysis.metrics]]
+group = "Schedule"
+feature = "rest_days"
+label = "Days since last match"
+about = ""
+better = "higher"
+digits = 0
+
+[[analysis.metrics]]
+group = "Schedule"
+feature = "played_season"
+label = "Matches played this season"
+about = ""
+better = "none"
+digits = 0
+
+[[analysis.metrics]]
+group = "Team stats (recent)"
+feature = "ts_possessionPct_for"
+label = "Possession %"
+about = ""
+better = "higher"
+digits = 1
+
+[[analysis.metrics]]
+group = "Team stats (recent)"
+feature = "ts_passPct_for"
+label = "Pass accuracy"
+about = ""
+better = "higher"
+digits = 2
+
+[[analysis.metrics]]
+group = "Team stats (recent)"
+feature = "ts_af_expected_goals_for"
+label = "xG for"
+about = "Expected goals created (API-Football)."
+better = "higher"
+digits = 2
+
+[[analysis.metrics]]
+group = "Team stats (recent)"
+feature = "ts_af_expected_goals_against"
+label = "xG against"
+about = ""
+better = "lower"
+digits = 2
 
 # ---------------------------------------------------------------------------------------------
 # Dashboard

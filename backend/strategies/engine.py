@@ -15,6 +15,7 @@ Stake's own price when the match is linked, else (paper only) the market-average
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -41,6 +42,7 @@ from backend.strategies.core import (
     bankroll,
     best_per_market,
     build_multi,
+    build_target_multi,
     eligible,
     multi_result,
     settle_profit,
@@ -169,30 +171,32 @@ async def strategy_bankroll(session: AsyncSession, strategy: Strategy):
 
 # ----------------------------------------------------------------------------- generation
 
-async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
-    if not strategy.enabled or strategy.paused_reason:
-        return {"created": 0, "skipped": "disabled" if not strategy.enabled else "paused"}
-    real = strategy.mode in REAL_MODES
-    limits = Limits.from_env()
+async def gather_candidates(session: AsyncSession, strategy: Strategy, real: bool) -> dict[str, Any]:
+    """Every priced selection on every upcoming match the strategy may bet on, with the model's chance.
 
-    bank = await strategy_bankroll(session, strategy)
-    today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    today_count = (await session.execute(select(func.count()).select_from(StrategyBet).where(
-        StrategyBet.strategy_id == strategy.id, StrategyBet.created_at >= today_start))).scalar_one()
-    already = set((await session.execute(select(StrategyBet.match_id, StrategyBet.market).where(
-        StrategyBet.strategy_id == strategy.id))).all())
-
+    Matches (and, for singles, markets) the strategy already has a bet on are left out, so it never
+    doubles up. Legs of open multis count as used too.
+    """
     preds = await upcoming_predictions(session, strategy.model)
     if strategy.leagues:
         preds = [p for p in preds if p["league"] in strategy.leagues]
+    used = set((await session.execute(select(StrategyBet.match_id, StrategyBet.market).where(
+        StrategyBet.strategy_id == strategy.id))).all())
+    open_legs = (await session.execute(select(StrategyBet.legs).where(
+        StrategyBet.strategy_id == strategy.id, StrategyBet.status == "open", StrategyBet.market == "multi"))).scalars()
+    in_multis = {leg["match_id"] for legs in open_legs for leg in (legs or [])}
     ids = [p["match_id"] for p in preds]
     stake_px = await stake_prices(session, ids)
     market_px = {} if real else await market_prices(session, ids)
 
-    candidates = []
+    multi = strategy.bet_style == "multi"
+    leg_edge = cfg("strategies.multi.min_leg_edge") if multi else strategy.min_edge
+    candidates, priced = [], set()
     for pred in preds:
+        if multi and (pred["match_id"] in in_multis or any(m == pred["match_id"] for m, _ in used)):
+            continue
         for (market, selection), p in pred["p"].items():
-            if p is None or (pred["match_id"], market) in already:
+            if p is None or (pred["match_id"], market) in used:
                 continue
             key = (pred["match_id"], market, selection)
             if key in stake_px:
@@ -201,79 +205,118 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
                 price, outcome_id, source = market_px[key], None, "market_avg"
             else:
                 continue
+            priced.add(pred["match_id"])
             c = Candidate(pred["match_id"], market, selection, float(p), price, source, outcome_id)
-            # Multis judge value on the combined bet; each leg just has to be fair value or better.
-            leg_edge = 0.0 if strategy.kind == "multi" else strategy.min_edge
+            # Multis judge value on the whole slip; each leg only has to be fair value or better.
             if eligible(c, min_edge=leg_edge, min_price=strategy.min_price, max_price=strategy.max_price,
                         markets=strategy.markets, real_money=real,
                         min_prob=strategy.min_prob, max_prob=strategy.max_prob):
                 candidates.append(c)
+    return {"candidates": candidates, "analysed": len(preds), "priced": len(priced)}
 
-    if strategy.kind == "multi":
-        return await _generate_multi(session, strategy, candidates, bank.available, today_count, real, limits)
 
-    created, notes = 0, []
+def choose_multi(strategy: Strategy, candidates: list[Candidate]):
+    """The slip this strategy would bet: near the target odds if one is set, else a fixed leg count."""
+    if strategy.target_odds:
+        return build_target_multi(
+            candidates, strategy.target_odds, tolerance=cfg("strategies.multi.target_tolerance"),
+            min_legs=cfg("strategies.multi.min_legs"), max_legs=cfg("strategies.multi.max_legs"),
+            price_step=cfg("strategies.multi.price_step"), min_edge=strategy.min_edge)
+    return build_multi(best_per_market(candidates), strategy.multi_legs, min_edge=strategy.min_edge)
+
+
+def _no_multi_note(strategy: Strategy) -> str:
+    if strategy.target_odds:
+        tol = cfg("strategies.multi.target_tolerance")
+        return (f"no slip between {strategy.target_odds * (1 - tol):.2f} and {strategy.target_odds * (1 + tol):.2f} "
+                f"odds with {strategy.min_edge:.0%}+ value yet")
+    return f"no {strategy.multi_legs}-leg combination with {strategy.min_edge:.0%} value"
+
+
+async def plan(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
+    """What the strategy would bet right now (nothing is saved): singles or one multi slip, with stakes
+    sized from the current pot, so compounding applies to multis exactly as to singles."""
+    real = strategy.mode in REAL_MODES
+    limits = Limits.from_env()
+    bank = await strategy_bankroll(session, strategy)
+    today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    today_count = (await session.execute(select(func.count()).select_from(StrategyBet).where(
+        StrategyBet.strategy_id == strategy.id, StrategyBet.created_at >= today_start))).scalar_one()
+    gathered = await gather_candidates(session, strategy, real)
+    candidates = gathered["candidates"]
+    cap = min(strategy.max_stake, limits.max_bet) if real else strategy.max_stake
+    out: dict[str, Any] = {"real": real, "available": bank.available, "analysed": gathered["analysed"],
+                           "priced": gathered["priced"], "candidates": len(candidates), "bets": [], "notes": []}
+    if strategy.bet_style == "multi":
+        if today_count >= strategy.max_bets_per_day:
+            out["notes"].append("daily limit reached")
+            return out
+        multi = await asyncio.to_thread(choose_multi, strategy, candidates)
+        if multi is None:
+            out["notes"].append(_no_multi_note(strategy))
+            return out
+        stake = stake_size(strategy.kind, bank.available, multi.p, multi.price, stake_pct=strategy.stake_pct,
+                           kelly_fraction=strategy.kelly_fraction, max_stake=cap)
+        if stake <= 0:
+            out["notes"].append("stake below the minimum")
+            return out
+        out["bets"].append({"multi": multi, "stake": stake})
+        return out
     available = bank.available
     for c in best_per_market(candidates):
-        if today_count + created >= strategy.max_bets_per_day:
-            notes.append("daily limit reached")
+        if today_count + len(out["bets"]) >= strategy.max_bets_per_day:
+            out["notes"].append("daily limit reached")
             break
-        cap = min(strategy.max_stake, limits.max_bet) if real else strategy.max_stake
         stake = stake_size(strategy.kind, available, c.p, c.price, stake_pct=strategy.stake_pct,
                            kelly_fraction=strategy.kelly_fraction, max_stake=cap)
         if stake <= 0:
             continue
-        bet = StrategyBet(strategy_id=strategy.id, match_id=c.match_id, market=c.market, selection=c.selection,
-                          mode=strategy.mode, p_model=c.p, price=c.price, price_source=c.price_source,
-                          edge=round(c.edge, 4), stake=stake)
+        out["bets"].append({"single": c, "stake": stake})
+        available -= stake
+    return out
+
+
+def _leg_json(c: Candidate) -> dict[str, Any]:
+    return {"match_id": c.match_id, "market": c.market, "selection": c.selection, "p": round(c.p, 4),
+            "price": c.price, "outcome_id": c.outcome_id, "price_source": c.price_source}
+
+
+async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
+    if not strategy.enabled or strategy.paused_reason:
+        return {"created": 0, "skipped": "disabled" if not strategy.enabled else "paused"}
+    planned = await plan(session, strategy)
+    real, notes, created = planned["real"], list(planned["notes"]), 0
+    for item in planned["bets"]:
+        stake = item["stake"]
+        if "multi" in item:
+            multi = item["multi"]
+            legs = [_leg_json(c) for c in multi.legs]
+            bet = StrategyBet(strategy_id=strategy.id, match_id=multi.legs[0].match_id, market="multi",
+                              selection=f"{len(legs)} legs", mode=strategy.mode, p_model=multi.p, price=multi.price,
+                              price_source="stake" if all(c.price_source == "stake" for c in multi.legs) else "mixed",
+                              edge=round(multi.edge, 4), stake=stake, legs=legs)
+            outcome_ids, first = [c.outcome_id for c in multi.legs], multi.legs[0].match_id
+        else:
+            c = item["single"]
+            bet = StrategyBet(strategy_id=strategy.id, match_id=c.match_id, market=c.market, selection=c.selection,
+                              mode=strategy.mode, p_model=c.p, price=c.price, price_source=c.price_source,
+                              edge=round(c.edge, 4), stake=stake)
+            outcome_ids, first = [c.outcome_id], c.match_id
         if real:
-            outcome = (await session.execute(select(StakeOutcome).where(
-                StakeOutcome.outcome_id == c.outcome_id))).scalar_one()
+            outcomes = [(await session.execute(select(StakeOutcome).where(
+                StakeOutcome.outcome_id == o))).scalar_one() for o in outcome_ids]
             try:
-                order = await create_stake_order(session, outcome, stake, source=f"strategy:{strategy.name}",
-                                                 auto_approve=strategy.mode == "auto", match_id=c.match_id)
+                order = await create_stake_order(session, outcomes if len(outcomes) > 1 else outcomes[0], stake,
+                                                 source=f"strategy:{strategy.name}",
+                                                 auto_approve=strategy.mode == "auto", match_id=first)
             except GuardrailError as exc:
                 notes.append(str(exc))
                 continue
             bet.stake_order_id = order.id
         session.add(bet)
-        available -= stake
         created += 1
     await session.flush()
-    return {"created": created, "candidates": len(candidates), "notes": notes}
-
-
-async def _generate_multi(session: AsyncSession, strategy: Strategy, candidates: list[Candidate],
-                          available: float, today_count: int, real: bool, limits: Limits) -> dict[str, Any]:
-    if today_count >= strategy.max_bets_per_day:
-        return {"created": 0, "candidates": len(candidates), "notes": ["daily limit reached"]}
-    multi = build_multi(best_per_market(candidates), strategy.multi_legs, min_edge=strategy.min_edge)
-    if multi is None:
-        return {"created": 0, "candidates": len(candidates),
-                "notes": [f"no {strategy.multi_legs}-leg combination with {strategy.min_edge:.0%} value"]}
-    cap = min(strategy.max_stake, limits.max_bet) if real else strategy.max_stake
-    stake = stake_size("flat", available, multi.p, multi.price, stake_pct=strategy.stake_pct,
-                       kelly_fraction=strategy.kelly_fraction, max_stake=cap)
-    if stake <= 0:
-        return {"created": 0, "candidates": len(candidates), "notes": ["stake below the ₹1 minimum"]}
-    legs = [{"match_id": c.match_id, "market": c.market, "selection": c.selection, "p": round(c.p, 4),
-             "price": c.price, "outcome_id": c.outcome_id, "price_source": c.price_source} for c in multi.legs]
-    bet = StrategyBet(strategy_id=strategy.id, match_id=multi.legs[0].match_id, market="multi",
-                      selection=f"{len(legs)} legs", mode=strategy.mode, p_model=multi.p, price=multi.price,
-                      price_source="stake" if all(c.price_source == "stake" for c in multi.legs) else "mixed",
-                      edge=round(multi.edge, 4), stake=stake, legs=legs)
-    if real:
-        outcomes = [(await session.execute(select(StakeOutcome).where(
-            StakeOutcome.outcome_id == c.outcome_id))).scalar_one() for c in multi.legs]
-        try:
-            order = await create_stake_order(session, outcomes, stake, source=f"strategy:{strategy.name}",
-                                             auto_approve=strategy.mode == "auto", match_id=multi.legs[0].match_id)
-        except GuardrailError as exc:
-            return {"created": 0, "candidates": len(candidates), "notes": [str(exc)]}
-        bet.stake_order_id = order.id
-    session.add(bet)
-    await session.flush()
-    return {"created": 1, "candidates": len(candidates), "notes": []}
+    return {"created": created, "candidates": planned["candidates"], "analysed": planned["analysed"], "notes": notes}
 
 
 async def apply_drawdown_stop(session: AsyncSession, strategy: Strategy) -> bool:

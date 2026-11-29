@@ -37,7 +37,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-11-26)
+## Project handover (last updated 2026-11-29)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -255,6 +255,31 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
   injuries dropped (+0.00021, only 2022–24 coverage), team stats dropped (+0.0031). Backtest from 2018/19:
   XGB global 1.0222 / league 1.0229 / auto 1.0224; NN global 1.0239 / league 1.0228 / auto 1.0232;
   **ML ensemble 1.0208** (run #4: 1.0218; market 1.0062), accuracy 48.6%. Run #5's models are now live.
+
+### Multi bets with target odds, and the match analysis window (2026-11-29)
+- **Bet type per strategy** (Overview → Strategies): *Individual bets* or *Multi bet*. Stake sizing is separate
+  (`kind` = % of pot or Kelly) and applies to both, so compounding (`reinvest_pct`) works the same for multis: the
+  slip's stake is a share of the pot, which grows with reinvested winnings while the target odds stay fixed.
+  Migration `e5a9c3d7f1b2` adds `strategies.bet_style` / `target_odds` and turns old `kind="multi"` rows into
+  `kind="flat", bet_style="multi"`.
+- **Target odds** (e.g. 5): `build_target_multi` in `backend/strategies/core.py` looks at every priced selection on
+  every analysed upcoming match (one leg per match), and for each leg count and total-odds level keeps the most
+  likely combination (dynamic programming on log odds, resolution `strategies.multi.price_step`). From the slips
+  within ±`strategies.multi.target_tolerance` of the target it picks the highest expected value (chance × odds);
+  the slip must beat the strategy's `min_edge`, each leg must be fair value or better (`min_leg_edge`).
+  Unit-tested against brute force (`tests/test_target_multi.py`). No target = old fixed-leg multi.
+- **Preview bets** button on each strategy: what it would bet right now (nothing placed), with matches analysed,
+  priced, picks that passed, the slip's total odds, chance, value, stake and returns (`POST /api/strategies/{id}/preview`).
+- **Match analysis window** (click any match on the Matches page or any leg in a preview;
+  `GET /api/matches/{id}/analysis`, `frontend/src/components/MatchAnalysis.tsx`): every model's 1X2/goals view,
+  prices and edge per market, side-by-side team comparison of the model inputs (strength, form, venue form,
+  players, news, schedule, team stats; which side each favours, tally), recent form, previous meetings, most
+  influential players and latest news with mood. Metrics, labels and "higher/lower is better" come from
+  `[analysis]` in settings. The inputs are saved for upcoming matches at each ML prediction refresh
+  (`analysis.live_features_file`); finished matches show everything except the comparison.
+- New starter strategy "5x multi, compounding" (off, paper mode).
+- Limitation: a leg needs a price. Real-money modes use Stake prices only (captured by the helper for linked
+  fixtures); paper mode can also use the market average, which many upcoming matches don't have yet.
 
 ### Next steps (in order)
 1. Nothing to do by hand: the weekly retrain re-tests players, injuries and team stats as their data grows (lineups

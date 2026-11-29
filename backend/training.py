@@ -238,6 +238,7 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
     feats = apply_feature_groups(all_feats, feature_groups)
     finished = matches[matches["status"] == "finished"][["match_id", "home_goals", "away_goals", "season", "league"]]
     upcoming = upcoming_rows(feats, pd.Timestamp(as_of))
+    await asyncio.to_thread(save_live_features, upcoming)
     results["data"] = {"matches": int(len(matches)), "training_rows": int(len(training_rows(feats))),
                        "features": len(FEATURE_COLUMNS), "upcoming": int(len(upcoming)),
                        "matches_with_lineups": int(lineups["match_id"].nunique()) if not lineups.empty else 0,
@@ -329,6 +330,15 @@ async def _run_async(run_id: int, models: list[str], first: int, groups: dict[st
         return await _train(run_id, models, first, date.today(), groups, auto)
     finally:
         await dispose_database_engine()
+
+
+def save_live_features(upcoming: pd.DataFrame) -> None:
+    """Keep the model inputs of upcoming matches for the match analysis window (all groups, unblanked)."""
+    path = PROJECT_ROOT / cfg("analysis.live_features_file")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    upcoming.reset_index(drop=True).to_pickle(tmp)
+    tmp.replace(path)
 
 
 async def ml_live_predictions(matches: pd.DataFrame, as_of: date,
