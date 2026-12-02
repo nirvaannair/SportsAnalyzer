@@ -6,12 +6,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Query
-from sqlalchemy import Integer, cast, func, literal_column, select, union_all
+from sqlalchemy import func, literal_column, select, union_all
 
 from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
 from backend.database.models import Competition, Match, NewsArticle, NewsMention, Team
 from backend.scraping.news_loader import news_sources
+from backend.scraping.news_mood import balanced_mood
 
 router = APIRouter(prefix="/api/news")
 
@@ -66,26 +67,31 @@ async def team_leagues(session) -> dict[int, str]:
 async def team_mood(league: str | None = None, days: int = 7) -> dict[str, Any]:
     since = datetime.now(UTC) - timedelta(days=days)
     async with AsyncSessionFactory() as session:
-        query = (
-            select(NewsMention.team_id, Team.name,
-                   func.sum(NewsMention.weight), func.sum(NewsMention.weight * NewsArticle.sentiment),
-                   func.sum(NewsMention.weight * cast(NewsArticle.injury, Integer)),
-                   func.count(), func.count(func.distinct(NewsArticle.provider)))
+        rows = (await session.execute(
+            select(NewsMention.team_id, Team.name, NewsArticle.provider, NewsMention.weight, NewsArticle.sentiment,
+                   NewsArticle.injury)
             .join(NewsArticle, NewsArticle.id == NewsMention.article_id)
             .join(Team, Team.id == NewsMention.team_id)
-            .where(NewsArticle.published_at >= since)
-            .group_by(NewsMention.team_id, Team.name)
-        )
-        rows = (await session.execute(query)).all()
+            .where(NewsArticle.published_at >= since))).all()
         leagues = await team_leagues(session)
         total = (await session.execute(select(func.count()).select_from(NewsArticle))).scalar_one()
         oldest = (await session.execute(select(func.min(NewsArticle.published_at)))).scalar_one()
     # A team belongs to the league it plays in, not to the feed an article came from (a 2. Bundesliga
     # story can mention Chelsea).
-    teams = [{"team_id": t, "team": name, "league": leagues.get(t), "weight": round(w, 2),
-              "sentiment": round(s / w, 3) if w else None, "injury_stories": round(i or 0, 2), "articles": n,
-              "sources": k}
-             for t, name, w, s, i, n, k in rows if not league or leagues.get(t) == league.upper()]
+    # Mood balanced across sources (no source can outvote the rest; fan sites and blogs count less).
+    grouped: dict[int, dict[str, Any]] = {}
+    for team_id, name, provider, weight, sentiment, injury in rows:
+        entry = grouped.setdefault(int(team_id), {"name": name, "rows": []})
+        entry["rows"].append((provider, weight, sentiment, float(injury)))
+    teams = []
+    for t, entry in grouped.items():
+        if league and leagues.get(t) != league.upper():
+            continue
+        mood = balanced_mood(entry["rows"])
+        teams.append({"team_id": t, "team": entry["name"], "league": leagues.get(t), "weight": round(mood["volume"], 2),
+                      "sentiment": None if mood["sentiment"] is None else round(mood["sentiment"], 3),
+                      "injury_stories": round(mood["injury"], 2), "articles": len(entry["rows"]),
+                      "sources": mood["sources"]})
     teams.sort(key=lambda r: (r["sentiment"] is None, -(r["sentiment"] or 0)))
     return {"days": days, "teams": teams, "total_articles": total, "collecting_since": oldest}
 
@@ -110,11 +116,14 @@ async def sources(days: int | None = None) -> dict[str, Any]:
     for source in news_sources():  # sources in settings, in their order, even before their first article
         total, last, newest = counts.pop(source["name"], (0, 0, None))
         out.append({"source": source["name"], "label": source["label"], "language": source.get("language"),
+                    "kind": source.get("kind") or "news", "team": source.get("team") or None,
                     "country": source.get("country"), "league": source.get("league") or None,
                     "articles": total, "recent": last, "linked_recent": linked.get(source["name"], 0),
                     "latest": newest, "configured": True})
     for provider, (total, last, newest) in counts.items():  # removed from settings, articles kept
-        out.append({"source": provider, "label": provider, "language": None, "country": None, "league": None,
+        out.append({"source": provider, "label": provider, "language": None, "kind": None, "team": None,
+                    "country": None, "league": None,
                     "articles": total, "recent": last, "linked_recent": linked.get(provider, 0), "latest": newest,
                     "configured": False})
-    return {"days": days, "sources": out}
+    kinds = {k: v["label"] for k, v in cfg("news.source_kinds").items()}
+    return {"days": days, "sources": out, "kinds": kinds}

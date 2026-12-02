@@ -88,14 +88,22 @@ async def predict_and_store(session: AsyncSession, as_of: date) -> dict[str, int
         await _store(session, model, "live", preds, {}, {}, trained_until=as_of)
         counts[model] = len(preds)
     # Trained ML models (saved by backend.training), if any have been trained yet.
-    from backend.models.data import load_injuries, load_lineups, load_news_mentions, load_team_stats
+    from backend.models.data import (
+        load_injuries,
+        load_lineups,
+        load_news_mentions,
+        load_news_players,
+        load_team_stats,
+    )
     from backend.training import ml_live_predictions
     try:
         lineups, goal_events = await load_lineups(session)
         news = await load_news_mentions(session)
+        news_players = await load_news_players(session)
         team_stats = await load_team_stats(session)
         injuries = await load_injuries(session)
-        ml = await ml_live_predictions(matches, as_of, lineups, goal_events, news, team_stats, injuries)
+        ml = await ml_live_predictions(matches, as_of, lineups, goal_events, news, team_stats, injuries,
+                                       news_players)
     except ImportError:  # xgboost / torch not installed
         ml = {}
     for model, preds in ml.items():

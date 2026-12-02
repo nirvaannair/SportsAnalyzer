@@ -67,7 +67,7 @@ export default function TeamNews() {
         },
         {
           title: 'Where the news comes from',
-          body: `${sourceList.length} sources: ESPN's news feed plus RSS feeds from British, Spanish, Italian, German and French outlets (league-specific where the site offers one). ${active} gave articles in the last ${sources.data?.days ?? setting<number>('news.feature_days')} days; ESPN is ${Math.round(espnShare * 100)}% of them. Feeds are listed in Settings → news.rss; each one's robots.txt allows automated reading. Spanish, Italian, German and French articles are scored with word lists in their own language (news.languages).`,
+          body: `${sourceList.length} sources of five kinds: news outlets (BBC, Guardian, Sky, El Mundo, Gazzetta, kicker, L'Équipe...), local papers, club fan sites and blogs (SB Nation, Arseblog, This Is Anfield, MilanNews...), general football blogs and fantasy/team-news sites, in English, Spanish, Italian, German and French. ${active} gave articles in the last ${sources.data?.days ?? setting<number>('news.feature_days')} days; ESPN is ${Math.round(espnShare * 100)}% of them. To avoid bias, a team's mood is balanced: no source counts more than ${setting<number>('news.balance.max_articles_per_source')} articles' worth, and fan sites and blogs count less (they lean towards their club). For injuries and returns every kind counts the same.`,
           verdict: active >= 2 && espnShare < 0.5 ? 'good' : 'medium',
           verdictLabel: espnShare < 0.5 ? 'Many sources' : 'Mostly ESPN',
         },
@@ -87,9 +87,10 @@ export default function TeamNews() {
         <div className="flex flex-wrap gap-2 px-5 pb-4">
           {[...sourceList].sort((a, b) => b.recent - a.recent).filter((s) => showSources || s.recent > 0).map((s) => (
             <button key={s.source} onClick={() => setSource(source === s.source ? '' : s.source)}
-              title={`${s.articles.toLocaleString('en-IN')} articles in total · ${s.linked_recent} recent ones linked to a team${s.latest ? ` · newest ${ago(s.latest)}` : ''}${s.configured ? '' : ' · no longer in settings'}`}
+              title={`${s.kind ? `${sources.data?.kinds[s.kind] ?? s.kind}${s.team ? ` (${s.team})` : ''} · ` : ''}${s.articles.toLocaleString('en-IN')} articles in total · ${s.linked_recent} recent ones linked to a team${s.latest ? ` · newest ${ago(s.latest)}` : ''}${s.configured ? '' : ' · no longer in settings'}`}
               className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs ${source === s.source ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900' : 'border-zinc-200 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/40'}`}>
               <span>{s.label}</span>
+              {s.kind && s.kind !== 'news' && <span className="text-[10px] opacity-60">{sources.data?.kinds[s.kind] ?? s.kind}</span>}
               {s.language && s.language !== 'en' && <span className="uppercase text-[10px] opacity-60">{s.language}</span>}
               <span className="tabular font-medium">{s.recent.toLocaleString('en-IN')}</span>
             </button>

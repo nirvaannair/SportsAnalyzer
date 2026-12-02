@@ -423,8 +423,11 @@ class NewsMention(Base):
     provider_team_id: Mapped[str | None] = mapped_column(String(40))
     label: Mapped[str] = mapped_column(String(160), nullable=False)
     weight: Mapped[float] = mapped_column(Float, nullable=False)  # 1 when the article is about one team
+    # Player rows only: what the article says about his availability (out / doubt / back), or None.
+    status: Mapped[str | None] = mapped_column(String(16))
 
-    __table_args__ = (Index("ix_news_mentions_team", "team_id", "article_id"),)
+    __table_args__ = (Index("ix_news_mentions_team", "team_id", "article_id"),
+                      Index("ix_news_mentions_player", "player_id", "article_id"))
 
 
 class CollectorTask(Base):

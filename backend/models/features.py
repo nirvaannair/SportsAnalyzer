@@ -18,7 +18,7 @@ import pandas as pd
 from backend.core.settings import cfg
 from backend.models.data import OddsLeakError, assert_odds_free
 from backend.models.elo import pre_match_ratings
-from backend.models.players import PLAYER_FEATURES, player_features
+from backend.models.players import NEWS_PLAYER_FEATURES, PLAYER_FEATURES, player_features
 
 # Per-team stats tracked over recent matches (for = scored by the team, against = conceded).
 _TEAM_STATS = ("gf", "ga", "sf", "sa", "stf", "sta", "cf", "ca", "pts")
@@ -33,19 +33,22 @@ SIDE_FEATURES: tuple[str, ...] = (
     *PLAYER_FEATURES,
     # from news articles in the 7 days before kickoff; NaN where no news collected yet
     "news_n7", "news_sentiment7", "news_injury7",
+    # players the news reports out / doubtful before the match, and their impact (players.py)
+    *NEWS_PLAYER_FEATURES,
     # recent team match stats (possession, passing, xG...), names from settings
     *(f"ts_{name}_{side}" for name in cfg("features.team_stats") for side in ("for", "against")),
     # players ruled out / doubtful for this match (API-Football injury lists)
     *(f"injured_{kind}" for kind in cfg("features.injury_types")),
 )
 NEWS_FEATURES: tuple[str, ...] = ("news_n7", "news_sentiment7", "news_injury7")
+NEWS_GROUP_FEATURES: tuple[str, ...] = (*NEWS_FEATURES, *NEWS_PLAYER_FEATURES)
 # Team match stats: recent average for the team and conceded to opponents (names from settings).
 TEAM_STAT_FEATURES: tuple[str, ...] = tuple(
     f"ts_{name}_{side}" for name in cfg("features.team_stats") for side in ("for", "against"))
 # Groups the Training page can switch on/off per run (switched off = blanked, as if never seen).
 FEATURE_GROUPS: dict[str, tuple[str, ...]] = {
     "players": tuple(f"{side}_{f}" for side in ("home", "away") for f in PLAYER_FEATURES),
-    "news": tuple(f"{side}_{f}" for side in ("home", "away") for f in NEWS_FEATURES),
+    "news": tuple(f"{side}_{f}" for side in ("home", "away") for f in NEWS_GROUP_FEATURES),
     "team_stats": tuple(f"{side}_{f}" for side in ("home", "away") for f in TEAM_STAT_FEATURES),
     "injuries": tuple(f"{side}_injured_{kind}" for side in ("home", "away") for kind in cfg("features.injury_types")),
 }
@@ -89,20 +92,23 @@ def _team_stat_features(matches: pd.DataFrame, team_stats: pd.DataFrame) -> pd.D
 
 
 def _news_features(matches: pd.DataFrame, news: pd.DataFrame, days: int | None = None) -> pd.DataFrame:
-    """Per team, news published in the `days` before the match day (strictly before it)."""
+    """Per team, news published in the `days` before the match day (strictly before it): volume, mood and
+    injury stories. The mood is balanced across sources (backend/scraping/news_mood.py), the same way the
+    Team news page and the match analysis compute it."""
+    from backend.scraping.news_mood import balanced_mood
+
     columns = ["match_id", *(f"{side}_{f}" for side in ("home", "away") for f in NEWS_FEATURES)]
     if news is None or news.empty:
         return pd.DataFrame(columns=columns)
     days = days or cfg("news.feature_days")
     out = {"match_id": matches["match_id"].to_numpy()}
     news = news.sort_values("published_at")
+    sources = news["source"] if "source" in news else pd.Series("unknown", index=news.index)
     by_team = {}
-    for team, g in news.groupby("team_id"):
-        t = g["published_at"].to_numpy(dtype="datetime64[ns]")
-        w = g["weight"].to_numpy(dtype=float)
-        by_team[int(team)] = (t, np.concatenate([[0], np.cumsum(w)]),
-                              np.concatenate([[0], np.cumsum(w * g["sentiment"].to_numpy(dtype=float))]),
-                              np.concatenate([[0], np.cumsum(w * g["injury"].to_numpy(dtype=float))]))
+    for team, g in news.assign(_source=sources).groupby("team_id"):
+        by_team[int(team)] = (g["published_at"].to_numpy(dtype="datetime64[ns]"),
+                              list(zip(g["_source"], g["weight"].astype(float), g["sentiment"].astype(float),
+                                       g["injury"].astype(float), strict=True)))
     day = matches["date"].to_numpy(dtype="datetime64[ns]")
     start = day - np.timedelta64(days, "D")
     for side in ("home", "away"):
@@ -111,14 +117,16 @@ def _news_features(matches: pd.DataFrame, news: pd.DataFrame, days: int | None =
             data = by_team.get(int(team))
             if data is None:
                 continue
-            t, cw, cs, ci = data
+            t, rows = data
             lo, hi = np.searchsorted(t, start[i]), np.searchsorted(t, day[i])  # [day-7, day)
-            weight = cw[hi] - cw[lo]
-            n_col[i] = weight
-            s_col[i] = (cs[hi] - cs[lo]) / weight if weight > 0 else np.nan
-            i_col[i] = ci[hi] - ci[lo]
+            mood = balanced_mood(rows[lo:hi])
+            n_col[i] = mood["volume"]
+            s_col[i] = np.nan if mood["sentiment"] is None else mood["sentiment"]
+            i_col[i] = mood["injury"]
         out[f"{side}_news_n7"], out[f"{side}_news_sentiment7"], out[f"{side}_news_injury7"] = n_col, s_col, i_col
     return pd.DataFrame(out)
+
+
 MATCH_FEATURES: tuple[str, ...] = (
     "elo_diff", "tier", "season_progress", "month", "league_code",
     "rating_xg_home", "rating_xg_away", "rating_sot_home", "rating_sot_away",
@@ -242,11 +250,14 @@ def _head_to_head(matches: pd.DataFrame) -> pd.DataFrame:
 
 def build_features(matches: pd.DataFrame, lineups: pd.DataFrame | None = None,
                    goal_events: pd.DataFrame | None = None, news: pd.DataFrame | None = None,
-                   team_stats: pd.DataFrame | None = None, injuries: pd.DataFrame | None = None) -> pd.DataFrame:
+                   team_stats: pd.DataFrame | None = None, injuries: pd.DataFrame | None = None,
+                   news_players: pd.DataFrame | None = None) -> pd.DataFrame:
     """match_id + FEATURE_COLUMNS + targets (targets NaN for unplayed matches).
 
     `lineups`/`goal_events` come from backend.models.data.load_lineups; without them the player
-    features are all missing.
+    features are all missing. `news_players` (load_news_players) are the players the news reports
+    out / doubtful / back: they feed news_out_n / news_out_impact and take reported-out players out of
+    the expected XI of upcoming matches.
     """
     assert_odds_free(matches.columns)
     long = _team_long(matches)
@@ -282,8 +293,9 @@ def build_features(matches: pd.DataFrame, lineups: pd.DataFrame | None = None,
     sot = _strength_ratings(matches, "home_shots_target", "away_shots_target", prefix="sot_")
     out = out.merge(goals, on="match_id").merge(sot, on="match_id").merge(_head_to_head(matches), on="match_id")
     if lineups is not None and not lineups.empty:
+        news_since = news["published_at"].min() if news is not None and not news.empty else None
         players = player_features(matches, lineups, goal_events if goal_events is not None else pd.DataFrame(
-            columns=["match_id", "team_id", "minute", "kind"]))
+            columns=["match_id", "team_id", "minute", "kind"]), news_players=news_players, news_since=news_since)
         out = out.merge(players, on="match_id", how="left")
     if news is not None and not news.empty:
         out = out.merge(_news_features(matches, news), on="match_id", how="left")

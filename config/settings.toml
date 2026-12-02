@@ -240,7 +240,31 @@ vader_languages = ["en"]       # VADER (general sentiment model) only understand
 # Link parameters that only track where a reader came from; ignored when spotting the same story in two feeds
 tracking_params = ["utm_", "at_", "ito", "cmpid", "ns_", "ocid", "src", "ref"]
 # How ESPN's own news feed appears on the Team news page (RSS feeds carry their own label below)
-espn_source = { name = "espn", label = "ESPN", language = "en", country = "International", league = "" }
+espn_source = { name = "espn", label = "ESPN", language = "en", country = "International", league = "", kind = "news" }
+
+# Kinds of source. mood_weight = how much an article counts in a team's news mood: fan sites and blogs
+# lean towards their club (or towards clicks), so they count less for mood. For player availability
+# (injuries, suspensions, returns) every kind counts the same: fan sites and fantasy sites often report
+# team news first.
+[news.source_kinds]
+news = { label = "News outlet", mood_weight = 1.0 }
+local = { label = "Local paper", mood_weight = 1.0 }
+blog = { label = "Blog", mood_weight = 0.6 }
+fan = { label = "Fan site", mood_weight = 0.5 }
+fantasy = { label = "Fantasy / team news", mood_weight = 0.5 }
+
+[news.balance]
+# No single source may dominate a team's mood: within the window, a source's articles about one team
+# count at most this many articles' worth (e.g. 9 ESPN stories count as 3).
+max_articles_per_source = 3
+
+# Players named in the news and what is said about their availability (backend/scraping/news_players.py).
+[news.availability]
+days = 10                       # reports from this many days before the match count
+doubt_weight = 0.5              # a doubtful player counts as half a missing player
+max_gap_chars = 60              # the status phrase must be this close to the player's name, same sentence
+min_surname_length = 4          # shorter surnames are only matched as part of the full name
+squad_days = 240                # a player belongs to the team he last played for within this many days
 
 # RSS feeds (football sections), checked 2026-11-29: each site's robots.txt allows them and they are
 # published for feed readers. Only the headline, summary, date and link are kept.
@@ -249,7 +273,8 @@ espn_source = { name = "espn", label = "ESPN", language = "en", country = "Inter
 # Teams are found by name in the headline and summary (see aliases below).
 # Not used: club official sites (none of the tracked clubs offers a working feed), Transfermarkt (forbids
 # automated collection), feeds.as.com (robots.txt refuses), AS's and Marca's own feeds (stopped updating),
-# The Telegraph (answers automated readers with 402 Payment Required), sites whose feeds return 403/404.
+# The Telegraph (answers automated readers with 402 Payment Required), sites whose feeds return 403/404,
+# Ouest-France (robots.txt refuses), fan sites whose feeds stopped (Bitter and Blue, 7500 to Holte, Footradio).
 
 [[news.rss]]
 name = "bbc"
@@ -258,6 +283,7 @@ url = "https://feeds.bbci.co.uk/sport/football/rss.xml"
 language = "en"
 country = "England"
 league = ""
+kind = "news"
 
 [[news.rss]]
 name = "bbc_premier_league"
@@ -266,6 +292,7 @@ url = "https://feeds.bbci.co.uk/sport/football/premier-league/rss.xml"
 language = "en"
 country = "England"
 league = "ENG1"
+kind = "news"
 
 [[news.rss]]
 name = "bbc_championship"
@@ -274,6 +301,7 @@ url = "https://feeds.bbci.co.uk/sport/football/championship/rss.xml"
 language = "en"
 country = "England"
 league = "ENG2"
+kind = "news"
 
 [[news.rss]]
 name = "bbc_european"
@@ -282,6 +310,7 @@ url = "https://feeds.bbci.co.uk/sport/football/european/rss.xml"
 language = "en"
 country = "England"
 league = ""
+kind = "news"
 
 [[news.rss]]
 name = "guardian"
@@ -290,6 +319,7 @@ url = "https://www.theguardian.com/football/rss"
 language = "en"
 country = "England"
 league = ""
+kind = "news"
 
 [[news.rss]]
 name = "guardian_premier_league"
@@ -298,6 +328,7 @@ url = "https://www.theguardian.com/football/premierleague/rss"
 language = "en"
 country = "England"
 league = "ENG1"
+kind = "news"
 
 [[news.rss]]
 name = "guardian_championship"
@@ -306,6 +337,7 @@ url = "https://www.theguardian.com/football/championship/rss"
 language = "en"
 country = "England"
 league = "ENG2"
+kind = "news"
 
 [[news.rss]]
 name = "guardian_la_liga"
@@ -314,6 +346,7 @@ url = "https://www.theguardian.com/football/laligafootball/rss"
 language = "en"
 country = "England"
 league = "ESP1"
+kind = "news"
 
 [[news.rss]]
 name = "guardian_serie_a"
@@ -322,6 +355,7 @@ url = "https://www.theguardian.com/football/serieafootball/rss"
 language = "en"
 country = "England"
 league = "ITA1"
+kind = "news"
 
 [[news.rss]]
 name = "guardian_bundesliga"
@@ -330,6 +364,7 @@ url = "https://www.theguardian.com/football/bundesligafootball/rss"
 language = "en"
 country = "England"
 league = "GER1"
+kind = "news"
 
 [[news.rss]]
 name = "guardian_ligue_1"
@@ -338,6 +373,7 @@ url = "https://www.theguardian.com/football/ligue1football/rss"
 language = "en"
 country = "England"
 league = "FRA1"
+kind = "news"
 
 [[news.rss]]
 name = "skysports"
@@ -346,6 +382,7 @@ url = "https://www.skysports.com/rss/12040"
 language = "en"
 country = "England"
 league = ""
+kind = "news"
 
 [[news.rss]]
 name = "skysports_premier_league"
@@ -354,6 +391,7 @@ url = "https://www.skysports.com/rss/11095"
 language = "en"
 country = "England"
 league = "ENG1"
+kind = "news"
 
 [[news.rss]]
 name = "skysports_championship"
@@ -362,6 +400,7 @@ url = "https://www.skysports.com/rss/11688"
 language = "en"
 country = "England"
 league = "ENG2"
+kind = "news"
 
 [[news.rss]]
 name = "mirror"
@@ -370,6 +409,7 @@ url = "https://www.mirror.co.uk/sport/football/?service=rss"
 language = "en"
 country = "England"
 league = ""
+kind = "news"
 
 [[news.rss]]
 name = "dailymail"
@@ -378,6 +418,7 @@ url = "https://www.dailymail.co.uk/sport/football/index.rss"
 language = "en"
 country = "England"
 league = ""
+kind = "news"
 
 [[news.rss]]
 name = "football_italia"
@@ -386,6 +427,7 @@ url = "https://www.football-italia.net/feed"
 language = "en"
 country = "Italy"
 league = "ITA1"
+kind = "news"
 
 [[news.rss]]
 name = "elmundo_primera"
@@ -394,6 +436,7 @@ url = "https://www.elmundo.es/rss/deportes/futbol/primera-division.xml"
 language = "es"
 country = "Spain"
 league = "ESP1"
+kind = "news"
 
 [[news.rss]]
 name = "elmundo_segunda"
@@ -402,6 +445,7 @@ url = "https://www.elmundo.es/rss/deportes/futbol/segunda-division.xml"
 language = "es"
 country = "Spain"
 league = "ESP2"
+kind = "news"
 
 [[news.rss]]
 name = "mundodeportivo_laliga"
@@ -410,6 +454,7 @@ url = "https://www.mundodeportivo.com/rss/futbol/laliga.xml"
 language = "es"
 country = "Spain"
 league = "ESP1"
+kind = "news"
 
 [[news.rss]]
 name = "abc"
@@ -418,6 +463,7 @@ url = "https://www.abc.es/rss/2.0/deportes/futbol/"
 language = "es"
 country = "Spain"
 league = ""
+kind = "news"
 
 [[news.rss]]
 name = "mundodeportivo"
@@ -426,6 +472,7 @@ url = "https://www.mundodeportivo.com/rss/futbol.xml"
 language = "es"
 country = "Spain"
 league = ""
+kind = "news"
 
 [[news.rss]]
 name = "elmundo"
@@ -434,6 +481,7 @@ url = "https://www.elmundo.es/rss/deportes/futbol.xml"
 language = "es"
 country = "Spain"
 league = ""
+kind = "news"
 
 [[news.rss]]
 name = "lavanguardia"
@@ -442,6 +490,7 @@ url = "https://www.lavanguardia.com/rss/deportes/futbol.xml"
 language = "es"
 country = "Spain"
 league = ""
+kind = "news"
 
 [[news.rss]]
 name = "gazzetta_serie_a"
@@ -450,6 +499,7 @@ url = "https://www.gazzetta.it/dynamic-feed/rss/section/Calcio/Serie-A.xml"
 language = "it"
 country = "Italy"
 league = "ITA1"
+kind = "news"
 
 [[news.rss]]
 name = "gazzetta_serie_b"
@@ -458,6 +508,7 @@ url = "https://www.gazzetta.it/dynamic-feed/rss/section/Calcio/Serie-B.xml"
 language = "it"
 country = "Italy"
 league = "ITA2"
+kind = "news"
 
 [[news.rss]]
 name = "corriere_serie_a"
@@ -466,6 +517,7 @@ url = "https://www.corrieredellosport.it/rss/calcio/serie-a"
 language = "it"
 country = "Italy"
 league = "ITA1"
+kind = "news"
 
 [[news.rss]]
 name = "corriere_serie_b"
@@ -474,6 +526,7 @@ url = "https://www.corrieredellosport.it/rss/calcio/serie-b"
 language = "it"
 country = "Italy"
 league = "ITA2"
+kind = "news"
 
 [[news.rss]]
 name = "tuttosport_serie_a"
@@ -482,6 +535,7 @@ url = "https://www.tuttosport.com/rss/calcio/serie-a"
 language = "it"
 country = "Italy"
 league = "ITA1"
+kind = "news"
 
 [[news.rss]]
 name = "tuttosport_serie_b"
@@ -490,6 +544,7 @@ url = "https://www.tuttosport.com/rss/calcio/serie-b"
 language = "it"
 country = "Italy"
 league = "ITA2"
+kind = "news"
 
 [[news.rss]]
 name = "tuttomercatoweb"
@@ -498,6 +553,7 @@ url = "https://www.tuttomercatoweb.com/rss/"
 language = "it"
 country = "Italy"
 league = ""
+kind = "news"
 
 [[news.rss]]
 name = "kicker_bundesliga"
@@ -506,6 +562,7 @@ url = "https://newsfeed.kicker.de/news/bundesliga"
 language = "de"
 country = "Germany"
 league = "GER1"
+kind = "news"
 
 [[news.rss]]
 name = "kicker_2_bundesliga"
@@ -514,6 +571,7 @@ url = "https://newsfeed.kicker.de/news/2-bundesliga"
 language = "de"
 country = "Germany"
 league = "GER2"
+kind = "news"
 
 [[news.rss]]
 name = "sportschau_bundesliga"
@@ -522,6 +580,7 @@ url = "https://www.sportschau.de/fussball/bundesliga/index~rss2.xml"
 language = "de"
 country = "Germany"
 league = "GER1"
+kind = "news"
 
 [[news.rss]]
 name = "sportschau_2_bundesliga"
@@ -530,6 +589,7 @@ url = "https://www.sportschau.de/fussball/bundesliga2/index~rss2.xml"
 language = "de"
 country = "Germany"
 league = "GER2"
+kind = "news"
 
 [[news.rss]]
 name = "lequipe_ligue_1"
@@ -538,6 +598,7 @@ url = "https://dwh.lequipe.fr/api/edito/rss?path=/Football/Ligue-1/"
 language = "fr"
 country = "France"
 league = "FRA1"
+kind = "news"
 
 [[news.rss]]
 name = "lequipe_ligue_2"
@@ -546,6 +607,7 @@ url = "https://dwh.lequipe.fr/api/edito/rss?path=/Football/Ligue-2/"
 language = "fr"
 country = "France"
 league = "FRA2"
+kind = "news"
 
 [[news.rss]]
 name = "rmcsport"
@@ -554,6 +616,7 @@ url = "https://rmcsport.bfmtv.com/rss/football/"
 language = "fr"
 country = "France"
 league = ""
+kind = "news"
 
 [[news.rss]]
 name = "lefigaro"
@@ -562,6 +625,7 @@ url = "https://www.lefigaro.fr/rss/figaro_football.xml"
 language = "fr"
 country = "France"
 league = ""
+kind = "news"
 
 [[news.rss]]
 name = "footmercato"
@@ -570,6 +634,411 @@ url = "https://www.footmercato.net/flux-rss"
 language = "fr"
 country = "France"
 league = ""
+kind = "news"
+
+# Fan sites, club blogs, local papers, general football blogs and fantasy/team-news sites (added 2026-12-02):
+# team = the club a fan site or local paper is about (one of our club names); its articles are linked to it.
+# Checked: robots.txt allows each feed and it was updated in the last week.
+
+[[news.rss]]
+name = "sbn_arsenal"
+label = "The Short Fuse (Arsenal)"
+url = "https://theshortfuse.sbnation.com/rss/index.xml"
+language = "en"
+country = "England"
+league = "ENG1"
+kind = "fan"
+team = "Arsenal"
+
+[[news.rss]]
+name = "arseblog"
+label = "Arseblog (Arsenal)"
+url = "https://arseblog.com/feed/"
+language = "en"
+country = "England"
+league = "ENG1"
+kind = "fan"
+team = "Arsenal"
+
+[[news.rss]]
+name = "sbn_chelsea"
+label = "We Ain't Got No History (Chelsea)"
+url = "https://weaintgotnohistory.sbnation.com/rss/index.xml"
+language = "en"
+country = "England"
+league = "ENG1"
+kind = "fan"
+team = "Chelsea"
+
+[[news.rss]]
+name = "sbn_liverpool"
+label = "The Liverpool Offside"
+url = "https://liverpooloffside.sbnation.com/rss/index.xml"
+language = "en"
+country = "England"
+league = "ENG1"
+kind = "fan"
+team = "Liverpool"
+
+[[news.rss]]
+name = "thisisanfield"
+label = "This Is Anfield (Liverpool)"
+url = "https://www.thisisanfield.com/feed/"
+language = "en"
+country = "England"
+league = "ENG1"
+kind = "fan"
+team = "Liverpool"
+
+[[news.rss]]
+name = "sbn_man_united"
+label = "The Busby Babe (Man United)"
+url = "https://thebusbybabe.sbnation.com/rss/index.xml"
+language = "en"
+country = "England"
+league = "ENG1"
+kind = "fan"
+team = "Man United"
+
+[[news.rss]]
+name = "sbn_tottenham"
+label = "Cartilage Free Captain (Spurs)"
+url = "https://cartilagefreecaptain.sbnation.com/rss/index.xml"
+language = "en"
+country = "England"
+league = "ENG1"
+kind = "fan"
+team = "Tottenham"
+
+[[news.rss]]
+name = "spurs_web"
+label = "Spurs Web"
+url = "https://www.spurs-web.com/feed/"
+language = "en"
+country = "England"
+league = "ENG1"
+kind = "fan"
+team = "Tottenham"
+
+[[news.rss]]
+name = "sbn_everton"
+label = "Royal Blue Mersey (Everton)"
+url = "https://royalbluemersey.sbnation.com/rss/index.xml"
+language = "en"
+country = "England"
+league = "ENG1"
+kind = "fan"
+team = "Everton"
+
+[[news.rss]]
+name = "sbn_newcastle"
+label = "Coming Home Newcastle"
+url = "https://cominghomenewcastle.sbnation.com/rss/index.xml"
+language = "en"
+country = "England"
+league = "ENG1"
+kind = "fan"
+team = "Newcastle"
+
+[[news.rss]]
+name = "sbn_barcelona"
+label = "Barca Blaugranes"
+url = "https://www.barcablaugranes.com/rss/index.xml"
+language = "en"
+country = "Spain"
+league = "ESP1"
+kind = "fan"
+team = "Barcelona"
+
+[[news.rss]]
+name = "sbn_real_madrid"
+label = "Managing Madrid"
+url = "https://www.managingmadrid.com/rss/index.xml"
+language = "en"
+country = "Spain"
+league = "ESP1"
+kind = "fan"
+team = "Real Madrid"
+
+[[news.rss]]
+name = "sbn_atletico"
+label = "Into the Calderon (Atlético)"
+url = "https://www.intothecalderon.com/rss/index.xml"
+language = "en"
+country = "Spain"
+league = "ESP1"
+kind = "fan"
+team = "Ath Madrid"
+
+[[news.rss]]
+name = "sbn_bayern"
+label = "Bavarian Football Works"
+url = "https://www.bavarianfootballworks.com/rss/index.xml"
+language = "en"
+country = "Germany"
+league = "GER1"
+kind = "fan"
+team = "Bayern Munich"
+
+[[news.rss]]
+name = "sbn_dortmund"
+label = "Fear the Wall (Dortmund)"
+url = "https://www.fearthewall.com/rss/index.xml"
+language = "en"
+country = "Germany"
+league = "GER1"
+kind = "fan"
+team = "Dortmund"
+
+[[news.rss]]
+name = "sbn_juventus"
+label = "Black White & Read All Over (Juventus)"
+url = "https://www.blackwhitereadallover.com/rss/index.xml"
+language = "en"
+country = "Italy"
+league = "ITA1"
+kind = "fan"
+team = "Juventus"
+
+[[news.rss]]
+name = "sbn_roma"
+label = "Chiesa di Totti (Roma)"
+url = "https://www.chiesaditotti.com/rss/index.xml"
+language = "en"
+country = "Italy"
+league = "ITA1"
+kind = "fan"
+team = "Roma"
+
+[[news.rss]]
+name = "sempremilan"
+label = "SempreMilan"
+url = "https://www.sempremilan.com/feed"
+language = "en"
+country = "Italy"
+league = "ITA1"
+kind = "fan"
+team = "Milan"
+
+[[news.rss]]
+name = "milannews"
+label = "MilanNews.it"
+url = "https://www.milannews.it/rss/"
+language = "it"
+country = "Italy"
+league = "ITA1"
+kind = "fan"
+team = "Milan"
+
+[[news.rss]]
+name = "fcinternews"
+label = "FcInterNews.it"
+url = "https://www.fcinternews.it/rss/"
+language = "it"
+country = "Italy"
+league = "ITA1"
+kind = "fan"
+team = "Inter"
+
+[[news.rss]]
+name = "tuttojuve"
+label = "TuttoJuve"
+url = "https://www.tuttojuve.com/rss/"
+language = "it"
+country = "Italy"
+league = "ITA1"
+kind = "fan"
+team = "Juventus"
+
+[[news.rss]]
+name = "areanapoli"
+label = "AreaNapoli"
+url = "https://www.areanapoli.it/rss/"
+language = "it"
+country = "Italy"
+league = "ITA1"
+kind = "fan"
+team = "Napoli"
+
+[[news.rss]]
+name = "psgtalk"
+label = "PSG Talk"
+url = "https://www.psgtalk.com/feed/"
+language = "en"
+country = "France"
+league = "FRA1"
+kind = "fan"
+team = "Paris SG"
+
+[[news.rss]]
+name = "men_football"
+label = "Manchester Evening News"
+url = "https://www.manchestereveningnews.co.uk/sport/football/?service=rss"
+language = "en"
+country = "England"
+league = ""
+kind = "local"
+team = ""
+
+[[news.rss]]
+name = "liverpool_echo"
+label = "Liverpool Echo"
+url = "https://www.liverpoolecho.co.uk/sport/football/?service=rss"
+language = "en"
+country = "England"
+league = ""
+kind = "local"
+team = ""
+
+[[news.rss]]
+name = "football_london"
+label = "football.london"
+url = "https://www.football.london/?service=rss"
+language = "en"
+country = "England"
+league = ""
+kind = "local"
+team = ""
+
+[[news.rss]]
+name = "birmingham_live"
+label = "Birmingham Live"
+url = "https://www.birminghammail.co.uk/sport/football/?service=rss"
+language = "en"
+country = "England"
+league = ""
+kind = "local"
+team = ""
+
+[[news.rss]]
+name = "chronicle_live"
+label = "Chronicle Live (North East)"
+url = "https://www.chroniclelive.co.uk/sport/football/?service=rss"
+language = "en"
+country = "England"
+league = ""
+kind = "local"
+team = ""
+
+[[news.rss]]
+name = "leeds_live"
+label = "Leeds Live"
+url = "https://www.leeds-live.co.uk/sport/leeds-united/?service=rss"
+language = "en"
+country = "England"
+league = "ENG1"
+kind = "local"
+team = "Leeds"
+
+[[news.rss]]
+name = "football_espana"
+label = "Football España"
+url = "https://www.football-espana.net/feed"
+language = "en"
+country = "Spain"
+league = ""
+kind = "blog"
+team = ""
+
+[[news.rss]]
+name = "caughtoffside"
+label = "CaughtOffside"
+url = "https://www.caughtoffside.com/feed/"
+language = "en"
+country = "England"
+league = ""
+kind = "blog"
+team = ""
+
+[[news.rss]]
+name = "footballfancast"
+label = "Football FanCast"
+url = "https://www.footballfancast.com/feed/"
+language = "en"
+country = "England"
+league = ""
+kind = "blog"
+team = ""
+
+[[news.rss]]
+name = "footballinsider"
+label = "Football Insider"
+url = "https://www.footballinsider247.com/feed/"
+language = "en"
+country = "England"
+league = ""
+kind = "blog"
+team = ""
+
+[[news.rss]]
+name = "planetfootball"
+label = "Planet Football"
+url = "https://www.planetfootball.com/feed"
+language = "en"
+country = "England"
+league = ""
+kind = "blog"
+team = ""
+
+[[news.rss]]
+name = "calcionews24"
+label = "Calcio News 24"
+url = "https://www.calcionews24.com/feed/"
+language = "it"
+country = "Italy"
+league = ""
+kind = "blog"
+team = ""
+
+[[news.rss]]
+name = "elgoldigital"
+label = "El Gol Digital"
+url = "https://www.elgoldigital.com/feed/"
+language = "es"
+country = "Spain"
+league = ""
+kind = "blog"
+team = ""
+
+[[news.rss]]
+name = "butfootballclub"
+label = "But! Football Club"
+url = "https://www.butfootballclub.fr/feed/"
+language = "fr"
+country = "France"
+league = ""
+kind = "blog"
+team = ""
+
+[[news.rss]]
+name = "liga_zwei"
+label = "Liga-Zwei.de"
+url = "https://www.liga-zwei.de/feed/"
+language = "de"
+country = "Germany"
+league = "GER2"
+kind = "blog"
+team = ""
+
+[[news.rss]]
+name = "fantasyfootballscout"
+label = "Fantasy Football Scout"
+url = "https://www.fantasyfootballscout.co.uk/feed/"
+language = "en"
+country = "England"
+league = "ENG1"
+kind = "fantasy"
+team = ""
+
+[[news.rss]]
+name = "sosfanta"
+label = "SOS Fanta"
+url = "https://www.sosfanta.com/feed/"
+language = "it"
+country = "Italy"
+league = "ITA1"
+kind = "fantasy"
+team = ""
 
 [news.team_names]
 min_alias_length = 4            # shorter names (e.g. "PSV") are too easy to mis-match
@@ -691,6 +1160,63 @@ form = ["série", "invaincu", "sans victoire", "mauvaise passe", "dynamique"]
 transfer = ["mercato", "transfert", "prêt", "recrue", "offre", "signe", "prolongation", "prolonge"]
 betting = ["paris sportifs", "cotes", "pronostic", "pronostics", "parier"]
 prefixes = []
+
+# Availability phrases per language: what a sentence says about the player named closest to it.
+# out = will not play (injured, suspended); doubt = may not play; back = available again.
+# A longer phrase wins over a shorter one inside it ("could miss" = doubt, not "miss").
+[news.availability.en]
+out = ["ruled out", "out for", "out injured", "sidelined", "injured", "injury", "will miss", "set to miss", "misses",
+  "to miss", "miss the", "suspended", "suspension", "banned", "ban", "surgery", "torn", "fracture", "broken",
+  "won't play", "will not play", "unavailable", "absent", "hamstring", "acl", "knee injury", "ankle injury",
+  "groin", "calf", "out of the", "red card", "sent off", "stretchered off", "limped off", "out for the season"]
+doubt = ["doubt", "doubtful", "fitness test", "fitness doubt", "race to be fit", "touch and go", "knock", "assessed",
+  "late fitness", "uncertain", "50-50", "could miss", "may miss", "might miss", "in doubt", "facing a race",
+  "being monitored", "not certain", "faces late test"]
+back = ["returns", "return", "back in training", "back from injury", "back from", "fit again", "available again",
+  "recovered", "comeback", "back in contention", "in contention", "passed fit", "fit to play", "cleared",
+  "back in the squad", "returns to training", "available for selection", "boost as", "ban overturned",
+  "overturning ban", "overturns ban", "overturned", "rescinded", "suspension lifted", "appeal successful", "wins appeal"]
+ignore = ["injury time", "injury-time", "stoppage time", "return leg", "return fixture", "back four", "back three",
+  "back five", "back post", "back of the net", "back-to-back", "speaks out", "lashes out", "hits out", "points out",
+  "sold out", "knocked out", "knock out", "knockout", "suspended sentence", "suspended prison", "prison sentence",
+  "banned from stadiums", "stadium ban", "out of contract", "out of position", "out of the cup", "out of europe"]
+
+[news.availability.es]
+out = ["baja", "lesión", "lesionado", "se lesiona", "se pierde", "no jugará", "descartado", "sancionado", "sanción",
+  "expulsado", "roja", "rotura", "esguince", "operado", "quirófano", "fuera de la convocatoria", "no estará",
+  "parte médico", "dice adiós a la temporada"]
+doubt = ["duda", "en duda", "molestias", "tocado", "entre algodones", "prueba física", "no es seguro", "podría perderse"]
+back = ["vuelve", "regresa", "recupera", "recuperado", "alta médica", "recibe el alta", "vuelve a entrenar",
+  "vuelve a la convocatoria", "disponible", "reaparece"]
+ignore = ["baja de forma", "a la baja", "vuelta de", "partido de vuelta", "de vuelta"]
+
+[news.availability.it]
+out = ["infortunio", "infortunato", "out", "fuori", "salta", "squalificato", "squalifica", "espulso", "lesione",
+  "stop", "operato", "operazione", "frattura", "rottura", "crociato", "indisponibile", "non convocato",
+  "ko", "si ferma", "stagione finita"]
+doubt = ["in dubbio", "dubbio", "a rischio", "acciaccato", "affaticamento", "risentimento", "da valutare",
+  "provino", "non al meglio"]
+back = ["rientra", "recuperato", "torna", "tornato", "di nuovo in gruppo", "torna in gruppo", "convocato",
+  "a disposizione", "disponibile", "guarito", "recupera"]
+ignore = ["il ko", "un ko", "del ko", "dal ko", "al ko", "ko con", "ko contro", "ko in casa", "ko esterno", "dopo il ko", "gara di ritorno", "andata e ritorno"]
+
+[news.availability.de]
+out = ["fällt aus", "verletzt", "verletzung", "muskelfaserriss", "kreuzbandriss", "gesperrt", "sperre", "rote karte",
+  "platzverweis", "operiert", "operation", "fehlt", "wird fehlen", "ausfall", "bruch", "saisonaus", "nicht im kader",
+  "monatelang aus", "wochenlang aus", "vorerst aus", "länger aus", "lange aus", "fällt wohl aus", "fällt erneut aus"]
+doubt = ["fraglich", "angeschlagen", "wackelt", "droht auszufallen", "einsatz fraglich", "zerrung", "unsicher",
+  "muss passen"]
+back = ["zurück", "rückkehr", "kehrt zurück", "wieder fit", "wieder im training", "einsatzbereit", "steht wieder",
+  "comeback", "genesen"]
+ignore = ["zurück in die erfolgsspur", "rückspiel", "rückrunde"]
+
+[news.availability.fr]
+out = ["forfait", "blessé", "blessure", "absent", "indisponible", "suspendu", "suspension", "carton rouge", "exclu",
+  "opéré", "opération", "fracture", "rupture", "manquera", "va manquer", "out", "saison terminée", "touché"]
+doubt = ["incertain", "en doute", "doute", "pépin", "gêné", "ménagé", "pas certain", "pourrait manquer"]
+back = ["de retour", "retour", "revient", "rétabli", "remis", "disponible", "reprend l'entraînement", "réintègre",
+  "apte", "convoqué"]
+ignore = ["match retour", "retour en tete", "de retour en tete", "retour gagnant"]
 
 # ---------------------------------------------------------------------------------------------
 # Free-plan API collector (Data sources page)
@@ -1010,9 +1536,16 @@ live_features_file = "data/live_features.pkl"
 form_matches = 6                # recent results shown per team
 h2h_matches = 6                 # previous meetings shown
 news_articles = 5               # latest articles shown per team
-news_days = 14                  # how far back the news list looks
+news_days = 14                  # how far back the news list looks (before kickoff)
+shared_articles = 6             # articles about both teams shown
+reported_players = 8            # players reported out / doubtful / back shown per team
 top_players = 5                 # most influential current players shown per team
 close_margin = 0.05             # metric differences smaller than this share are shown as "level"
+
+# Which side the news favours (match analysis): a difference smaller than these counts as level.
+[analysis.news_verdict]
+impact_margin = 0.1             # combined impact of reported absentees
+mood_margin = 0.15              # balanced news mood
 
 [[analysis.metrics]]
 group = "Strength"
@@ -1165,6 +1698,22 @@ label = "Injury stories (7 days)"
 about = ""
 better = "lower"
 digits = 0
+
+[[analysis.metrics]]
+group = "News"
+feature = "news_out_n"
+label = "Players reported out"
+about = "Players the news says are out (doubtful ones count half), in the days before the match."
+better = "lower"
+digits = 1
+
+[[analysis.metrics]]
+group = "News"
+feature = "news_out_impact"
+label = "Impact lost to absences"
+about = "With/without impact the team loses from players reported out (doubtful count half; players rated below zero do not count). Higher = more is missing."
+better = "lower"
+digits = 2
 
 [[analysis.metrics]]
 group = "Schedule"

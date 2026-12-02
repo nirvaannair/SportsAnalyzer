@@ -70,3 +70,19 @@ def test_the_same_story_from_two_feeds_has_one_key() -> None:
     assert story_key(bbc + "?at_medium=RSS&at_campaign=rss") == story_key(bbc + "/#comments") == story_key(bbc)
     assert story_key("https://www.espn.com/video/clip?id=1") != story_key("https://www.espn.com/video/clip?id=2")
     assert story_key(None) is None
+
+
+def test_atom_entries_read_like_rss_items() -> None:
+    from scrapy.http import XmlResponse
+
+    from backend.scraping.spiders.rss_news import atom_entry
+
+    body = b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry><title type="html"><![CDATA[Squad list]]></title>
+      <link rel="alternate" type="text/html" href="https://example.com/a/1" /><id>https://example.com/?p=1</id>
+      <published>2026-12-02T07:43:06-05:00</published><summary>Team news</summary></entry></feed>"""
+    response = XmlResponse(url="https://example.com/rss", body=body)
+    response.selector.remove_namespaces()
+    [item] = [atom_entry(node) for node in response.xpath("//entry")]
+    [article] = parse_feed([item], {"name": "fan", "kind": "fan", "team": "Barcelona"})
+    assert article["headline"] == "Squad list" and article["url"] == "https://example.com/a/1"
+    assert article["published"] == "2026-12-02T07:43:06-05:00" and article["team_hint"] == "Barcelona"

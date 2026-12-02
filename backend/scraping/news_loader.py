@@ -1,16 +1,19 @@
 """Load scraped news (ESPN and RSS feeds) into news_articles / news_mentions, scored by news_analysis.
 
 ESPN articles carry ESPN's own team/player tags. RSS articles are linked to teams by name: every
-name we know for a team (ours plus provider labels), skipping ambiguous words from settings.
+name we know for a team (ours plus provider labels), skipping ambiguous words from settings; a fan site
+or local paper about one club (`team` in its feed settings) is always linked to that club.
+Then the players of the linked teams named in the article are linked too, with what it says about
+their availability (backend/scraping/news_players.py).
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +27,7 @@ from backend.database.models import (
 )
 from backend.identity.normalization import normalize_for_comparison
 from backend.scraping.news_analysis import analyse
+from backend.scraping.news_players import players_in_text
 
 SPIDERS = ("espn_news", "rss_news")
 PROVIDER = "espn"
@@ -107,10 +111,72 @@ def teams_in_text(text: str, aliases: dict[str, int]) -> list[tuple[int, str]]:
     return list(found.items())
 
 
+async def current_squads(session: AsyncSession) -> dict[int, dict[int, str]]:
+    """team id -> {player id: name}: each player under the team he last played for, if he played in the
+    last news.availability.squad_days days (lineups)."""
+    since = datetime.now(UTC).date() - timedelta(days=cfg("news.availability.squad_days"))
+    rows = (await session.execute(text("""
+        SELECT DISTINCT ON (mp.player_id) mp.player_id, mp.team_id, p.name
+        FROM match_players mp JOIN matches m ON m.id = mp.match_id JOIN players p ON p.id = mp.player_id
+        WHERE m.match_date >= :since
+        ORDER BY mp.player_id, m.match_date DESC
+    """), {"since": since})).all()
+    squads: dict[int, dict[int, str]] = {}
+    for player_id, team_id, name in rows:
+        squads.setdefault(int(team_id), {})[int(player_id)] = name
+    return squads
+
+
+def player_rows(article_id: int, headline: str, summary: str | None, language: str, team_ids: set[int],
+                squads: dict[int, dict[int, str]], tagged: dict[int, str]) -> list[dict[str, Any]]:
+    """Mention rows for the players an article names (players of its teams found in the text, plus the
+    provider's own player tags), each with its availability status (or None)."""
+    found = players_in_text(headline, summary, {t: squads[t] for t in team_ids if t in squads}, language)
+    rows = {f.player_id: {"article_id": article_id, "team_id": None, "player_id": f.player_id,
+                          "provider_team_id": None, "label": f.name[:160], "weight": 0.0, "status": f.status}
+            for f in found}
+    for player_id, label in tagged.items():
+        rows.setdefault(player_id, {"article_id": article_id, "team_id": None, "player_id": player_id,
+                                    "provider_team_id": None, "label": label[:160], "weight": 0.0, "status": None})
+    return list(rows.values())
+
+
+async def relink_players(session: AsyncSession, days: int | None = None) -> dict[str, int]:
+    """Find players again in stored articles (e.g. after the squads or the phrase lists changed).
+    Only articles from the last `days` (default news.availability.squad_days)."""
+    since = datetime.now(UTC) - timedelta(days=days or cfg("news.availability.squad_days"))
+    squads = await current_squads(session)
+    languages = {source["name"]: source["language"] for source in news_sources()}
+    articles = (await session.execute(select(NewsArticle).where(NewsArticle.published_at >= since))).scalars().all()
+    mentions = (await session.execute(
+        select(NewsMention.article_id, NewsMention.team_id, NewsMention.player_id, NewsMention.label)
+        .join(NewsArticle, NewsArticle.id == NewsMention.article_id).where(NewsArticle.published_at >= since))).all()
+    teams_of: dict[int, set[int]] = {}
+    tags_of: dict[int, dict[int, str]] = {}
+    for article_id, team_id, player_id, label in mentions:
+        if team_id is not None:
+            teams_of.setdefault(article_id, set()).add(int(team_id))
+        elif player_id is not None:
+            tags_of.setdefault(article_id, {})[int(player_id)] = label
+    linked = with_status = 0
+    for a in articles:
+        language = (a.signals or {}).get("language") or languages.get(a.provider, "en")
+        tagged = tags_of.get(a.id, {}) if a.provider == PROVIDER else {}  # ESPN's own player tags are kept
+        rows = player_rows(a.id, a.headline, a.summary, language, teams_of.get(a.id, set()), squads, tagged)
+        await session.execute(delete(NewsMention).where(NewsMention.article_id == a.id,
+                                                        NewsMention.player_id.is_not(None)))
+        if rows:
+            await session.execute(insert(NewsMention).values(rows))
+        linked += len(rows)
+        with_status += sum(1 for r in rows if r["status"])
+    return {"articles": len(articles), "player_links": linked, "with_status": with_status}
+
+
 async def load_news(session: AsyncSession) -> dict[str, Any]:
     teams = await _mapping(session, "team")
     players = await _mapping(session, "player")
     aliases = await team_aliases(session)
+    squads = await current_squads(session)
     languages = {source["name"]: source["language"] for source in news_sources()}
     items = (await session.execute(
         select(ScrapedItem).where(ScrapedItem.spider.in_(SPIDERS), ScrapedItem.item_type == "news",
@@ -129,7 +195,8 @@ async def load_news(session: AsyncSession) -> dict[str, Any]:
             item.loaded_at = datetime.now(UTC)
             skipped += 1
             continue
-        scored = analyse(a["headline"], a.get("summary"), a.get("language") or languages.get(a.get("source", PROVIDER), "en"))
+        language = a.get("language") or languages.get(source, "en")
+        scored = analyse(a["headline"], a.get("summary"), language)
         values = {
             "provider": a.get("source", PROVIDER), "external_id": a["id"], "league": a.get("league"),
             "published_at": datetime.fromisoformat(a["published"].replace("Z", "+00:00")),
@@ -146,15 +213,19 @@ async def load_news(session: AsyncSession) -> dict[str, Any]:
         named: list[tuple[int, str]] = []
         if not article_teams:  # RSS: find teams by name
             named = teams_in_text(f"{a['headline']} {a.get('summary') or ''}", aliases)
+            hint = _alias(a["team_hint"]) if a.get("team_hint") else None
+            if hint in aliases and aliases[hint] not in {t for t, _ in named}:
+                named.append((aliases[hint], hint))  # a fan site's own club, even when it says "the Reds"
         weight = 1.0 / max(1, len(article_teams) or len(named))  # a story about two clubs counts half for each
         rows = [{"article_id": article_id, "team_id": teams.get(t["id"]), "player_id": None,
                  "provider_team_id": t["id"], "label": t["name"][:160] or t["id"], "weight": weight}
                 for t in article_teams]
         rows += [{"article_id": article_id, "team_id": team_id, "player_id": None, "provider_team_id": None,
                   "label": alias[:160], "weight": weight} for team_id, alias in named]
-        rows += [{"article_id": article_id, "team_id": None, "player_id": players.get(p["id"]),
-                  "provider_team_id": None, "label": p["name"][:160] or p["id"], "weight": 0.0}
-                 for p in a.get("players") or []]
+        team_ids = {r["team_id"] for r in rows if r["team_id"]}
+        tagged = {players[p["id"]]: p["name"] or p["id"] for p in a.get("players") or [] if p["id"] in players}
+        rows = [{**r, "status": None} for r in rows]
+        rows += player_rows(article_id, a["headline"], a.get("summary"), language, team_ids, squads, tagged)
         if rows:
             await session.execute(insert(NewsMention).values(rows))
         linked += sum(1 for r in rows if r["team_id"])

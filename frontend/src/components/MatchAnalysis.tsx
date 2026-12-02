@@ -1,7 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 import { useEffect } from 'react'
-import { api, type AnalysisMetric, type FormRow, type MatchAnalysis as Analysis, type NewsRow, type TeamPlayers } from '../lib/api'
+import {
+  api, type AnalysisMetric, type FormRow, type MatchAnalysis as Analysis, type MatchNewsArticle, type MatchNewsSide,
+  type ReportedPlayer, type TeamPlayers,
+} from '../lib/api'
 
 const pct = (v: number | null | undefined) => (v == null ? '—' : `${Math.round(v * 100)}%`)
 const MARKET: Record<string, string> = { '1x2': 'Result', ou25: 'Goals 2.5', btts: 'Both score' }
@@ -97,21 +100,129 @@ function Form({ rows }: { rows: FormRow[] }) {
   )
 }
 
-function News({ rows }: { rows: NewsRow[] }) {
-  if (!rows.length) return <p className="text-sm text-zinc-500">No recent articles.</p>
+const STATUS_TONE = {
+  out: 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300',
+  doubt: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
+  back: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300',
+}
+const STATUS_WORD = { out: 'out', doubt: 'doubtful', back: 'back' }
+const KIND_WORD: Record<string, string> = { news: 'news', local: 'local', fan: 'fan site', blog: 'blog', fantasy: 'team news' }
+const MOOD_WORD = { good: 'Positive', bad: 'Negative', neutral: 'Mixed' }
+
+function ago(iso: string) {
+  const h = Math.round((Date.now() - new Date(iso).getTime()) / 3_600_000)
+  return h < 1 ? 'just now' : h < 48 ? `${h} h ago` : `${Math.round(h / 24)} d ago`
+}
+
+function Headline({ n }: { n: MatchNewsArticle }) {
   return (
-    <ul className="space-y-2 text-sm">
-      {rows.map((n) => (
-        <li key={n.id} className="flex gap-2">
-          <span className={`mt-1.5 size-2 shrink-0 rounded-full ${MOOD_TONE[n.mood]}`} title={`${n.mood} news (${n.sentiment.toFixed(2)})`} />
-          <span>
-            {n.url ? <a href={n.url} target="_blank" rel="noreferrer" className="hover:underline">{n.headline}</a> : n.headline}
-            {n.injury && <span className="ml-1 rounded bg-amber-100 px-1 text-[10px] font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-300">injury</span>}
-            <span className="ml-1 text-xs text-zinc-400">{new Date(n.published_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })}</span>
+    <li className="flex gap-2">
+      <span className={`mt-1.5 size-2 shrink-0 rounded-full ${MOOD_TONE[n.mood ?? 'neutral']}`} title={`${n.mood ?? 'neutral'} news (${n.sentiment.toFixed(2)})`} />
+      <span className="min-w-0">
+        {n.url ? <a href={n.url} target="_blank" rel="noreferrer" className="hover:underline">{n.headline}</a> : n.headline}
+        <span className="ml-1 whitespace-nowrap text-xs text-zinc-400">
+          {n.source_label}{n.kind !== 'news' && ` (${KIND_WORD[n.kind] ?? n.kind})`} · {ago(n.published_at)}
+        </span>
+        {n.players.filter((p) => p.status).map((p) => (
+          <span key={p.id} className={`ml-1 rounded px-1 text-[10px] font-medium ${STATUS_TONE[p.status!]}`}>{p.name} {STATUS_WORD[p.status!]}</span>
+        ))}
+      </span>
+    </li>
+  )
+}
+
+function Reported({ p }: { p: ReportedPlayer }) {
+  const proof = p.evidence[0]
+  return (
+    <li className="py-1.5">
+      <div className="flex items-center gap-2 text-sm">
+        <span className={`w-16 shrink-0 rounded px-1.5 py-0.5 text-center text-[11px] font-medium ${STATUS_TONE[p.status]}`}>{p.status_label}</span>
+        <span className="min-w-0 flex-1 truncate">
+          {p.name}
+          <span className="ml-1 text-xs text-zinc-400">{p.position ?? ''}{p.regular ? ' · regular' : ''}{p.minutes != null ? ` · ${p.minutes.toLocaleString('en-IN')} min ${p.season ?? ''}` : ''}</span>
+        </span>
+        <span className="tabular w-12 text-right text-xs font-medium" title="With/without impact: team goal difference per 90 with him on the pitch minus off it">
+          {p.impact == null ? '—' : `${p.impact >= 0 ? '+' : ''}${p.impact.toFixed(2)}`}
+        </span>
+      </div>
+      {proof && (
+        <div className="ml-[4.5rem] truncate text-[11px] text-zinc-500 dark:text-zinc-400" title={p.evidence.map((e) => `${e.source_label}: ${e.headline}`).join('\n')}>
+          {proof.url ? <a href={proof.url} target="_blank" rel="noreferrer" className="hover:underline">{proof.headline}</a> : proof.headline}
+          {' '}· {proof.source_label} · {ago(proof.published_at)}{p.evidence.length > 1 && ` · +${p.evidence.length - 1} more`}
+        </div>
+      )}
+    </li>
+  )
+}
+
+function NewsSide({ side }: { side: MatchNewsSide }) {
+  const kinds = Object.entries(side.kinds).sort((a, b) => b[1] - a[1])
+  return (
+    <div className="min-w-0">
+      <div className="mb-1 text-sm font-medium">{side.team}</div>
+      <p className="mb-2 text-xs text-zinc-500 dark:text-zinc-400">{side.summary}</p>
+      <div className="mb-3 flex flex-wrap items-center gap-1.5 text-xs">
+        {side.mood_label && (
+          <span className={`rounded px-1.5 py-0.5 font-medium ${side.mood_label === 'good' ? STATUS_TONE.back : side.mood_label === 'bad' ? STATUS_TONE.out : 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300'}`}
+            title="Mood balanced across sources: no source counts more than a few articles, fan sites and blogs count less">
+            {MOOD_WORD[side.mood_label]} {side.mood != null && `${side.mood > 0 ? '+' : ''}${side.mood.toFixed(2)}`}
           </span>
-        </li>
-      ))}
-    </ul>
+        )}
+        <span className="text-zinc-500">{side.articles} articles · {side.sources} sources</span>
+        {kinds.length > 0 && <span className="text-zinc-400">({kinds.map(([k, n]) => `${n} ${KIND_WORD[k] ?? k}`).join(', ')})</span>}
+      </div>
+      <div className="mb-1 flex items-baseline justify-between text-xs font-medium text-zinc-500 dark:text-zinc-400">
+        <span>Availability</span>
+        <span title="Players reported out (doubtful count half) and the with/without impact the team loses (players rated below zero don't count): what the models get as news inputs">
+          missing {side.out_n.toLocaleString('en-IN')} · impact lost {side.out_impact.toFixed(2)}
+        </span>
+      </div>
+      {side.reported.length ? (
+        <ul className="mb-3 divide-y divide-zinc-100 dark:divide-zinc-800">{side.reported.map((p) => <Reported key={p.id} p={p} />)}</ul>
+      ) : <p className="mb-3 text-sm text-zinc-500">No injuries, suspensions or returns reported.</p>}
+      {side.reported_total > side.reported.length && <p className="mb-3 text-xs text-zinc-400">+{side.reported_total - side.reported.length} more reported</p>}
+      <div className="mb-1 text-xs font-medium text-zinc-500 dark:text-zinc-400">Latest headlines</div>
+      {side.latest.length ? <ul className="space-y-1.5 text-sm">{side.latest.map((n) => <Headline key={n.id} n={n} />)}</ul>
+        : <p className="text-sm text-zinc-500">No recent articles.</p>}
+    </div>
+  )
+}
+
+function NewsSection({ a }: { a: Analysis }) {
+  const q = useQuery({ queryKey: ['analysis-news', a.match.id], queryFn: () => api.matchNews(a.match.id) })
+  const n = q.data
+  const finished = a.match.status === 'finished'
+  const favoured = n?.verdict.favours === 'home' ? a.home.name : n?.verdict.favours === 'away' ? a.away.name : null
+  return (
+    <Section title={finished ? 'News before kickoff' : 'What the news says'} aside={n && (
+      <span className="text-xs text-zinc-400">
+        {n.home.sources + n.away.sources > 0 ? `availability from the last ${n.window.availability_days} days` : ''}
+      </span>
+    )}>
+      {!n ? <p className="text-sm text-zinc-500">{q.error ? (q.error as Error).message : 'Reading the news for both teams…'}</p> : (
+        <>
+          <div className={`mb-4 rounded-lg px-3 py-2 text-sm ${favoured ? 'bg-emerald-50 dark:bg-emerald-950/40' : 'bg-zinc-50 dark:bg-zinc-800/60'}`}>
+            {favoured ? <><span className="font-semibold">News favours {favoured}</span>: {n.verdict.reasons.join('; ')}.</>
+              : n.verdict.favours === 'level' ? <><span className="font-semibold">News is mixed</span>: {n.verdict.reasons.join('; ')}.</>
+                : <span className="text-zinc-500">No clear difference in the news between the two teams.</span>}
+            <span className="block text-xs text-zinc-500 dark:text-zinc-400">
+              The same reported absences and news mood are model inputs (news features), and players reported out are left out of the expected XI.
+            </span>
+          </div>
+          <div className="grid gap-6 sm:grid-cols-2">
+            <NewsSide side={n.home} />
+            <NewsSide side={n.away} />
+          </div>
+          {n.shared.length > 0 && (
+            <div className="mt-5">
+              <div className="mb-1 text-xs font-medium text-zinc-500 dark:text-zinc-400">About both teams ({n.shared_total})</div>
+              <ul className="space-y-1.5 text-sm">{n.shared.map((x) => <Headline key={x.id} n={x} />)}</ul>
+            </div>
+          )}
+          {!n.players_ready && <p className="mt-3 text-xs text-zinc-400">Player ratings are still being calculated; impacts appear shortly.</p>}
+        </>
+      )}
+    </Section>
   )
 }
 
@@ -187,6 +298,8 @@ function Body({ a }: { a: Analysis }) {
         )}
       </header>
 
+      <NewsSection a={a} />
+
       <Section title="Every model's view" aside={<span className="text-xs text-zinc-400">home · draw · away</span>}>
         <div className="space-y-2">
           {a.models.map((m) => (
@@ -260,13 +373,6 @@ function Body({ a }: { a: Analysis }) {
       </Section>
 
       <PlayersSection a={a} />
-
-      <Section title="Latest news">
-        <div className="grid gap-6 sm:grid-cols-2">
-          <div><div className="mb-2 text-sm font-medium">{a.home.name}</div><News rows={a.news.home} /></div>
-          <div><div className="mb-2 text-sm font-medium">{a.away.name}</div><News rows={a.news.away} /></div>
-        </div>
-      </Section>
     </>
   )
 }

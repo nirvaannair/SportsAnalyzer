@@ -61,6 +61,7 @@ def parse_feed(xml_items: list[dict[str, str]], feed: str | dict[str, Any]) -> l
         out.append({
             "id": f"{name}:{hashlib.sha1(key.encode()).hexdigest()[:20]}", "source": name,
             "league": info.get("league") or None, "language": info.get("language") or "en",
+            "kind": info.get("kind") or "news", "team_hint": info.get("team") or None,
             "published": when, "headline": title, "summary": clean_text(item.get("description")) or None,
             "url": link, "teams": [], "players": [], "topics": [],
         })
@@ -68,6 +69,15 @@ def parse_feed(xml_items: list[dict[str, str]], feed: str | dict[str, Any]) -> l
 
 
 FIELDS = ("title", "description", "link", "guid", "pubDate", "date", "published", "updated")
+
+
+def atom_entry(node) -> dict[str, str | None]:
+    """An Atom <entry> in the same shape as an RSS <item>."""
+    link = node.xpath("link[@rel='alternate']/@href").get() or node.xpath("link/@href").get()
+    return {"title": node.xpath("string(title)").get(),
+            "description": node.xpath("string(summary)").get() or node.xpath("string(content)").get(),
+            "link": link, "guid": node.xpath("string(id)").get(),
+            "published": node.xpath("string(published)").get() or node.xpath("string(updated)").get()}
 
 
 class RssNewsSpider(scrapy.Spider):
@@ -81,5 +91,6 @@ class RssNewsSpider(scrapy.Spider):
     def parse(self, response, feed: dict[str, Any]):
         response.selector.remove_namespaces()
         items = [{field: node.xpath(f"string({field})").get() for field in FIELDS} for node in response.xpath("//item")]
+        items += [atom_entry(node) for node in response.xpath("//entry")]  # Atom feeds (e.g. SB Nation)
         for article in parse_feed(items, feed):
             yield {"item_type": "news", "key": article["id"], "source_url": response.url, "data": article}

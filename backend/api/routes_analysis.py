@@ -4,13 +4,14 @@
   * prices (Stake when captured, else the market average) and the edge the default model sees;
   * the model inputs for both teams (strength, form, venue form, players, news, schedule, team
     stats), each marked with which side it favours; metrics and labels come from [analysis] settings;
-  * recent results, previous meetings, latest news and the most influential current players.
+  * recent results, previous meetings and the most influential current players;
+  * the news about both teams before kickoff (GET /{id}/news, backend/match_news.py): players reported
+    out / doubtful / back with their impact, mood balanced across sources, stories about both teams.
 """
 
 from __future__ import annotations
 
 import math
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pandas as pd
@@ -25,8 +26,6 @@ from backend.database.models import (
     Competition,
     Match,
     ModelRun,
-    NewsArticle,
-    NewsMention,
     Prediction,
     Team,
 )
@@ -123,19 +122,6 @@ async def _form(session, team_id: int, before, limit: int) -> list[dict[str, Any
     return out
 
 
-async def _news(session, team_id: int, limit: int) -> list[dict[str, Any]]:
-    since = datetime.now(UTC) - timedelta(days=cfg("analysis.news_days"))
-    rows = (await session.execute(
-        select(NewsArticle).join(NewsMention, NewsMention.article_id == NewsArticle.id)
-        .where(NewsMention.team_id == team_id, NewsArticle.published_at >= since)
-        .order_by(NewsArticle.published_at.desc()).limit(limit))).scalars().unique().all()
-    positive, negative = cfg("news.mood_positive_above"), cfg("news.mood_negative_below")
-    return [{"id": a.id, "published_at": a.published_at, "headline": a.headline, "url": a.url,
-             "sentiment": a.sentiment, "injury": a.injury,
-             "mood": "good" if a.sentiment > positive else "bad" if a.sentiment < negative else "neutral"}
-            for a in rows]
-
-
 async def _players(team_id: int) -> dict[str, Any] | None:
     from backend.api.routes_players import squad
 
@@ -201,8 +187,6 @@ async def analysis(match_id: int) -> dict[str, Any]:
                 "winner": None if m.home_goals == m.away_goals else
                 ("home" if (m.home_goals > m.away_goals) == (m.home_team_id == home.id) else "away")}
                for m in h2h_rows]
-        n_news = cfg("analysis.news_articles")
-        news = {"home": await _news(session, home.id, n_news), "away": await _news(session, away.id, n_news)}
 
     frame = live_features()
     feature_row = None
@@ -222,8 +206,25 @@ async def analysis(match_id: int) -> dict[str, Any]:
         "metrics": metrics, "tally": tally,
         "metrics_note": None if feature_row is not None else
         "Side-by-side model inputs are kept for upcoming matches only (saved at each prediction refresh).",
-        "form": form, "h2h": h2h, "news": news,
+        "form": form, "h2h": h2h,
     }
+
+
+@router.get("/{match_id}/news")
+async def news(match_id: int) -> dict[str, Any]:
+    """What the news says about both teams before this match (loaded after the rest of the window)."""
+    from backend.api.routes_players import _table
+    from backend.match_news import match_news
+
+    try:
+        players = await _table()
+    except Exception:  # noqa: BLE001 - the news brief still works without player ratings
+        players = None
+    async with AsyncSessionFactory() as session:
+        match = await session.get(Match, match_id)
+        if match is None:
+            raise HTTPException(404, "Match not found")
+        return await match_news(session, match, players)
 
 
 @router.get("/{match_id}/players")
