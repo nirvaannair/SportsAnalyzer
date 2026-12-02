@@ -13,21 +13,35 @@ Set-Location $root
 function Step($text) { Write-Host "`n> $text" -ForegroundColor Cyan }
 function Done($text) { Write-Host "  $text" -ForegroundColor Green }
 function Listening($port) { [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) }
+function EndLog { if ($Unattended) { try { Stop-Transcript | Out-Null } catch {} } }
 function Fail($text) {
     Write-Host "`n  $text" -ForegroundColor Red
     if ($Unattended) {
         if ($s -and $Attempt -lt $s.autostart_attempts) {
             Write-Host "  Trying again in $($s.autostart_retry_seconds) seconds (attempt $($Attempt + 1) of $($s.autostart_attempts))..."
             Start-Sleep -Seconds $s.autostart_retry_seconds
-            Stop-Transcript *> $null
+            EndLog
             & $PSCommandPath -Unattended -Attempt ($Attempt + 1)
             exit $LASTEXITCODE
         }
-        Stop-Transcript *> $null
+        EndLog
         exit 1
     }
     Read-Host "`nPress Enter to close"
     exit 1
+}
+# Any other error also goes through Fail, so the log-on task logs it and tries again instead of just closing.
+trap { Fail "Unexpected error: $_" }
+
+# Programs (docker, alembic, npm, taskkill) run through these helpers, and only their exit code decides
+# what happens next. Windows PowerShell 5.1, which the log-on task uses, stops the whole script when a
+# program's error output is redirected while $ErrorActionPreference is 'Stop' - e.g. `docker info` while
+# Docker Desktop is still starting. Both return $true when the program worked.
+function Quiet([string]$command) { cmd /c "$command >nul 2>&1"; $LASTEXITCODE -eq 0 }   # prints nothing
+function Run([scriptblock]$command) {                                                     # shows its output
+    $ErrorActionPreference = 'Continue'
+    try { & $command | Out-Host } catch { Write-Host "  $_" -ForegroundColor Red; return $false }
+    $LASTEXITCODE -eq 0
 }
 
 Write-Host "SportsAnalyzer start-up" -ForegroundColor White
@@ -37,7 +51,7 @@ if (-not (Test-Path (Join-Path $venv 'python.exe'))) { Fail "No Python environme
 if (-not (Test-Path (Join-Path $root '.env'))) { Fail "No .env file here. Copy .env.example to .env and fill it in." }
 if (-not (Test-Path (Join-Path $root 'frontend\node_modules'))) {
     Step "Installing dashboard packages (first run only)"
-    npm.cmd --prefix frontend ci
+    if (-not (Run { npm.cmd --prefix frontend ci })) { Fail "Installing the dashboard packages failed (see above)." }
 }
 
 # Settings (single source: config/settings.toml + your Settings-page changes)
@@ -68,27 +82,24 @@ function StartDashboard($style) {
 
 # 1. Docker Desktop (runs the database)
 Step "Docker Desktop"
-docker info *> $null
-if ($LASTEXITCODE -ne 0) {
+if (-not (Quiet 'docker info')) {
     $docker = Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe'
     if (-not (Test-Path $docker)) { Fail "Docker Desktop is not installed." }
     Start-Process $docker
     Write-Host "  Starting Docker Desktop (this can take a minute)..."
-    $up = WaitFor { docker info *> $null; $LASTEXITCODE -eq 0 } $dockerWait
+    $up = WaitFor { Quiet 'docker info' } $dockerWait
     if (-not $up) { Fail "Docker Desktop did not start. Open it by hand, then run this again." }
 }
 Done "running"
 
 # 2. Database
 Step "Database (Postgres in Docker)"
-docker compose up -d --wait db
-if ($LASTEXITCODE -ne 0) { Fail "The database container did not start. Check Docker Desktop." }
+if (-not (Run { docker compose up -d --wait db })) { Fail "The database container did not start. Check Docker Desktop." }
 Done "running"
 
 # 3. Database migrations (adds any new tables)
 Step "Database migrations"
-& (Join-Path $venv 'alembic.exe') upgrade head
-if ($LASTEXITCODE -ne 0) { Fail "Migrations failed (see above)." }
+if (-not (Run { & (Join-Path $venv 'alembic.exe') upgrade head })) { Fail "Migrations failed (see above)." }
 Done "up to date"
 
 # 4. API server (also runs automation, the collector and the always-on scraper)
@@ -122,7 +133,7 @@ while (-not (WaitFor { Listening $webPort } $s.services_wait_seconds)) {
     Write-Host "  The dashboard didn't answer; starting it again in a visible window..." -ForegroundColor Yellow
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
         Where-Object { $_.CommandLine -match 'SportsAnalyzer dashboard' } |
-        ForEach-Object { taskkill /PID $_.ProcessId /T /F *> $null }
+        ForEach-Object { $null = Quiet "taskkill /PID $($_.ProcessId) /T /F" }
     StartDashboard 'Normal'
 }
 Done "ready"
@@ -131,5 +142,5 @@ Start-Process "http://localhost:$webPort"
 Write-Host "`nAll running. The dashboard is open in your browser." -ForegroundColor Green
 Write-Host "For Stake: open Chrome with the SportsAnalyzer Stake Helper extension and a logged-in stake.com tab."
 Write-Host "To stop everything: double-click 'Stop SportsAnalyzer'."
-if ($Unattended) { Stop-Transcript | Out-Null }
+EndLog
 Start-Sleep -Seconds $s.close_after_seconds
