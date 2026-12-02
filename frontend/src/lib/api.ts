@@ -186,7 +186,29 @@ export type AnalysisMetric = {
   home_standing: number | null; away_standing: number | null
 }
 export type FormRow = { date: string; opponent: string; venue: 'H' | 'A'; score: string; result: 'W' | 'D' | 'L' }
-export type NewsRow = { id: number; published_at: string; headline: string; url: string | null; sentiment: number; injury: boolean; mood: 'good' | 'bad' | 'neutral' }
+export type Mood = 'good' | 'bad' | 'neutral'
+export type PlayerStatus = 'out' | 'doubt' | 'back'
+export type MatchNewsArticle = {
+  id: number; published_at: string; headline: string; url: string | null; source: string; source_label: string
+  kind: string; language: string | null; sentiment: number; mood: Mood | null; injury: boolean
+  players: { id: number; name: string; status: PlayerStatus | null }[]
+}
+export type ReportedPlayer = {
+  id: number; name: string; status: PlayerStatus; status_label: string; reported_at: string
+  impact: number | null; position: string | null; minutes: number | null; apps: number | null; season: string | null; regular: boolean
+  evidence: { headline: string; url: string | null; status: PlayerStatus; source_label: string; published_at: string }[]
+}
+export type MatchNewsSide = {
+  team_id: number; team: string; articles: number; sources: number; kinds: Record<string, number>
+  mood: number | null; mood_label: Mood | null; injury_stories: number; manager_stories: number; transfer_stories: number
+  reported: ReportedPlayer[]; reported_total: number; out_n: number; out_impact: number
+  latest: MatchNewsArticle[]; summary: string
+}
+export type MatchNews = {
+  window: { from: string; to: string; availability_days: number }
+  home: MatchNewsSide; away: MatchNewsSide; shared: MatchNewsArticle[]; shared_total: number
+  verdict: { favours: 'home' | 'away' | 'level' | null; reasons: string[] }; players_ready: boolean
+}
 export type TeamPlayers = { best_xi_impact: number; top: { id: number; name: string; position: string | null; impact: number; minutes: number; goals: number; assists: number }[] } | null
 export type MatchAnalysis = {
   match: { id: number; date: string; kickoff_at: string | null; status: string; home_goals: number | null; away_goals: number | null; league: string; league_name: string }
@@ -197,7 +219,6 @@ export type MatchAnalysis = {
   metrics: AnalysisMetric[]; tally: { home: number; away: number; level: number }; metrics_note: string | null
   form: { home: FormRow[]; away: FormRow[] }
   h2h: { date: string; home: string; away: string; score: string; winner: 'home' | 'away' | null }[]
-  news: { home: NewsRow[]; away: NewsRow[] }
 }
 export type ValueRow = {
   match_id: number; league: string; league_name: string; home: string; away: string; kickoff_at: string | null
@@ -259,7 +280,8 @@ export type NewsArticleRow = {
 }
 export type NewsTeamMood = { team_id: number; team: string; league: string | null; weight: number; sentiment: number | null; injury_stories: number; articles: number; sources: number }
 export type NewsSource = {
-  source: string; label: string; language: string | null; country: string | null; league: string | null
+  source: string; label: string; language: string | null; kind: string | null; team: string | null
+  country: string | null; league: string | null
   articles: number; recent: number; linked_recent: number; latest: string | null; configured: boolean
 }
 
@@ -410,7 +432,7 @@ export const api = {
   squad: (teamId: number) => request<Squad>(`/api/players/teams/${teamId}`),
   newsTeams: (league?: string) =>
     request<{ days: number; teams: NewsTeamMood[]; total_articles: number; collecting_since: string | null }>(`/api/news/teams${league ? `?league=${league}` : ''}`),
-  newsSources: () => request<{ days: number; sources: NewsSource[] }>('/api/news/sources'),
+  newsSources: () => request<{ days: number; sources: NewsSource[]; kinds: Record<string, string> }>('/api/news/sources'),
   newsArticles: (params: { league?: string; team_id?: number; injury?: boolean; source?: string }) => {
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]))
     return request<NewsArticleRow[]>(`/api/news/articles?${qs}`)
@@ -453,6 +475,7 @@ export const api = {
     request<ValueBets>(`/api/value?${new URLSearchParams(Object.entries(f).filter(([, v]) => v !== ''))}`),
   matchAnalysis: (id: number) => request<MatchAnalysis>(`/api/matches/${id}/analysis`),
   matchPlayers: (id: number) => request<{ home: TeamPlayers; away: TeamPlayers }>(`/api/matches/${id}/players`),
+  matchNews: (id: number) => request<MatchNews>(`/api/matches/${id}/news`),
   ledger: (status = '') => request<LedgerBet[]>(`/api/strategies/bets?limit=200${status ? `&status=${status}` : ''}`),
   automation: () => request<Automation>('/api/strategies/automation'),
   resultsStatus: () => request<ResultsStatus>('/api/results/status'),

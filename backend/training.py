@@ -205,6 +205,7 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
         load_lineups,
         load_matches,
         load_news_mentions,
+        load_news_players,
         load_team_stats,
     )
     from backend.models.features import FEATURE_COLUMNS, apply_feature_groups, build_features
@@ -228,9 +229,10 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
         matches = await load_matches(session)
         lineups, goal_events = await load_lineups(session)
         news = await load_news_mentions(session)
+        news_players = await load_news_players(session)
         team_stats = await load_team_stats(session)
         injuries = await load_injuries(session)
-    all_feats = build_features(matches, lineups, goal_events, news, team_stats, injuries)
+    all_feats = build_features(matches, lineups, goal_events, news, team_stats, injuries, news_players)
     if auto_select:
         feature_groups, results["feature_selection"] = select_feature_groups(all_feats, report)
         _set(run_id, args={"first_test_season": first_test_season, "feature_groups": feature_groups,
@@ -345,7 +347,8 @@ async def ml_live_predictions(matches: pd.DataFrame, as_of: date,
                               goal_events: pd.DataFrame | None = None,
                               news: pd.DataFrame | None = None,
                               team_stats: pd.DataFrame | None = None,
-                              injuries: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
+                              injuries: pd.DataFrame | None = None,
+                              news_players: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
     """Predict upcoming matches with every saved ML model (used by the automation loop)."""
     from backend.models.features import apply_feature_groups, build_features
     from backend.models.ml import (
@@ -361,7 +364,8 @@ async def ml_live_predictions(matches: pd.DataFrame, as_of: date,
     saved = [name for name in MODEL_CLASSES if (MODEL_DIR / name / "meta.json").exists()]
     if not saved:
         return {}
-    feats = await asyncio.to_thread(build_features, matches, lineups, goal_events, news, team_stats, injuries)
+    feats = await asyncio.to_thread(build_features, matches, lineups, goal_events, news, team_stats, injuries,
+                                    news_players)
     upcoming = upcoming_rows(feats, pd.Timestamp(as_of))
     await asyncio.to_thread(save_live_features, upcoming)  # for the match analysis window
     out: dict[str, pd.DataFrame] = {}

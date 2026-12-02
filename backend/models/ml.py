@@ -77,9 +77,21 @@ def gpu_name() -> str | None:
         return None
 
 
-def _x(frame: pd.DataFrame) -> np.ndarray:
-    assert_features_odds_free(FEATURE_COLUMNS)
-    return frame[list(FEATURE_COLUMNS)].to_numpy(dtype=np.float32)
+def _x(frame: pd.DataFrame, columns: list[str] | None = None) -> np.ndarray:
+    """The model's input columns (by default all current FEATURE_COLUMNS) as a float matrix."""
+    columns = list(columns or FEATURE_COLUMNS)
+    assert_features_odds_free(columns)
+    return frame[columns].to_numpy(dtype=np.float32)
+
+
+def known_features(saved: list[str], kind: str) -> list[str]:
+    """A saved model's input columns, if today's features still include them all. Models keep the column
+    list they were trained on, so adding new features never breaks a saved model: it simply doesn't use
+    them until the next retrain."""
+    missing = [c for c in saved if c not in FEATURE_COLUMNS]
+    if missing:
+        raise ValueError(f"Saved {kind} uses features that no longer exist ({', '.join(missing[:3])}); retrain it.")
+    return list(saved)
 
 
 def _tuned_leagues(train: pd.DataFrame) -> list[str]:
@@ -134,6 +146,7 @@ class XGBMatchModel:
         self.rounds: dict[str, int] = {}
         self.league_boosters: dict[str, dict[str, Any]] = {}
         self.league_rounds: dict[str, dict[str, int]] = {}
+        self.features: list[str] = list(FEATURE_COLUMNS)
 
     def _params(self, objective: str, metric: str, **extra: Any) -> dict[str, Any]:
         return {**cfg("training.xgb.params"), "objective": objective, "eval_metric": metric, "device": self.device, "seed": 7,
@@ -143,7 +156,7 @@ class XGBMatchModel:
         import xgboost as xgb
 
         fit_part, val_part = time_split(train)
-        x_fit, x_val = _x(fit_part), _x(val_part)
+        x_fit, x_val = _x(fit_part, self.features), _x(val_part, self.features)
         for task, (objective, metric, target) in _XGB_TASKS.items():
             d_fit = xgb.DMatrix(x_fit, label=fit_part[target].to_numpy(), missing=np.nan)
             d_val = xgb.DMatrix(x_val, label=val_part[target].to_numpy(), missing=np.nan)
@@ -165,7 +178,7 @@ class XGBMatchModel:
         import xgboost as xgb
 
         fit_part, val_part = time_split(rows)
-        x_fit, x_val = _x(fit_part), _x(val_part)
+        x_fit, x_val = _x(fit_part, self.features), _x(val_part, self.features)
         self.league_boosters[league], self.league_rounds[league] = {}, {}
         for task, (objective, metric, target) in _XGB_TASKS.items():
             base = self.boosters[task]
@@ -184,7 +197,7 @@ class XGBMatchModel:
     def _run(self, boosters: dict[str, Any], frame: pd.DataFrame) -> pd.DataFrame:
         import xgboost as xgb
 
-        matrix = xgb.DMatrix(_x(frame), missing=np.nan)
+        matrix = xgb.DMatrix(_x(frame, self.features), missing=np.nan)
         out = {task: booster.predict(matrix) for task, booster in boosters.items()}
         p1x2 = out["1x2"] / out["1x2"].sum(axis=1, keepdims=True)
         return pd.DataFrame({
@@ -211,7 +224,7 @@ class XGBMatchModel:
             (folder / league).mkdir(exist_ok=True)
             for task, booster in boosters.items():
                 booster.save_model(str(folder / league / f"{task}.ubj"))
-        meta = {"rounds": self.rounds, "league_rounds": self.league_rounds, "features": list(FEATURE_COLUMNS)}
+        meta = {"rounds": self.rounds, "league_rounds": self.league_rounds, "features": list(self.features)}
         _merge_meta(folder, meta)
 
     @classmethod
@@ -219,8 +232,7 @@ class XGBMatchModel:
         import xgboost as xgb
 
         meta = json.loads((folder / "meta.json").read_text())
-        if meta["features"] != list(FEATURE_COLUMNS):
-            raise ValueError("Saved XGBoost model was trained on different features; retrain it.")
+        features = known_features(meta["features"], "XGBoost model")
 
         def read(path: Path):
             booster = xgb.Booster()
@@ -229,6 +241,7 @@ class XGBMatchModel:
             return booster
 
         model = cls(device="cpu")
+        model.features = features
         model.rounds, model.league_rounds = meta["rounds"], meta.get("league_rounds", {})
         model.boosters = {task: read(folder / f"{task}.ubj") for task in _XGB_TASKS}
         model.league_boosters = {lg: {task: read(folder / lg / f"{task}.ubj") for task in _XGB_TASKS}
@@ -245,8 +258,8 @@ class XGBMatchModel:
 class _Preprocessor:
     """Median-impute, add missing flags, standardise; one-hot the league. Fitted on training data only."""
 
-    def __init__(self) -> None:
-        self.numeric = [c for c in FEATURE_COLUMNS if c != "league_code"]
+    def __init__(self, numeric: list[str] | None = None) -> None:
+        self.numeric = list(numeric) if numeric is not None else [c for c in FEATURE_COLUMNS if c != "league_code"]
         self.medians: np.ndarray | None = None
         self.means: np.ndarray | None = None
         self.stds: np.ndarray | None = None
@@ -282,9 +295,7 @@ class _Preprocessor:
 
     @classmethod
     def from_state(cls, state: dict[str, Any]) -> _Preprocessor:
-        p = cls()
-        if state["numeric"] != p.numeric:
-            raise ValueError("Saved neural net was trained on different features; retrain it.")
+        p = cls(known_features(state["numeric"], "neural net"))
         p.medians, p.means, p.stds = (np.array(state[k]) for k in ("medians", "means", "stds"))
         p.flag_columns = state["flag_columns"]
         return p
@@ -450,7 +461,7 @@ class NeuralMatchModel:
                     **{lg: {k: v.cpu() for k, v in net.state_dict().items()} for lg, net in self.league_nets.items()}},
                    folder / "nets.pt")
         _merge_meta(folder, {"pre": self.pre.state(), "epochs": self.epochs, "leagues": sorted(self.league_nets),
-                             "features": list(FEATURE_COLUMNS)})
+                             "features": [*self.pre.numeric, "league_code"]})
 
     @classmethod
     def load(cls, folder: Path) -> NeuralMatchModel:

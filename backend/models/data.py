@@ -114,7 +114,8 @@ async def load_lineups(session: AsyncSession) -> tuple[pd.DataFrame, pd.DataFram
     return lineups, goals
 
 
-NEWS_COLUMNS: tuple[str, ...] = ("team_id", "published_at", "sentiment", "injury", "weight")
+NEWS_COLUMNS: tuple[str, ...] = ("team_id", "published_at", "sentiment", "injury", "weight", "source")
+NEWS_PLAYER_COLUMNS: tuple[str, ...] = ("player_id", "published_at", "status")
 
 
 async def load_news_mentions(session: AsyncSession) -> pd.DataFrame:
@@ -124,11 +125,27 @@ async def load_news_mentions(session: AsyncSession) -> pd.DataFrame:
 
     rows = (await session.execute(
         select(NewsMention.team_id, NewsArticle.published_at, NewsArticle.sentiment, NewsArticle.injury,
-               NewsMention.weight)
+               NewsMention.weight, NewsArticle.provider)
         .join(NewsArticle, NewsArticle.id == NewsMention.article_id)
         .where(NewsMention.team_id.is_not(None))
     )).all()
     frame = pd.DataFrame(rows, columns=list(NEWS_COLUMNS))
+    if not frame.empty:
+        frame["published_at"] = pd.to_datetime(frame["published_at"], utc=True).dt.tz_localize(None)
+    return frame
+
+
+async def load_news_players(session: AsyncSession) -> pd.DataFrame:
+    """Players named in the news with an availability status (out / doubt / back), when it was published.
+    Found by backend/scraping/news_players.py; no prices involved."""
+    from backend.database.models import NewsArticle, NewsMention
+
+    rows = (await session.execute(
+        select(NewsMention.player_id, NewsArticle.published_at, NewsMention.status)
+        .join(NewsArticle, NewsArticle.id == NewsMention.article_id)
+        .where(NewsMention.player_id.is_not(None), NewsMention.status.is_not(None))
+    )).all()
+    frame = pd.DataFrame(rows, columns=list(NEWS_PLAYER_COLUMNS))
     if not frame.empty:
         frame["published_at"] = pd.to_datetime(frame["published_at"], utc=True).dt.tz_localize(None)
     return frame

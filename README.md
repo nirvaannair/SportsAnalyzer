@@ -37,7 +37,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-11-29, players + news sources)
+## Project handover (last updated 2026-12-02, news in the match analysis)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -105,7 +105,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | Cross-league strength (European cups / domestic cups data) | ⏳ partly: ratings carry across divisions; Champions League matches now collected from football-data.org | |
 | Player pages + player impact model (with/without), per-club per-season stats, current clubs (lineups + football-data.org squad lists) | ✅ (player vs opponent style ⏳) | `backend/models/player_stats.py`, Players page |
 | 3D team style maps | ⏳ | |
-| News spiders: ESPN + 40 RSS feeds in 5 languages, per-source counts | ✅ (injury spiders ⏳) | `backend/scraping/spiders/rss_news.py`, Team news page |
+| News: ESPN + 80 RSS/Atom feeds (outlets, local papers, fan sites, blogs, fantasy/team news) in 5 languages; players named in the news with out/doubtful/back; used in every match analysis and as model inputs | ✅ | `backend/scraping/`, `backend/match_news.py`, Team news page, match analysis window |
 
 ### Known issues / gaps
 - Models are honest and calibrated but **weaker than the market**; the player layer and injuries are the plan to close the gap. Don't enable auto mode for real money until paper trading shows a calibrated, positive edge.
@@ -413,6 +413,49 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
 - **One story, one article:** an outlet's general and league feeds often carry the same story (~7% of articles).
   The loader stores it once, under the feed that brought it first (same link, ignoring the fragment and tracking
   parameters in `news.tracking_params`), so team mood doesn't count it twice. 102 existing duplicates were removed.
+
+### News in every match analysis; fan sites and blogs; less single-source bias (2026-12-02)
+Owner's instructions: the news must be used when each match is analysed, for both teams; and use many kinds of
+source (news channels, fan pages, blogs), because relying on ESPN alone biases it.
+- **Sources (81):** ESPN + 40 outlet feeds (since 2026-11-29) + **23 club fan sites/blogs** (SB Nation: Arsenal,
+  Chelsea, Liverpool, Man United, Spurs, Everton, Newcastle, Barça, Real Madrid, Atlético, Bayern, Dortmund, Juventus,
+  Roma; Arseblog, This Is Anfield, Spurs Web, SempreMilan, MilanNews, FcInterNews, TuttoJuve, AreaNapoli, PSG Talk),
+  **6 local papers** (Manchester Evening News, Liverpool Echo, football.london, Birmingham Live, Chronicle Live, Leeds
+  Live), **9 blogs** (Football España, CaughtOffside, Football FanCast, Football Insider, Planet Football, Calcio News 24,
+  El Gol Digital, But! Football Club, Liga-Zwei.de) and **2 fantasy/team-news sites** (Fantasy Football Scout, SOS
+  Fanta). Each feed has `kind` and, for club sites, `team` (its articles are always linked to that club). robots.txt and
+  freshness checked for each; the spider now also reads Atom feeds (SB Nation). Dropped: stale feeds (Bitter and Blue,
+  7500 to Holte, Footradio), Ouest-France (robots.txt), Le Parisien (serves no items to readers).
+- **Less bias** (`backend/scraping/news_mood.py`, used by the Team news page, the analysis and the model features):
+  a team's mood is balanced: one source counts at most `news.balance.max_articles_per_source` articles' worth, and
+  fan sites/blogs count less (`[news.source_kinds]` mood_weight; they lean towards their club). For injuries and
+  returns every kind counts the same (fan sites often report team news first).
+- **Players named in the news** (`backend/scraping/news_players.py`, run by the loader for every article;
+  `relink_players()` re-runs it on stored articles): squad players of the article's teams found by full name or a
+  unique surname (with capitals, accents ignored), and the availability phrase nearest to the name in the same
+  sentence: **out / doubt / back**, per language (`[news.availability.<lang>]`, with `ignore` phrases such as
+  "injury time", Italian "il ko con..." = a defeat, "suspended prison sentence"). A phrase before a name doesn't cross a
+  comma. Stored on `news_mentions.status` (migration `b4d2f6a8c1e9`). First pass: 375 statuses in 3,600 articles.
+  It is a transparent word rule, not perfect: the analysis always shows the headline behind each status.
+- **Match analysis window** now opens with **"What the news says"** (`GET /api/matches/{id}/news`,
+  `backend/match_news.py`, news up to kickoff, so finished matches show what was known before the game): a verdict
+  (which side the news favours and why), per team the players reported out / doubtful / back with position, regular
+  or not, minutes this season, impact and the headline + source it came from, "missing N · impact lost X", the
+  balanced mood with how many articles and sources (by kind), manager talk, latest headlines with their source, and
+  **stories about both teams**. Settings: `[analysis]` shared_articles, reported_players, `[analysis.news_verdict]`.
+- **Models use it too:** new news-group features `news_out_n` (players reported out, doubtful count
+  `news.availability.doubt_weight`) and `news_out_impact` (with/without impact the team loses; players rated below zero
+  don't count), point-in-time from reports in the `news.availability.days` before the match day; and for upcoming
+  matches the **expected XI leaves out players reported out** (next most-used players come in), so an upcoming match
+  looks like a played one. News mood features are now balanced the same way. Both appear in the analysis comparison.
+- **Saved models no longer break when features are added:** each model keeps the feature list it was trained on
+  (`known_features` in `backend/models/ml.py`); today's live models use 132 of the 136 features and pick up the new
+  ones at the next retrain (weekly, automatic; auto-selection keeps the news group only if it lowers log loss, and
+  with ~2 weeks of news history it may not yet).
+- Tests: `tests/test_news_availability.py`, `tests/test_news_sources.py`.
+- **Not fixed here (separate task):** the log-on autostart has failed every day since 2026-11-30: `start.ps1` line 71
+  (`docker info *> $null`) is fatal in Windows PowerShell 5.1 while Docker Desktop is still starting. Started by hand
+  on 2026-12-02.
 
 ### Next steps (in order)
 0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.6**, loaded from
