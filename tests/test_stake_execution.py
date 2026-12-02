@@ -115,3 +115,19 @@ def test_idempotency_key_keeps_uuid_format() -> None:
     import re
     assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", v["idempotencyKey"])
     assert v["idempotencyKey"] != sample["idempotencyKey"] and v["outcomeIds"] == ["b"]
+
+
+def test_multi_keeps_stake_shield_switch_off() -> None:
+    """Stake's learned multi request (2026-11-25) carries a true/false "stakeShieldEnabled" switch. It used to be
+    overwritten with the stake (1), and Stake refused every multi: "Boolean cannot represent a non boolean value"."""
+    sample = {"amount": 1, "betType": "sports", "currency": "inr", "provider": "betradar", "identifier": "",
+              "oddsChange": "higher", "outcomeIds": ["a", "b", "c", "d"],
+              "idempotencyKey": "d3cda7d4-5ecb-42b5-af6a-e40dd1775e17", "stakeShieldEnabled": False}
+    v = build_bet_request("BetSlipFooter_SportBet", "mutation X { y }", sample, ["x", "y", "z"], 1.0, "inr")["variables"]
+    assert v["stakeShieldEnabled"] is False
+    assert v["amount"] == 1.0 and v["outcomeIds"] == ["x", "y", "z"] and v["currency"] == "inr"
+    assert v["provider"] == "betradar" and v["oddsChange"] == "higher" and v["identifier"] == ""
+    # A switch named like an amount is still never replaced; a real amount field is.
+    v = build_bet_request("X", "mutation X { y }", {"stake": 1, "stakeEnabled": True, "currency": "inr",
+                                                     "outcomeIds": ["a"]}, "b", 1.0, "inr")["variables"]
+    assert v["stakeEnabled"] is True and v["stake"] == 1.0
