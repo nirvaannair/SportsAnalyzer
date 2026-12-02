@@ -100,19 +100,20 @@ export default function TeamNews() {
         </div>
       </Card>
 
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <select value={scope} onChange={(e) => { setScope(e.target.value); setLeague(''); setTeam(null) }} className={control} aria-label="Teams">
+          {teamScopes().map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+        </select>
+        <select value={league} onChange={(e) => { setLeague(e.target.value); setTeam(null) }} className={control} aria-label="League">
+          <option value="">All leagues</option>
+          {leaguesInScope(scope).map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
+        </select>
+        <span className="text-xs text-zinc-500">Clubs by the division they play in this season; team mood and news follow this filter.</span>
+      </div>
+
       <div className="grid gap-6 lg:grid-cols-5">
         <Card className="lg:col-span-2">
-          <CardHeader title={`Team mood · last ${setting<number>('news.feature_days')} days`} aside={
-            <span className="flex gap-1.5">
-              <select value={scope} onChange={(e) => { setScope(e.target.value); setLeague(''); setTeam(null) }} className={`${control} py-1 text-xs`} aria-label="Teams">
-                {teamScopes().map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
-              </select>
-              <select value={league} onChange={(e) => { setLeague(e.target.value); setTeam(null) }} className={`${control} py-1 text-xs`} aria-label="League">
-                <option value="">All leagues</option>
-                {leaguesInScope(scope).map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
-              </select>
-            </span>
-          } />
+          <CardHeader title={`Team mood · last ${setting<number>('news.feature_days')} days`} />
           {mood.data && mood.data.teams.length === 0 ? (
             <EmptyState icon={<Newspaper className="size-6" />} title="No news yet" body="The news scraper runs every hour; check back soon." />
           ) : (
