@@ -156,7 +156,7 @@ export type StrategyRow = {
   bet_style: 'singles' | 'multi'; target_odds: number | null
   paused_reason: string | null; model: string; bankroll_start: number; reinvest_pct: number; stake_pct: number
   kelly_fraction: number; max_stake: number; min_edge: number; min_price: number; max_price: number
-  min_prob: number; max_prob: number; multi_legs: number
+  min_prob: number; max_prob: number; multi_legs: number; leg_min_edge: number | null
   markets: string[]; leagues: string[]; max_bets_per_day: number; drawdown_stop_pct: number
   bankroll: { pot: number; available: number; banked: number; open_stakes: number; profit: number;
               drawdown_pct: number; roi: number | null }
@@ -276,7 +276,7 @@ export type NewsArticleRow = {
   id: number; source: string; source_label: string; league: string | null; published_at: string; headline: string; summary: string | null; url: string | null
   sentiment: number; injury: boolean
   signals: { positive: string[]; negative: string[]; injury_terms: string[]; manager: boolean; form: boolean; transfer: boolean; language?: string }
-  teams: { id: number; name: string }[]; players: { id: number; name: string }[]
+  teams: { id: number; name: string }[]; players: { id: number; name: string; status?: 'out' | 'doubt' | 'back' | null }[]
 }
 export type NewsTeamMood = { team_id: number; team: string; league: string | null; weight: number; sentiment: number | null; injury_stories: number; articles: number; sources: number }
 export type NewsSource = {
@@ -424,16 +424,16 @@ export const api = {
   setCollector: (body: { enabled?: boolean; providers?: Record<string, { enabled?: boolean; daily_budget?: number }> }) =>
     patch<Collector>('/api/collector', body),
   retryCollector: (name: string) => post(`/api/collector/providers/${name}/retry-failed`),
-  players: (params: { league?: string; team_id?: number; q?: string; season?: string; min_minutes?: number; current?: boolean }) => {
+  players: (params: { league?: string; team_id?: number; q?: string; season?: string; min_minutes?: number; current?: boolean; scope?: string }) => {
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]))
     return request<{ total: number; players: PlayerRow[]; rated_players: number; seasons: string[]; season: string | null; min_minutes: number }>(`/api/players?${qs}`)
   },
-  playerTeams: (league?: string) => request<{ team_id: number; team: string; league: string; players: number }[]>(`/api/players/teams${league ? `?league=${league}` : ''}`),
+  playerTeams: (league?: string, scope?: string) => request<{ team_id: number; team: string; league: string | null; tier: number | null; players: number }[]>(`/api/players/teams?${new URLSearchParams({ ...(league ? { league } : {}), ...(scope ? { scope } : {}) })}`),
   squad: (teamId: number) => request<Squad>(`/api/players/teams/${teamId}`),
-  newsTeams: (league?: string) =>
-    request<{ days: number; teams: NewsTeamMood[]; total_articles: number; collecting_since: string | null }>(`/api/news/teams${league ? `?league=${league}` : ''}`),
+  newsTeams: (league?: string, scope?: string) =>
+    request<{ days: number; teams: NewsTeamMood[]; total_articles: number; collecting_since: string | null }>(`/api/news/teams?${new URLSearchParams({ ...(league ? { league } : {}), ...(scope ? { scope } : {}) })}`),
   newsSources: () => request<{ days: number; sources: NewsSource[]; kinds: Record<string, string> }>('/api/news/sources'),
-  newsArticles: (params: { league?: string; team_id?: number; injury?: boolean; source?: string }) => {
+  newsArticles: (params: { league?: string; team_id?: number; injury?: boolean; source?: string; scope?: string }) => {
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]))
     return request<NewsArticleRow[]>(`/api/news/articles?${qs}`)
   },

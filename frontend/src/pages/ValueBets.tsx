@@ -4,7 +4,7 @@ import { useState } from 'react'
 import MatchAnalysisDialog from '../components/MatchAnalysis'
 import { Badge, Card, CardHeader, EmptyState, PageHeader } from '../components/ui'
 import { api } from '../lib/api'
-import { leagues, refresh } from '../lib/settings'
+import { leagues, refresh, setting } from '../lib/settings'
 
 const MARKETS: Record<string, string> = { '': 'All markets', '1x2': 'Result', ou25: 'Goals 2.5', btts: 'Both score' }
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`
@@ -21,6 +21,55 @@ function Select({ value, onChange, children }: { value: string; onChange: (v: st
       className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm dark:border-zinc-800 dark:bg-zinc-900">
       {children}
     </select>
+  )
+}
+
+/** The slip the Value multi strategy would bet right now (nothing is placed). */
+function MultiSlip({ onOpen }: { onOpen: (id: number) => void }) {
+  const name = setting<string>('strategies.multi.value_page_strategy')
+  const strategies = useQuery({ queryKey: ['strategies'], queryFn: api.strategies })
+  const strategy = strategies.data?.find((s) => s.name === name)
+  const preview = useQuery({
+    queryKey: ['strategy-preview', strategy?.id], queryFn: () => api.previewStrategy(strategy!.id),
+    enabled: !!strategy, refetchInterval: refresh('slow'),
+  })
+  if (!strategy) return null
+  const slip = preview.data?.bets[0]
+  const mode = strategy.mode === 'paper' ? 'paper bets only' : strategy.mode === 'approve' ? 'real bets after your approval' : 'real bets automatically'
+  return (
+    <Card className="mb-6">
+      <CardHeader title={`As one multi · ${name}`} aside={
+        <span className="text-xs text-zinc-500">
+          {strategy.enabled ? `on · ${mode}` : 'off'} · {strategy.multi_legs} legs, each {Math.round((strategy.leg_min_edge ?? 0) * 100)}%+ value and {Math.round(strategy.min_prob * 100)}%+ chance
+        </span>
+      } />
+      {!preview.data ? <p className="px-5 pb-4 text-sm text-zinc-500">Building the slip…</p> : !slip ? (
+        <p className="px-5 pb-4 text-sm text-zinc-500">No slip right now: {preview.data.notes.join('; ') || 'not enough value picks'}.</p>
+      ) : (
+        <div className="px-5 pb-4">
+          <ul className="divide-y divide-zinc-100 text-sm dark:divide-zinc-800">
+            {slip.legs.map((l) => (
+              <li key={`${l.match_id}-${l.market}`} className="flex cursor-pointer items-center gap-3 py-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-800/40" onClick={() => onOpen(l.match_id)}>
+                <span className="min-w-0 flex-1 truncate"><span className="font-medium">{l.pick}</span> <span className="text-xs text-zinc-500">{l.match}</span></span>
+                <span className="tabular w-16 text-right text-xs text-zinc-500">{pct(l.p)}</span>
+                <span className="tabular w-14 text-right">{l.price.toFixed(2)}{l.price_source === 'stake' && <span className="ml-0.5 text-[10px] text-emerald-600">S</span>}</span>
+                <span className="tabular w-16 text-right text-emerald-600 dark:text-emerald-400">+{pct(l.edge)}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-3 grid grid-cols-2 gap-2 text-center text-sm sm:grid-cols-5">
+            <div className="rounded-lg bg-zinc-50 py-2 dark:bg-zinc-800/60"><div className="font-semibold tabular">{slip.price.toFixed(2)}×</div><div className="text-xs text-zinc-500">total odds</div></div>
+            <div className="rounded-lg bg-zinc-50 py-2 dark:bg-zinc-800/60"><div className="font-semibold tabular">{pct(slip.p)}</div><div className="text-xs text-zinc-500">model chance all win</div></div>
+            <div className="rounded-lg bg-emerald-50 py-2 dark:bg-emerald-950/40"><div className="font-semibold tabular">+{pct(slip.edge)}</div><div className="text-xs text-zinc-500">value on the slip</div></div>
+            <div className="rounded-lg bg-zinc-50 py-2 dark:bg-zinc-800/60"><div className="font-semibold tabular">₹{slip.stake.toLocaleString('en-IN')}</div><div className="text-xs text-zinc-500">stake</div></div>
+            <div className="rounded-lg bg-zinc-50 py-2 dark:bg-zinc-800/60"><div className="font-semibold tabular">₹{slip.returns.toLocaleString('en-IN')}</div><div className="text-xs text-zinc-500">returns if all win</div></div>
+          </div>
+          <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
+            Preview only. The strategy places this automatically when it is on ({mode} now; change it on the Overview page). Real bets use Stake prices only (marked S), so legs priced at the market average can't go to Stake until the helper captures Stake's price.
+          </p>
+        </div>
+      )}
+    </Card>
   )
 }
 
@@ -69,6 +118,7 @@ export default function ValueBets() {
           </div>
         }
       />
+      <MultiSlip onOpen={setOpen} />
       <Card>
         <CardHeader
           title={d ? `${rows.length} picks · ${d.analysed} matches analysed in the next ${d.lookahead_days} days · ${d.priced} with prices` : 'Analysing…'}

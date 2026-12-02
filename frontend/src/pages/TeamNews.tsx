@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { Guide, VerdictBadge } from '../components/Guide'
 import { Card, CardHeader, EmptyState, PageHeader } from '../components/ui'
 import { api } from '../lib/api'
-import { leagues, refresh, setting } from '../lib/settings'
+import { defaultScope, leaguesInScope, refresh, setting, teamScopes } from '../lib/settings'
 
 const control = 'rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm outline-none focus:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-900'
 
@@ -27,12 +27,13 @@ export default function TeamNews() {
   const [team, setTeam] = useState<{ id: number; name: string } | null>(null)
   const [injuryOnly, setInjuryOnly] = useState(false)
   const [source, setSource] = useState('')
+  const [scope, setScope] = useState(defaultScope())
   const [showSources, setShowSources] = useState(false)
   const sources = useQuery({ queryKey: ['news', 'sources'], queryFn: api.newsSources, refetchInterval: refresh('minute') })
-  const mood = useQuery({ queryKey: ['news', 'teams', league], queryFn: () => api.newsTeams(league), refetchInterval: refresh('minute') })
+  const mood = useQuery({ queryKey: ['news', 'teams', league, scope], queryFn: () => api.newsTeams(league, scope), refetchInterval: refresh('minute') })
   const articles = useQuery({
-    queryKey: ['news', 'articles', league, team?.id, injuryOnly, source],
-    queryFn: () => api.newsArticles({ league, team_id: team?.id, injury: injuryOnly || undefined, source }),
+    queryKey: ['news', 'articles', league, team?.id, injuryOnly, source, scope],
+    queryFn: () => api.newsArticles({ league, team_id: team?.id, injury: injuryOnly || undefined, source, scope }),
     refetchInterval: refresh('minute'),
   })
   const total = mood.data?.total_articles ?? 0
@@ -102,10 +103,15 @@ export default function TeamNews() {
       <div className="grid gap-6 lg:grid-cols-5">
         <Card className="lg:col-span-2">
           <CardHeader title={`Team mood · last ${setting<number>('news.feature_days')} days`} aside={
-            <select value={league} onChange={(e) => { setLeague(e.target.value); setTeam(null) }} className={`${control} py-1 text-xs`} aria-label="League">
-              <option value="">All leagues</option>
-              {leagues().map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
-            </select>
+            <span className="flex gap-1.5">
+              <select value={scope} onChange={(e) => { setScope(e.target.value); setLeague(''); setTeam(null) }} className={`${control} py-1 text-xs`} aria-label="Teams">
+                {teamScopes().map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+              </select>
+              <select value={league} onChange={(e) => { setLeague(e.target.value); setTeam(null) }} className={`${control} py-1 text-xs`} aria-label="League">
+                <option value="">All leagues</option>
+                {leaguesInScope(scope).map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
+              </select>
+            </span>
           } />
           {mood.data && mood.data.teams.length === 0 ? (
             <EmptyState icon={<Newspaper className="size-6" />} title="No news yet" body="The news scraper runs every hour; check back soon." />
@@ -149,6 +155,11 @@ export default function TeamNews() {
                       <span>{ago(a.published_at)}{a.league ? ` · ${a.league}` : ''}</span>
                       <span className="rounded border border-zinc-200 px-1.5 py-0.5 dark:border-zinc-700">{a.source_label}</span>
                       {a.teams.map((t) => <span key={t.name} className="rounded bg-zinc-100 px-1.5 py-0.5 dark:bg-zinc-800">{t.name}</span>)}
+                      {a.players.filter((p) => p.status).map((p) => (
+                        <span key={p.id} className={`rounded px-1.5 py-0.5 ${p.status === 'out' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300' : p.status === 'doubt' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300' : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'}`}>
+                          {p.name} {p.status === 'doubt' ? 'doubtful' : p.status}
+                        </span>
+                      ))}
                       {a.injury && <VerdictBadge verdict="bad" label="Injury" />}
                       {a.url && <a href={a.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 hover:underline">Read <ExternalLink className="size-3" /></a>}
                     </div>

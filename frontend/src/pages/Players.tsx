@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { Guide } from '../components/Guide'
 import { Card, CardHeader, EmptyState, PageHeader } from '../components/ui'
 import { api, type PlayerRow } from '../lib/api'
-import { leagues, setting } from '../lib/settings'
+import { defaultScope, leaguesInScope, setting, teamScopes } from '../lib/settings'
 
 const POSITION: Record<string, string> = { GK: 'Goalkeeper', DEF: 'Defender', MID: 'Midfielder', FWD: 'Forward' }
 const control = 'rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm outline-none focus:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-900'
@@ -120,11 +120,12 @@ export default function Players() {
   const [current, setCurrent] = useState(true)
   const [season, setSeason] = useState('')
   const [club, setClub] = useState('')
+  const [scope, setScope] = useState(defaultScope())
   const players = useQuery({
-    queryKey: ['players', league, q, current, season, club],
-    queryFn: () => api.players({ league, q, current, season, team_id: club ? Number(club) : undefined }),
+    queryKey: ['players', league, q, current, season, club, scope],
+    queryFn: () => api.players({ league, q, current, season, scope, team_id: club ? Number(club) : undefined }),
   })
-  const clubs = useQuery({ queryKey: ['players', 'teams', league], queryFn: () => api.playerTeams(league) })
+  const clubs = useQuery({ queryKey: ['players', 'teams', league, scope], queryFn: () => api.playerTeams(league, scope) })
   const lineups = useQuery({ queryKey: ['scraper', 'totals'], queryFn: api.scraperTotals })
   const n = lineups.data?.matches_with_lineups ?? 0
 
@@ -167,9 +168,12 @@ export default function Players() {
               {(players.data?.seasons ?? []).map((s) => <option key={s} value={s}>{s}</option>)}
               <option value="all">All seasons</option>
             </select>
+            <select value={scope} onChange={(e) => { setScope(e.target.value); setLeague(''); setClub('') }} className={control} aria-label="Teams">
+              {teamScopes().map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+            </select>
             <select value={league} onChange={(e) => { setLeague(e.target.value); setClub('') }} className={control} aria-label="League">
               <option value="">All leagues</option>
-              {leagues().map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
+              {leaguesInScope(scope).map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
             </select>
             <select value={club} onChange={(e) => setClub(e.target.value)} className={control} aria-label="Club">
               <option value="">All clubs</option>

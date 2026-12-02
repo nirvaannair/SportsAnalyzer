@@ -557,6 +557,30 @@ class Player(Base):
     )
 
 
+class PlayerTeam(Base):
+    """Each player's current club, one row per player (rebuilt with the Players page table).
+
+    From his latest lineup, cross-checked with football-data.org squad lists
+    (backend/models/player_stats.py). The Players page, news linking and match analysis read it.
+    """
+
+    __tablename__ = "player_teams"
+
+    player_id: Mapped[int] = mapped_column(ForeignKey("players.id", ondelete="CASCADE"), primary_key=True)
+    team_id: Mapped[int] = mapped_column(ForeignKey("teams.id"), nullable=False)
+    league: Mapped[str | None] = mapped_column(String(8))  # the club's current division (None if it has none)
+    tier: Mapped[int | None] = mapped_column(SmallInteger)
+    current: Mapped[bool] = mapped_column(Boolean, nullable=False)  # still at the club now
+    source: Mapped[str | None] = mapped_column(String(32))  # lineups / squad list / lineups + squad list
+    season: Mapped[str | None] = mapped_column(String(16))  # latest season he played for the club
+    apps: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    minutes: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    last_played: Mapped[date | None] = mapped_column(Date)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (Index("ix_player_teams_team", "team_id", "current"),)
+
+
 class MatchPlayer(Base):
     """One player's participation in one match: on-pitch minutes and basic stats."""
 
@@ -761,6 +785,8 @@ class Strategy(Base):
     bet_style: Mapped[str] = mapped_column(String(16), nullable=False, server_default="singles")
     multi_legs: Mapped[int] = mapped_column(Integer, nullable=False, server_default="3")  # multi without a target
     target_odds: Mapped[float | None] = mapped_column(Float)  # multi: build the best slip near these total odds
+    # multi: each leg must have at least this much value (None = strategies.multi.min_leg_edge)
+    leg_min_edge: Mapped[float | None] = mapped_column(Float)
     markets: Mapped[list[str]] = mapped_column(JSONB, nullable=False, server_default='["1x2"]')
     leagues: Mapped[list[str]] = mapped_column(JSONB, nullable=False, server_default="[]")  # [] = all
     max_bets_per_day: Mapped[int] = mapped_column(Integer, nullable=False, server_default="5")

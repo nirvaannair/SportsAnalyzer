@@ -25,7 +25,7 @@ def _json(s: Strategy) -> dict[str, Any]:
     return {c: getattr(s, c) for c in (
         "id", "name", "kind", "mode", "enabled", "paused_reason", "model", "bankroll_start", "reinvest_pct",
         "stake_pct", "kelly_fraction", "max_stake", "min_edge", "min_price", "max_price", "min_prob", "max_prob",
-        "bet_style", "multi_legs", "target_odds", "markets", "leagues",
+        "bet_style", "multi_legs", "target_odds", "leg_min_edge", "markets", "leagues",
         "max_bets_per_day", "drawdown_stop_pct", "starting_bet", "archived", "created_at")}
 
 
@@ -85,6 +85,7 @@ class StrategyFields(BaseModel):
     max_prob: float | None = Field(None, ge=0, le=1)
     multi_legs: int | None = Field(None, ge=2, le=6)
     target_odds: float | None = Field(None, ge=0)  # multi: total odds to aim for; 0 = no target (fixed legs)
+    leg_min_edge: float | None = Field(None, ge=0, le=1)  # multi: value each leg needs on its own
     markets: list[str] | None = None
     leagues: list[str] | None = None
     max_bets_per_day: int | None = Field(None, ge=1, le=100)

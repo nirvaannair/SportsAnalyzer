@@ -21,6 +21,8 @@ from backend.core.settings import cfg
 from backend.database.models import (
     NewsArticle,
     NewsMention,
+    Player,
+    PlayerTeam,
     ProviderEntityMapping,
     ScrapedItem,
     Team,
@@ -112,8 +114,17 @@ def teams_in_text(text: str, aliases: dict[str, int]) -> list[tuple[int, str]]:
 
 
 async def current_squads(session: AsyncSession) -> dict[int, dict[int, str]]:
-    """team id -> {player id: name}: each player under the team he last played for, if he played in the
-    last news.availability.squad_days days (lineups)."""
+    """team id -> {player id: name} for every current player: the player-to-club map (player_teams, built with
+    the Players page: latest lineup checked against squad lists, so new signings sit at their new club).
+    Before that map exists: each player under the team he last played for within news.availability.squad_days."""
+    mapped = (await session.execute(
+        select(PlayerTeam.player_id, PlayerTeam.team_id, Player.name).join(Player, Player.id == PlayerTeam.player_id)
+        .where(PlayerTeam.current))).all()
+    if mapped:
+        squads: dict[int, dict[int, str]] = {}
+        for player_id, team_id, name in mapped:
+            squads.setdefault(int(team_id), {})[int(player_id)] = name
+        return squads
     since = datetime.now(UTC).date() - timedelta(days=cfg("news.availability.squad_days"))
     rows = (await session.execute(text("""
         SELECT DISTINCT ON (mp.player_id) mp.player_id, mp.team_id, p.name

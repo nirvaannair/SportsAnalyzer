@@ -13,6 +13,7 @@ from backend.database.engine import AsyncSessionFactory
 from backend.database.models import Competition, Match, NewsArticle, NewsMention, Team
 from backend.scraping.news_loader import news_sources
 from backend.scraping.news_mood import balanced_mood
+from backend.team_scope import in_scope, scope_tiers, team_divisions
 
 router = APIRouter(prefix="/api/news")
 
@@ -23,13 +24,20 @@ def _labels() -> dict[str, str]:
 
 @router.get("/articles")
 async def articles(league: str | None = None, team_id: int | None = None, injury: bool | None = None,
-                   source: str | None = None, limit: int = Query(60, le=300)) -> list[dict[str, Any]]:
+                   source: str | None = None, scope: str | None = None,
+                   limit: int = Query(60, le=300)) -> list[dict[str, Any]]:
+    """Latest articles. league = about a club that plays in it now (or from that league's own feed);
+    scope = only articles about at least one club in the scope ([teams.scopes])."""
     async with AsyncSessionFactory() as session:
         query = select(NewsArticle).order_by(NewsArticle.published_at.desc()).limit(limit)
         if source:
             query = query.where(NewsArticle.provider == source)
-        if league:
-            query = query.where(NewsArticle.league == league.upper())
+        if (league or scope_tiers(scope) is not None) and not team_id:
+            known = await team_divisions(session)
+            keep = [t for t, d in known.items() if in_scope(d, scope) and (not league or
+                                                                           (d.current and d.league == league.upper()))]
+            linked = NewsArticle.id.in_(select(NewsMention.article_id).where(NewsMention.team_id.in_(keep or [-1])))
+            query = query.where(linked | (NewsArticle.league == league.upper()) if league else linked)
         if injury is not None:
             query = query.where(NewsArticle.injury == injury)
         if team_id:
@@ -37,12 +45,16 @@ async def articles(league: str | None = None, team_id: int | None = None, injury
         rows = (await session.execute(query)).scalars().all()
         ids = [a.id for a in rows]
         mentions = (await session.execute(
-            select(NewsMention.article_id, NewsMention.team_id, NewsMention.label, NewsMention.player_id)
+            select(NewsMention.article_id, NewsMention.team_id, NewsMention.label, NewsMention.player_id,
+                   NewsMention.status)
             .where(NewsMention.article_id.in_(ids)))).all() if ids else []
     tags: dict[int, dict[str, list]] = {}
-    for article_id, team, label, player in mentions:
+    for article_id, team, label, player, status in mentions:
         entry = tags.setdefault(article_id, {"teams": [], "players": []})
-        (entry["players"] if player or team is None else entry["teams"]).append({"id": team or player, "name": label})
+        if player or team is None:
+            entry["players"].append({"id": player, "name": label, "status": status})
+        else:
+            entry["teams"].append({"id": team, "name": label})
     labels = _labels()
     return [{"id": a.id, "source": a.provider, "source_label": labels.get(a.provider, a.provider),
              "league": a.league, "published_at": a.published_at, "headline": a.headline,
@@ -64,7 +76,8 @@ async def team_leagues(session) -> dict[int, str]:
 
 
 @router.get("/teams")
-async def team_mood(league: str | None = None, days: int = 7) -> dict[str, Any]:
+async def team_mood(league: str | None = None, days: int = 7, scope: str | None = None) -> dict[str, Any]:
+    """7-day news mood per club, for the clubs in the scope ([teams.scopes]), under the division each plays in now."""
     since = datetime.now(UTC) - timedelta(days=days)
     async with AsyncSessionFactory() as session:
         rows = (await session.execute(
@@ -73,7 +86,7 @@ async def team_mood(league: str | None = None, days: int = 7) -> dict[str, Any]:
             .join(NewsArticle, NewsArticle.id == NewsMention.article_id)
             .join(Team, Team.id == NewsMention.team_id)
             .where(NewsArticle.published_at >= since))).all()
-        leagues = await team_leagues(session)
+        known = await team_divisions(session)
         total = (await session.execute(select(func.count()).select_from(NewsArticle))).scalar_one()
         oldest = (await session.execute(select(func.min(NewsArticle.published_at)))).scalar_one()
     # A team belongs to the league it plays in, not to the feed an article came from (a 2. Bundesliga
@@ -85,10 +98,12 @@ async def team_mood(league: str | None = None, days: int = 7) -> dict[str, Any]:
         entry["rows"].append((provider, weight, sentiment, float(injury)))
     teams = []
     for t, entry in grouped.items():
-        if league and leagues.get(t) != league.upper():
+        division = known.get(t)
+        if not in_scope(division, scope) or (league and (division is None or division.league != league.upper())):
             continue
         mood = balanced_mood(entry["rows"])
-        teams.append({"team_id": t, "team": entry["name"], "league": leagues.get(t), "weight": round(mood["volume"], 2),
+        teams.append({"team_id": t, "team": entry["name"], "league": division.league if division else None,
+                      "weight": round(mood["volume"], 2),
                       "sentiment": None if mood["sentiment"] is None else round(mood["sentiment"], 3),
                       "injury_stories": round(mood["injury"], 2), "articles": len(entry["rows"]),
                       "sources": mood["sources"]})

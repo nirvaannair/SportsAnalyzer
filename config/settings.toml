@@ -1374,6 +1374,24 @@ warmup_days = 365
 # ---------------------------------------------------------------------------------------------
 # Players
 # ---------------------------------------------------------------------------------------------
+# Team scope filter (Players and Team news pages; backend/team_scope.py). A club's division = the tracked
+# league it plays in this season. tiers = which league tiers a scope keeps (1 = top divisions,
+# 2 = second tiers); an empty list keeps every club we hold, including former ones.
+[teams]
+default_scope = "top"
+
+[teams.scopes.top]
+label = "Top divisions"
+tiers = [1]
+
+[teams.scopes.tracked]
+label = "Top divisions + second tiers"
+tiers = [1, 2]
+
+[teams.scopes.all]
+label = "Every club we hold"
+tiers = []
+
 [players]
 table_file = "data/players_table.pkl"   # last built player table, served at start-up while a new one builds
 shrink_90s = 8.0                # ratings need ~this many full matches on and off to move halfway
@@ -1387,6 +1405,7 @@ list_min_share = 0.25           # ...or this share of the most minutes anyone ha
                                 # (so the list isn't empty early in a season)
 formation = { GK = 1, DEF = 4, MID = 3, FWD = 3 }
 cache_seconds = 600
+store_batch = 2000              # rows per insert when the player-to-club map (player_teams) is rewritten
 impact_highlight = 0.15         # Players page: impact above/below this is coloured
 
 # Squad lists from football-data.org (API collector) confirm or correct each player's current club.
@@ -1421,7 +1440,9 @@ target_tolerance = 0.15         # accept total odds within ±15% of the target (
 min_legs = 2
 max_legs = 8
 price_step = 0.005              # search resolution on log(total odds); smaller = finer but slower
-min_leg_edge = 0.0              # each leg must be at least fair value by the model (0 = fair)
+min_leg_edge = 0.0              # each leg must be at least fair value by the model (0 = fair); a strategy's
+                                # own "Each leg: min value" (leg_min_edge) overrides it
+value_page_strategy = "Value multi"   # the Value bets page shows the slip this strategy would bet now
 target_odds_min = 1.5           # the smallest / largest target you can type on the strategy
 target_odds_max = 1000
 
@@ -1473,6 +1494,21 @@ target_odds = 5.0
 reinvest_pct = 100
 min_edge = 0.05
 max_bets_per_day = 5
+
+[[strategies.starters]]
+name = "Value multi"              # the Value bets page as one slip (owner's request, 2026-12-02)
+# Every leg is a value bet on its own (5%+ by the model, like the Value bets page), one leg per match,
+# the best ones first. Legs need a 40%+ chance so the slip wins about one time in eight rather than one
+# in a thousand (long shots multiply into lottery tickets). 3 legs at 5%+ each = 15.8%+ value on the slip.
+kind = "flat"
+stake_pct = 2
+reinvest_pct = 50
+bet_style = "multi"
+multi_legs = 3
+leg_min_edge = 0.05
+min_edge = 0.15
+min_prob = 0.4
+max_bets_per_day = 2
 
 # Compounding calculator (Overview -> Compounder -> "Growth").
 [strategies.compound]
