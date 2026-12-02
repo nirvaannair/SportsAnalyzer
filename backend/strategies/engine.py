@@ -16,6 +16,7 @@ Stake's own price when the match is linked, else (paper only) the market-average
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -29,7 +30,6 @@ from backend.database.models import (
     ModelRun,
     OddsQuote,
     Prediction,
-    StakeFixture,
     StakeOrder,
     StakeOutcome,
     Strategy,
@@ -81,22 +81,22 @@ async def upcoming_predictions(session: AsyncSession, model: str) -> list[dict[s
     return out
 
 
-async def stake_prices(session: AsyncSession, match_ids: list[int]) -> dict[tuple, tuple[float, str]]:
-    """(match, market, selection) -> (price, stake outcome id), from fresh, active Stake outcomes."""
+async def stake_prices(session: AsyncSession, match_ids: list[int], real: bool = False,
+                       rejected: Counter | None = None) -> dict[tuple, tuple[float, str]]:
+    """(match, market, selection) -> (price, stake outcome id), only from Stake outcomes that pass every
+    bettable check (backend/execution/bettable.py: open market, fresh price, not kicked off, same fixture,
+    teams we analyse). real=True uses the stricter freshness for real money; `rejected` counts why the
+    others were skipped."""
+    from backend.execution.bettable import bettable_legs
+
     if not match_ids:
         return {}
-    rows = (await session.execute(
-        select(StakeFixture.match_id, StakeOutcome.market_code, StakeOutcome.specifiers, StakeOutcome.selection,
-               StakeOutcome.price, StakeOutcome.outcome_id)
-        .join(StakeFixture, StakeFixture.id == StakeOutcome.stake_fixture_id)
-        .where(StakeFixture.match_id.in_(match_ids), StakeOutcome.selection.is_not(None),
-               StakeOutcome.active.is_(True), StakeOutcome.seen_at >= datetime.now(UTC) - timedelta(hours=cfg("strategies.stake_price_max_age_hours")))
-    )).all()
     out: dict[tuple, tuple[float, str]] = {}
-    for match_id, code, specifiers, selection, price, outcome_id in rows:
+    for leg in await bettable_legs(session, match_ids, real, rejected):
+        code, specifiers = leg.market_code, leg.specifiers
         market = {"1": "1x2", "29": "btts"}.get(code) or ("ou25" if code == "18" and specifiers == "total=2.5" else None)
-        if market and price:
-            out[(match_id, market, selection)] = (float(price), outcome_id)
+        if market and leg.price:
+            out[(leg.match_id, market, leg.selection)] = (float(leg.price), leg.outcome_id)
     return out
 
 
@@ -210,7 +210,8 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
         StrategyBet.strategy_id == strategy.id, StrategyBet.status == "open", StrategyBet.market == "multi"))).scalars()
     in_multis = {leg["match_id"] for legs in open_legs for leg in (legs or [])}
     ids = [p["match_id"] for p in preds]
-    stake_px = await stake_prices(session, ids)
+    rejected: Counter = Counter()
+    stake_px = await stake_prices(session, ids, real=real, rejected=rejected)
     market_px = {} if real else await market_prices(session, ids)
 
     multi = strategy.bet_style == "multi"
@@ -239,7 +240,7 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
                         markets=strategy.markets, real_money=real,
                         min_prob=strategy.min_prob, max_prob=strategy.max_prob):
                 candidates.append(c)
-    return {"candidates": candidates, "analysed": len(preds), "priced": len(priced)}
+    return {"candidates": candidates, "analysed": len(preds), "priced": len(priced), "rejected": rejected}
 
 
 def choose_multi(strategy: Strategy, candidates: list[Candidate]):
@@ -275,6 +276,11 @@ async def plan(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
     cap = min(strategy.max_stake, limits.max_bet) if real else strategy.max_stake
     out: dict[str, Any] = {"real": real, "available": bank.available, "analysed": gathered["analysed"],
                            "priced": gathered["priced"], "candidates": len(candidates), "bets": [], "notes": []}
+    from backend.execution.bettable import describe
+
+    skipped = describe(gathered["rejected"])
+    if skipped and real:
+        out["notes"].append(skipped)
     if real:  # never more than is actually in the Stake wallet
         wallet = await stake_wallet(session)
         if wallet is not None:

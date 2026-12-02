@@ -1,0 +1,154 @@
+"""Is a Stake price safe to bet? One check, used when a strategy builds a slip and again just before the
+helper sends a real bet (an order approved earlier may have gone stale).
+
+A leg is bettable only if all of these hold:
+  * the outcome is open on Stake (active) and its price was refreshed recently (real money:
+    strategies.real.price_max_age_minutes, i.e. a couple of the helper's price refreshes);
+  * Stake's fixture hasn't kicked off (strategies.min_minutes_before_kickoff) and starts when our match does
+    (strategies.real.kickoff_tolerance_minutes; same day when we don't know our kick-off time);
+  * it is the same fixture: same league, and Stake's home and away teams match ours by name, home to home
+    and away to away (stake.min_team_similarity), so a swapped or wrong link can't place a bet on the wrong
+    side or the wrong game;
+  * our match is still upcoming, and both teams play in a division we analyse this season
+    (strategies.real.team_scope, backend/team_scope.py) in the league of this match.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+
+from backend.core.settings import cfg
+from backend.database.models import Competition, Match, StakeFixture, StakeOutcome, Team
+from backend.identity.team_resolver import name_similarity
+from backend.team_scope import Division, in_scope, team_divisions
+
+
+@dataclass(frozen=True)
+class LegRow:
+    outcome_id: str
+    market_code: str | None
+    specifiers: str | None
+    selection: str | None
+    price: float | None
+    active: bool | None
+    seen_at: datetime
+    fixture_name: str
+    fixture_start: datetime | None
+    fixture_league: str | None
+    stake_home: str | None
+    stake_away: str | None
+    match_id: int
+    match_status: str
+    match_date: date
+    match_kickoff: datetime | None
+    match_league: str
+    home_id: int
+    away_id: int
+    home: str
+    away: str
+
+
+def leg_problem(row: LegRow, now: datetime, max_age: timedelta, divisions: dict[int, Division]) -> str | None:
+    """Why this Stake price must not be bet, or None if it is fine."""
+    if not row.active or not row.price:
+        return "market closed or suspended on Stake"
+    if row.seen_at < now - max_age:
+        return "Stake price not refreshed recently"
+    if row.fixture_start is None:
+        return "Stake kick-off unknown"
+    if row.fixture_start <= now + timedelta(minutes=cfg("strategies.min_minutes_before_kickoff")):
+        return "kicked off (or about to) on Stake"
+    if row.match_status != "scheduled":
+        return "our match is no longer upcoming"
+    if row.match_kickoff is not None:
+        if abs(row.fixture_start - row.match_kickoff) > timedelta(minutes=cfg("strategies.real.kickoff_tolerance_minutes")):
+            return "Stake's kick-off time differs from ours"
+    elif abs((row.fixture_start.date() - row.match_date).days) > 1:
+        return "Stake's date differs from ours"
+    if row.fixture_league != row.match_league:
+        return "Stake lists it in another league"
+    names = min(name_similarity(row.stake_home or "", row.home), name_similarity(row.stake_away or "", row.away))
+    if names < cfg("stake.min_team_similarity"):
+        return "Stake's home/away teams don't match ours"
+    scope = cfg("strategies.real.team_scope")
+    for team in (row.home_id, row.away_id):
+        division = divisions.get(team)
+        if not in_scope(division, scope) or division.league != row.match_league:
+            return "a team outside the leagues we analyse"
+    return None
+
+
+async def leg_rows(session: AsyncSession, *, match_ids: list[int] | None = None,
+                   outcome_ids: list[str] | None = None) -> list[LegRow]:
+    """Stake outcomes on fixtures linked to our matches, with everything leg_problem needs."""
+    home, away = aliased(Team), aliased(Team)
+    query = (select(StakeOutcome, StakeFixture, Match, Competition.code, home.name, away.name)
+             .join(StakeFixture, StakeFixture.id == StakeOutcome.stake_fixture_id)
+             .join(Match, Match.id == StakeFixture.match_id)
+             .join(Competition, Competition.id == Match.competition_id)
+             .join(home, home.id == Match.home_team_id).join(away, away.id == Match.away_team_id)
+             .where(StakeOutcome.selection.is_not(None)))
+    if match_ids is not None:
+        query = query.where(StakeFixture.match_id.in_(match_ids or [-1]))
+    if outcome_ids is not None:
+        query = query.where(StakeOutcome.outcome_id.in_(outcome_ids or ["-"]))
+    rows = (await session.execute(query)).all()
+    return [LegRow(outcome_id=o.outcome_id, market_code=o.market_code, specifiers=o.specifiers, selection=o.selection,
+                   price=o.price, active=o.active, seen_at=o.seen_at, fixture_name=f.name, fixture_start=f.start_time,
+                   fixture_league=f.league_code, stake_home=f.home_name, stake_away=f.away_name, match_id=m.id,
+                   match_status=m.status, match_date=m.match_date, match_kickoff=m.kickoff_at, match_league=code,
+                   home_id=m.home_team_id, away_id=m.away_team_id, home=h, away=a)
+            for o, f, m, code, h, a in rows]
+
+
+def max_age(real: bool) -> timedelta:
+    return (timedelta(minutes=cfg("strategies.real.price_max_age_minutes")) if real
+            else timedelta(hours=cfg("strategies.stake_price_max_age_hours")))
+
+
+async def bettable_legs(session: AsyncSession, match_ids: list[int], real: bool,
+                        rejected: Counter | None = None) -> list[LegRow]:
+    """The Stake outcomes on these matches that pass every check (`rejected` counts why the others didn't)."""
+    rows = await leg_rows(session, match_ids=match_ids)
+    if not rows:
+        return []
+    divisions = await team_divisions(session)
+    now, age = datetime.now(rows[0].seen_at.tzinfo), max_age(real)
+    ok = []
+    for row in rows:
+        problem = leg_problem(row, now, age, divisions)
+        if problem is None:
+            ok.append(row)
+        elif rejected is not None:
+            rejected[problem] += 1
+    return ok
+
+
+async def order_problems(session: AsyncSession, outcome_ids: list[str]) -> list[str]:
+    """Just before a real bet is sent: what is wrong with any of its legs (empty = send it)."""
+    rows = {r.outcome_id: r for r in await leg_rows(session, outcome_ids=outcome_ids)}
+    divisions = await team_divisions(session)
+    problems = []
+    for outcome_id in outcome_ids:
+        row = rows.get(outcome_id)
+        if row is None:
+            problems.append("a leg's Stake fixture is no longer linked to one of our matches")
+            continue
+        problem = leg_problem(row, datetime.now(row.seen_at.tzinfo), max_age(True), divisions)
+        if problem:
+            problems.append(f"{row.fixture_name}: {problem}")
+    return problems
+
+
+def describe(rejected: Counter) -> str | None:
+    if not rejected:
+        return None
+    parts = ", ".join(f"{reason} ({n})" for reason, n in rejected.most_common())
+    return f"{sum(rejected.values())} Stake prices skipped: {parts}"
+

@@ -431,6 +431,16 @@ async def next_order() -> dict[str, Any]:
         if op is None or not enabled:
             await session.commit()  # leave it approved; it goes out once both are true
             return {"order": None, "reason": "Execution is off" if not enabled else "Bet request not learned yet"}
+        from backend.execution.bettable import order_problems
+
+        # Re-check every leg right before sending: still open on Stake, fresh price, not kicked off, same fixture.
+        problems = await order_problems(session, list(order.outcome_ids or []) if order.kind == "multi"
+                                        else [order.outcome_id])
+        if problems:
+            order.status, order.finished_at = "blocked", datetime.now(UTC)
+            order.status_detail = ("Not sent: " + "; ".join(problems))[:500]
+            await session.commit()  # the strategy bet is voided at the next settle
+            return {"order": None, "reason": order.status_detail}
         try:
             check_dispatch(order.amount, order.currency, limits, await _exposure(session), enabled)
             outcome = order.outcome_ids if order.kind == "multi" else order.outcome_id
