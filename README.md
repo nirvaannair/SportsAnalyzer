@@ -457,6 +457,25 @@ source (news channels, fan pages, blogs), because relying on ESPN alone biases i
   (`docker info *> $null`) is fatal in Windows PowerShell 5.1 while Docker Desktop is still starting. Started by hand
   on 2026-12-02.
 
+### Team scope filter, player-to-club map, Value multi strategy (2026-12-02, later)
+- **Team scope filter** (`backend/team_scope.py`, `[teams]` in settings): a club's division = the tracked league it
+  plays in this season (the competition with most of its matches in its latest season); clubs that dropped out
+  (third tier, folded: e.g. Reus Deportiu) have none. Scopes: **Top divisions** (default, tier 1), **+ second tiers**,
+  **every club we hold**. Used by the Players page (rows count in the division the club played in that season;
+  club list), Team news (mood list and articles: only stories about clubs in scope) and `GET /api/teams`.
+- **Player-to-club map** (table `player_teams`, migration `c6e8a1f3b5d7`): one row per player with his current club,
+  the club's division, whether he is still there, source (lineups / squad list) and his latest season there. Rewritten
+  at every Players table rebuild. News linking (`current_squads`) now reads it, so a summer signing is searched for
+  at his new club. API: `GET /api/teams/{id}/players`.
+- **Value multi** (owner's request: "pick these value bets in a multi leg"): a new starter strategy (`[[strategies.starters]]`)
+  that turns the Value bets page into one slip per cycle: legs = value bets (each **5%+** value on its own, new
+  per-strategy `leg_min_edge`, migration `d8f2b4c6e0a1`, "Each leg: min value" on the strategy card), one per match,
+  best first, **3 legs**, each with a **40%+** model chance (long shots multiply into lottery tickets), slip value
+  15%+, 2% of the pot per slip, max 2 slips a day. The Value bets page shows the slip it would bet now ("As one
+  multi"). Created **on, in paper mode**; going real (Approve or Auto) is the owner's switch on Overview, needs the
+  Stake helper running and Stake prices for every leg (market-average prices can't be bet).
+- Tests: `tests/test_team_scope.py`, `tests/test_value_multi.py`.
+
 ### Next steps (in order)
 0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.6**, loaded from
    `C:\Users\Nirvaan\Desktop\SportsAnalyzer\extension`) and keep a logged-in Stake tab open. Until then, Stake

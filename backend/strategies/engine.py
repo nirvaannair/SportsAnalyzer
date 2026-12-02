@@ -214,7 +214,10 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
     market_px = {} if real else await market_prices(session, ids)
 
     multi = strategy.bet_style == "multi"
-    leg_edge = cfg("strategies.multi.min_leg_edge") if multi else strategy.min_edge
+    if multi:  # each leg: the strategy's own leg value if set, else the global minimum (fair value)
+        leg_edge = strategy.leg_min_edge if strategy.leg_min_edge is not None else cfg("strategies.multi.min_leg_edge")
+    else:
+        leg_edge = strategy.min_edge
     candidates, priced = [], set()
     for pred in preds:
         if multi and (pred["match_id"] in in_multis or any(m == pred["match_id"] for m, _ in used)):
@@ -254,7 +257,8 @@ def _no_multi_note(strategy: Strategy) -> str:
         tol = cfg("strategies.multi.target_tolerance")
         return (f"no slip between {strategy.target_odds * (1 - tol):.2f} and {strategy.target_odds * (1 + tol):.2f} "
                 f"odds with {strategy.min_edge:.0%}+ value yet")
-    return f"no {strategy.multi_legs}-leg combination with {strategy.min_edge:.0%} value"
+    legs = f" (each leg {strategy.leg_min_edge:.0%}+ value)" if strategy.leg_min_edge else ""
+    return f"no {strategy.multi_legs}-leg combination with {strategy.min_edge:.0%} value{legs}"
 
 
 async def plan(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:

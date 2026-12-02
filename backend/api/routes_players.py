@@ -10,18 +10,27 @@ from typing import Any
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
-from sqlalchemy import func, select, union_all
+from sqlalchemy import delete, func, insert, select, union_all
 
 from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
-from backend.database.models import Competition, Match, MatchPlayer, Player, Season, Team
+from backend.database.models import (
+    Competition,
+    Match,
+    MatchPlayer,
+    Player,
+    PlayerTeam,
+    Season,
+    Team,
+)
 from backend.models.data import load_lineups, load_matches
 from backend.models.player_stats import APPEARANCE_COLUMNS, STAT_COLUMNS, current_clubs, stints
 from backend.models.players import PlayerRatings, player_features
+from backend.team_scope import Division, league_in_scope, scope_tiers, team_divisions
 
 router = APIRouter(prefix="/api/players")
 log = logging.getLogger("players")
-_cache: dict[str, Any] = {"at": 0.0, "table": None, "task": None}
+_cache: dict[str, Any] = {"at": 0.0, "table": None, "task": None, "divisions": None}
 ALL_SEASONS = "all"
 # One row per (player, club, season). Player-level columns (rating, current club) repeat on each row.
 TABLE_COLUMNS: tuple[str, ...] = (
@@ -101,7 +110,6 @@ async def refresh_table() -> pd.DataFrame:
 
 async def _rebuild() -> pd.DataFrame:
     """Database reads here, the heavy maths in a worker thread."""
-    from backend.api.routes_news import team_leagues
     from backend.collector.squads import load_squad_lists
 
     async with AsyncSessionFactory() as session:
@@ -124,15 +132,57 @@ async def _rebuild() -> pd.DataFrame:
         club_season = {int(t): int(y) for t, y in (await session.execute(
             select(sides.c.team, func.max(Season.start_year)).join(Season, Season.id == sides.c.season_id)
             .group_by(sides.c.team))).all()}
-        league_of_team = await team_leagues(session)
+        divisions = await team_divisions(session)
+        league_of_team = {team: d.league for team, d in divisions.items()}
         squads, unmatched = await load_squad_lists(session, league_of_team)
     if unmatched:
         log.info("Squad lists: clubs not matched to ours: %s", ", ".join(sorted(unmatched)))
     table = await asyncio.to_thread(_build_table, matches, lineups, goals, names, teams, positions, appearances,
                                     club_season, squads, league_of_team)
-    _cache.update(at=time.monotonic(), table=table)
+    _cache.update(at=time.monotonic(), table=table, divisions=divisions)
     await asyncio.to_thread(_save, table)
+    await _store_player_teams(table, divisions)
     return table
+
+
+def player_team_rows(table: pd.DataFrame, divisions: dict[int, Division]) -> list[dict[str, Any]]:
+    """One row per player for player_teams: his current club, the club's current division, and his latest
+    season there (apps, minutes, last match)."""
+    from datetime import date
+
+    if table.empty:
+        return []
+    rows = []
+    for player_id, group in table.groupby("id", sort=False):
+        first = group.iloc[0]
+        if pd.isna(first["current_team_id"]):
+            continue
+        team = int(first["current_team_id"])
+        at_club = group[group["team_id"] == team].sort_values("season_start")
+        last = at_club.iloc[-1] if not at_club.empty else None
+        division = divisions.get(team)
+        live = division is not None and division.current
+        rows.append({
+            "player_id": int(player_id), "team_id": team,
+            "league": division.league if live else None, "tier": division.tier if live else None,
+            "current": bool(group["current"].fillna(False).astype(bool).any()), "source": first["club_source"],
+            "season": None if last is None else last["season"],
+            "apps": 0 if last is None else int(last["apps"]), "minutes": 0 if last is None else int(last["minutes"]),
+            "last_played": None if last is None or not last["last_played"] else date.fromisoformat(str(last["last_played"])),
+        })
+    return rows
+
+
+async def _store_player_teams(table: pd.DataFrame, divisions: dict[int, Division]) -> None:
+    """Replace player_teams with the clubs in this table (one transaction, so readers never see it half-empty)."""
+    rows = await asyncio.to_thread(player_team_rows, table, divisions)
+    if not rows:
+        return
+    async with AsyncSessionFactory() as session:
+        await session.execute(delete(PlayerTeam))
+        for start in range(0, len(rows), cfg("players.store_batch")):
+            await session.execute(insert(PlayerTeam), rows[start:start + cfg("players.store_batch")])
+        await session.commit()
 
 
 def _build_table(matches, lineups, goals, names, teams, positions, appearances, club_season, squads,
@@ -203,9 +253,11 @@ def season_view(table: pd.DataFrame, season: str) -> pd.DataFrame:
 @router.get("")
 async def players(league: str | None = None, team_id: int | None = None, q: str | None = None,
                   season: str | None = None, min_minutes: int | None = None, current: bool = True,
-                  limit: int = Query(100, le=1000)) -> dict[str, Any]:
+                  scope: str | None = None, limit: int = Query(100, le=1000)) -> dict[str, Any]:
     """Players with their stats for one season (default: the latest) at each club they played for.
-    current=True keeps only each player's current club, and only players still there."""
+    current=True keeps only each player's current club, and only players still there.
+    scope = which divisions to show ([teams.scopes]; default teams.default_scope): a row counts in the
+    division its club played in that season."""
     table = await _table()
     if table.empty:
         return {"total": 0, "players": [], "rated_players": 0, "seasons": [], "season": None, "min_minutes": 0}
@@ -214,6 +266,8 @@ async def players(league: str | None = None, team_id: int | None = None, q: str 
     view = season_view(table, chosen)
     if current:
         view = view[view["current"].fillna(False).astype(bool)]
+    if scope_tiers(scope) is not None:
+        view = view[view["league"].map(lambda lg: league_in_scope(lg, scope))]
     if league:
         view = view[view["league"] == league.upper()]
     if team_id:
@@ -228,22 +282,36 @@ async def players(league: str | None = None, team_id: int | None = None, q: str 
     view = view.sort_values("impact", ascending=False)
     return {"total": int(len(view)), "players": _records(view.head(limit)),
             "rated_players": int(table["id"].nunique()), "seasons": seasons, "season": chosen,
-            "min_minutes": min_minutes}
+            "min_minutes": min_minutes, "scope": scope or cfg("teams.default_scope")}
+
+
+async def divisions() -> dict[int, Division]:
+    """Each club's current division (cached with the player table)."""
+    if _cache["divisions"] is None:
+        async with AsyncSessionFactory() as session:
+            _cache["divisions"] = await team_divisions(session)
+    return _cache["divisions"]
 
 
 @router.get("/teams")
-async def teams(league: str | None = None) -> list[dict[str, Any]]:
-    """Clubs with current players, under the league each plays in now."""
+async def teams(league: str | None = None, scope: str | None = None) -> list[dict[str, Any]]:
+    """Clubs with current players in the chosen scope, under the division each plays in now."""
+    from backend.team_scope import in_scope
+
     table = await _table()
     if table.empty:
         return []
+    known = await divisions()
     view = table[table["current"].fillna(False).astype(bool)].drop_duplicates("id")
-    view = view.rename(columns={"current_team_id": "tid", "current_team": "tname", "current_league": "tleague"})
-    if league:
-        view = view[view["tleague"] == league.upper()]
-    grouped = view.groupby(["tid", "tname", "tleague"], dropna=True).agg(players=("id", "count")).reset_index()
-    grouped = grouped.rename(columns={"tid": "team_id", "tname": "team", "tleague": "league"})
-    return _records(grouped.sort_values(["league", "team"]))
+    counts = view.groupby(["current_team_id", "current_team"]).agg(players=("id", "count")).reset_index()
+    out = []
+    for r in counts.itertuples(index=False):
+        division = known.get(int(r.current_team_id))
+        if not in_scope(division, scope) or (league and (division is None or division.league != league.upper())):
+            continue
+        out.append({"team_id": int(r.current_team_id), "team": r.current_team, "players": int(r.players),
+                    "league": division.league if division else None, "tier": division.tier if division else None})
+    return sorted(out, key=lambda t: (t["league"] or "", t["team"] or ""))
 
 
 @router.get("/teams/{team_id}")

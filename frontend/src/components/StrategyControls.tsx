@@ -162,6 +162,10 @@ function StrategyRowView({ s }: { s: StrategyRow }) {
         {s.bet_style === 'multi' && !s.target_odds && (
           <NumberField label="Legs" value={s.multi_legs} step={1} onSave={(v) => update.mutate({ multi_legs: v })} />
         )}
+        {s.bet_style === 'multi' && (
+          <NumberField label="Each leg: min value" value={Math.round((s.leg_min_edge ?? 0) * 1000) / 10} step={1} suffix="%"
+            onSave={(v) => update.mutate({ leg_min_edge: v / 100 })} />
+        )}
         <div>
           <div className="mb-1 text-xs text-zinc-500 dark:text-zinc-400">Stake size</div>
           <Segmented value={s.kind} onChange={(v) => update.mutate({ kind: v })} options={[
