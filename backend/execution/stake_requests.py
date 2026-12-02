@@ -15,7 +15,9 @@ from typing import Any
 
 from backend.core.settings import cfg
 
-_AMOUNT = re.compile(r"^amount$|stake|betAmount", re.I)
+# Whole field names only: Stake's multi request also has a true/false "stakeShieldEnabled" switch, which a
+# loose "stake" match used to overwrite with the stake amount (Stake then refused every multi, 2026-12-02).
+_AMOUNT = re.compile(r"^(amount|stake|betAmount|stakeAmount)$", re.I)
 _CURRENCY = re.compile(r"^currency$", re.I)
 _OUTCOME_LIST = re.compile(r"^outcomeIds$", re.I)
 _OUTCOME_ONE = re.compile(r"^outcomeId$", re.I)
@@ -98,7 +100,8 @@ def build_bet_variables(sample: dict[str, Any], outcome_id: str | list[str], amo
                         raise TemplateError("This bet request takes one outcome; learn a multi bet first.")
                     node[key] = outcome_ids[0]
                     replaced.add("outcome")
-                elif _AMOUNT.search(key) and isinstance(value, int | float):
+                elif _AMOUNT.search(key) and isinstance(value, int | float) and not isinstance(value, bool):
+                    # (True/False count as numbers in Python: a switch must never become an amount)
                     node[key] = amount
                     replaced.add("amount")
                 elif _CURRENCY.search(key) and isinstance(value, str):

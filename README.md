@@ -486,6 +486,12 @@ source (news channels, fan pages, blogs), because relying on ESPN alone biases i
   multi"). Created **on, in paper mode**; going real (Approve or Auto) is the owner's switch on Overview, needs the
   Stake helper running and Stake prices for every leg (market-average prices can't be bet).
 - Tests: `tests/test_team_scope.py`, `tests/test_value_multi.py`.
+- **Fixed 2026-12-02: Stake refused every automatic multi** ("Variable $stakeShieldEnabled got invalid value 1").
+  Stake's multi request has a true/false `stakeShieldEnabled` switch; the bet-request builder matched any field name
+  containing "stake" as the amount (and Python counts True/False as numbers), so it sent the stake (1) there. Amount
+  fields are now matched by whole name only and switches are never replaced (`backend/execution/stake_requests.py`,
+  test `test_multi_keeps_stake_shield_switch_off`). The two failed ₹1 orders (#7, #8) placed nothing and their
+  strategy bets are voided by the next cycle.
 
 ### Next steps (in order)
 0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.6**, loaded from
