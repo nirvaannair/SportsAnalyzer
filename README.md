@@ -492,6 +492,15 @@ source (news channels, fan pages, blogs), because relying on ESPN alone biases i
   fields are now matched by whole name only and switches are never replaced (`backend/execution/stake_requests.py`,
   test `test_multi_keeps_stake_shield_switch_off`). The two failed ₹1 orders (#7, #8) placed nothing and their
   strategy bets are voided by the next cycle.
+- **Only open markets on the very match we analysed** (owner's request, 2026-12-02; `backend/execution/bettable.py`,
+  `[strategies.real]`): a Stake price is used only if the outcome is open on Stake, refreshed in the last
+  `price_max_age_minutes` (real money; paper keeps `stake_price_max_age_hours`), the fixture hasn't kicked off, Stake's
+  kick-off matches ours (`kickoff_tolerance_minutes`; same day if ours is unknown), same league, Stake's home and away
+  teams match ours by name (home to home, so a swapped or wrong link can't bet the wrong side), and both teams play in
+  `team_scope` divisions this season in this match's league. Checked when a slip is built (the Autopilot notes say
+  how many prices were skipped and why) and **again right before the helper sends a real bet**: a failing order is
+  blocked ("Not sent: ...") and its strategy bet voided. First check: 216 Stake prices on 72 matches pass; only
+  Montpellier v Nantes is skipped (Stake: Fri 19:00, ours: Sat 13:00). Tests: `tests/test_bettable.py`.
 
 ### Next steps (in order)
 0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.6**, loaded from

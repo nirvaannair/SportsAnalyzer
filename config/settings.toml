@@ -1424,7 +1424,9 @@ calibration_min_count = 20
 min_stake = 1.0                 # ₹, Stake's smallest INR bet we use
 min_minutes_before_kickoff = 10
 lookahead_days = 4
-stake_price_max_age_hours = 6
+stake_price_max_age_hours = 6    # paper trading and the Value bets page
+# Real money: a Stake price is only bet if it passes every check in backend/execution/bettable.py, when the
+# slip is built and again right before the helper sends it.
 default_model = "blend"
 
 # Multi bets ("Bet type: multi" on a strategy). With a target-odds value the app searches every
@@ -1434,6 +1436,11 @@ default_model = "blend"
 [autopilot]
 history_cycles = 96             # cycles kept (96 x 15 min = one day)
 orders_shown = 40               # latest real orders listed
+
+[strategies.real]
+price_max_age_minutes = 45      # the Stake price must have been refreshed this recently (helper: every 20 min)
+kickoff_tolerance_minutes = 180 # Stake's kick-off must be this close to ours (when we know ours)
+team_scope = "tracked"          # both teams must play in these divisions this season ([teams.scopes])
 
 [strategies.multi]
 target_tolerance = 0.15         # accept total odds within ±15% of the target (5 -> 4.25 to 5.75)
