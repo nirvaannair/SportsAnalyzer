@@ -249,6 +249,17 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
 - **Start at log-on (installed 2026-11-26, task "SportsAnalyzer", 60 s delay; since 2026-11-29 it runs `start.ps1 -Unattended`: waits up to 10 min for Docker, retries 3 times, logs to `data/logs/autostart.log`, never waits for Enter. The first version failed on 2026-11-29 because Docker Desktop was still starting):** `powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1` creates a
   Windows log-on task that runs Start SportsAnalyzer.cmd (`-Remove` deletes it). With it, the app runs with no one
   touching it: scraping, collectors, news, predictions, mock bets, learning and retraining all happen on their own.
+  **The task runs Windows PowerShell 5.1, not PowerShell 7.** In 5.1, with `$ErrorActionPreference = 'Stop'`, a
+  program whose error output is redirected (`docker info *> $null` while Docker Desktop starts) stops the whole
+  script. That made every log-on fail from 2026-11-30 to 2026-12-02. So `start.ps1` runs programs through two helpers
+  that only look at the exit code: `Quiet` (silent, through `cmd /c`, used for `docker info` and `taskkill`) and
+  `Run` (shows output, used for `docker compose`, `alembic` and `npm ci`). Any other unexpected error goes through
+  `Fail`, so it is logged and retried. **Test changes to `start.ps1` with
+  `powershell.exe -NoProfile -ExecutionPolicy Bypass -File start.ps1 -Unattended`, not with pwsh.** On 2026-12-02 this
+  was tested under 5.1 with a stand-in `docker` that failed like a starting Docker Desktop for its first 5 calls. The
+  old script died at once and the fixed one waited, then brought everything up. A real cold start (Docker Desktop
+  quit first) wasn't run because a 2-year ESPN backfill was scraping. The next log-on is that test: check
+  `data/logs/autostart.log`.
 
 - **Training run #5 (2026-11-26, first with auto data selection, 44,091 matches, 39,860 training rows, 132 features).**
   Selection test on 2024/25 onwards (baseline log loss 1.01772): **news kept** (−0.00048), players dropped (+0.00022),
@@ -453,9 +464,9 @@ source (news channels, fan pages, blogs), because relying on ESPN alone biases i
   ones at the next retrain (weekly, automatic; auto-selection keeps the news group only if it lowers log loss, and
   with ~2 weeks of news history it may not yet).
 - Tests: `tests/test_news_availability.py`, `tests/test_news_sources.py`.
-- **Not fixed here (separate task):** the log-on autostart has failed every day since 2026-11-30: `start.ps1` line 71
-  (`docker info *> $null`) is fatal in Windows PowerShell 5.1 while Docker Desktop is still starting. Started by hand
-  on 2026-12-02.
+- **Log-on autostart fixed (2026-12-02, separate PR):** it had failed every day since 2026-11-30 because the task runs
+  Windows PowerShell 5.1, where `docker info *> $null` (start.ps1) stops the whole script while Docker Desktop is still
+  starting, before it can start Docker and wait, and the retries never ran. See "Start at log-on" above.
 
 ### Team scope filter, player-to-club map, Value multi strategy (2026-12-02, later)
 - **Team scope filter** (`backend/team_scope.py`, `[teams]` in settings): a club's division = the tracked league it
