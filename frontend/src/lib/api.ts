@@ -177,7 +177,7 @@ export type SlipLeg = {
 }
 export type SlipPreview = {
   strategy: StrategyRow; analysed: number; priced: number; candidates: number; available: number; notes: string[]
-  target_window: [number, number] | null
+  target_window: [number, number] | null; skipped: string | null; made_at: string; target_odds: number | null
   bets: { type: 'single' | 'multi'; legs: SlipLeg[]; price: number; p: number; edge: number; stake: number; returns: number }[]
 }
 export type AnalysisMetric = {

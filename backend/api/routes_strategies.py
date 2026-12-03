@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
@@ -12,7 +13,7 @@ from sqlalchemy.orm import aliased
 from backend.core.leagues import LEAGUES_BY_CODE
 from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
-from backend.database.models import AppSetting, Match, StakeOrder, Strategy, StrategyBet, Team
+from backend.database.models import AppSetting, Match, ModelRun, StakeOrder, Strategy, StrategyBet, Team
 from backend.execution.guardrails import Limits
 from backend.strategies.core import MARKETS, ladder_simulation, ladder_table
 from backend.strategies.engine import ladder_stake, plan, run_cycle, stake_wallet, strategy_bankroll
@@ -36,6 +37,7 @@ async def _ensure_defaults(session) -> None:
     if not missing:
         return
     for d in missing:
+        d.setdefault("model", cfg("strategies.default_model"))
         session.add(Strategy(**{"mode": "paper", "enabled": False, "markets": ["1x2", "ou25", "btts"], "leagues": [],
                                 **cfg("strategies.starter_defaults"), **d}))
     await session.commit()
@@ -67,6 +69,7 @@ async def list_strategies(include_archived: bool = False) -> list[dict[str, Any]
 
 class StrategyFields(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=80)
+    model: str | None = Field(None, min_length=1, max_length=32)  # which model's chances it bets with
     kind: Literal["flat", "kelly", "compound"] | None = None  # how stakes are sized (also for multis)
     starting_bet: float | None = Field(None, ge=1)  # compound ladder
     archived: bool | None = None
@@ -111,12 +114,23 @@ def _validate(fields: StrategyFields, current_mode: str | None) -> dict[str, Any
     return values
 
 
+async def _check_model(session, model: str | None) -> None:
+    """A strategy can only bet with a model that makes live predictions."""
+    if model is None:
+        return
+    live = set((await session.execute(select(ModelRun.model).where(ModelRun.kind == "live"))).scalars())
+    if model not in live:
+        raise HTTPException(400, f"Model must be one that predicts upcoming matches: {', '.join(sorted(live))}")
+
+
 @router.post("")
 async def create_strategy(fields: StrategyFields) -> dict[str, Any]:
     values = _validate(fields, None)
     if not values.get("name") or not values.get("kind") or not values.get("bankroll_start"):
         raise HTTPException(400, "name, kind and bankroll_start are required")
     async with AsyncSessionFactory() as session:
+        await _check_model(session, fields.model)
+        values.setdefault("model", cfg("strategies.default_model"))
         if (await session.execute(select(Strategy.id).where(Strategy.name == values["name"]))).first():
             raise HTTPException(409, "A strategy with that name exists")
         strategy = Strategy(**{"mode": "paper", "enabled": False, **values})
@@ -132,6 +146,7 @@ async def update_strategy(strategy_id: int, fields: StrategyFields) -> dict[str,
         if strategy is None:
             raise HTTPException(404, "Strategy not found")
         values = _validate(fields, strategy.mode)
+        await _check_model(session, fields.model)
         if fields.target_odds == 0:
             strategy.target_odds = None
         for key, value in values.items():
@@ -278,6 +293,8 @@ async def preview(strategy_id: int) -> dict[str, Any]:
     tol = cfg("strategies.multi.target_tolerance")
     return {"strategy": _json(strategy), "analysed": planned["analysed"], "priced": planned["priced"],
             "candidates": planned["candidates"], "available": planned["available"], "notes": planned["notes"],
+            "skipped": planned["skipped"], "made_at": datetime.now(UTC).isoformat(),
+            "target_odds": strategy.target_odds if strategy.bet_style == "multi" else None,
             "target_window": [round(strategy.target_odds * (1 - tol), 2), round(strategy.target_odds * (1 + tol), 2)]
             if strategy.bet_style == "multi" and strategy.target_odds else None,
             "bets": bets}

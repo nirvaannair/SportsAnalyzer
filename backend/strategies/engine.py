@@ -269,6 +269,19 @@ def _no_multi_note(strategy: Strategy) -> str:
     return f"no {strategy.multi_legs}-leg combination with {strategy.min_edge:.0%} value{legs}"
 
 
+async def _waiting_note(session: AsyncSession, strategy: Strategy) -> str:
+    """Why a ladder isn't betting: which bet it waits for and when that bet's last match kicks off."""
+    bet = (await session.execute(select(StrategyBet).where(
+        StrategyBet.strategy_id == strategy.id, StrategyBet.status == "open").order_by(StrategyBet.id))).scalars().first()
+    if bet is None:
+        return "waiting for the last bet's result (the ladder bets one step at a time)"
+    ids = [leg["match_id"] for leg in bet.legs or []] or [bet.match_id]
+    matches = (await session.execute(select(Match).where(Match.id.in_(ids)))).scalars().all()
+    times = [m.kickoff_at or datetime.combine(m.match_date, datetime.min.time(), tzinfo=UTC) for m in matches]
+    when = f", last match {max(times):%a %d %b}" if times else ""
+    return f"waiting for bet #{bet.id} to finish{when} (the ladder bets one step at a time)"
+
+
 async def plan(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
     """What the strategy would bet right now (nothing is saved): singles or one multi slip, with stakes
     sized from the current pot, so compounding applies to multis exactly as to singles."""
@@ -282,12 +295,12 @@ async def plan(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
     candidates = gathered["candidates"]
     cap = min(strategy.max_stake, limits.max_bet) if real else strategy.max_stake
     out: dict[str, Any] = {"real": real, "available": bank.available, "analysed": gathered["analysed"],
-                           "priced": gathered["priced"], "candidates": len(candidates), "bets": [], "notes": []}
+                           "priced": gathered["priced"], "candidates": len(candidates), "bets": [], "notes": [],
+                           "skipped": None}
     from backend.execution.bettable import describe
 
-    skipped = describe(gathered["rejected"])
-    if skipped and real:
-        out["notes"].append(skipped)
+    # Side information, not the reason for (not) betting: shown after the reason.
+    out["skipped"] = describe(gathered["rejected"]) if real else None
     if real:  # never more than is actually in the Stake wallet
         wallet = await stake_wallet(session)
         if wallet is not None:
@@ -296,7 +309,7 @@ async def plan(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
     ladder = strategy.kind == "compound"
     if ladder:
         if bank.open_stakes > 0:
-            out["notes"].append("waiting for the last bet's result (the ladder moves one step at a time)")
+            out["notes"].append(await _waiting_note(session, strategy))
             return out
         wanted = await ladder_stake(session, strategy)
         out["ladder_stake"] = wanted
@@ -350,6 +363,8 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
         return {"created": 0, "skipped": "disabled" if not strategy.enabled or strategy.archived else "paused"}
     planned = await plan(session, strategy)
     real, notes, created = planned["real"], list(planned["notes"]), 0
+    if not planned["bets"] and not notes and not planned["candidates"]:
+        notes.append("no selection passed its filters (value, price and chance limits)")
     decisions: list[dict[str, Any]] = []  # what it chose and what became of it (Autopilot page)
     for item in planned["bets"]:
         stake = item["stake"]
@@ -392,7 +407,8 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
         created += 1
     await session.flush()
     return {"created": created, "candidates": planned["candidates"], "analysed": planned["analysed"],
-            "priced": planned["priced"], "notes": notes, "decisions": decisions}
+            "priced": planned["priced"], "notes": notes, "skipped_prices": planned["skipped"],
+            "decisions": decisions}
 
 
 async def apply_drawdown_stop(session: AsyncSession, strategy: Strategy) -> bool:
