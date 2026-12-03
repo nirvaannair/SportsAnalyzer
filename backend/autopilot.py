@@ -34,10 +34,14 @@ def _reason(result: dict[str, Any]) -> str:
         return f"Made {result['created']} bet{'s' if result['created'] > 1 else ''}."
     notes = result.get("notes") or []
     if notes:
-        return "No bet: " + "; ".join(notes) + "."
-    if not result.get("candidates"):
-        return "No bet: no selection passed its filters (value, price and chance limits)."
-    return "No bet this cycle."
+        text = "No bet: " + "; ".join(notes) + "."
+    elif not result.get("candidates"):
+        text = "No bet: no selection passed its filters (value, price and chance limits)."
+    else:
+        text = "No bet this cycle."
+    # Stake prices that failed the checks are a side note, never the reason itself.
+    skipped = result.get("skipped_prices")
+    return f"{text} (Also: {skipped}.)" if skipped else text
 
 
 async def record(session: AsyncSession, report: dict[str, Any], trigger: str) -> None:

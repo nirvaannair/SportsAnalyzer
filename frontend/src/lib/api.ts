@@ -177,7 +177,7 @@ export type SlipLeg = {
 }
 export type SlipPreview = {
   strategy: StrategyRow; analysed: number; priced: number; candidates: number; available: number; notes: string[]
-  target_window: [number, number] | null
+  target_window: [number, number] | null; skipped: string | null; made_at: string; target_odds: number | null
   bets: { type: 'single' | 'multi'; legs: SlipLeg[]; price: number; p: number; edge: number; stake: number; returns: number }[]
 }
 export type AnalysisMetric = {
@@ -330,6 +330,7 @@ export type ForwardModel = {
   rolling: { t: string; logloss: number; accuracy: number }[]
   calibration: { bucket: string; predicted: number; observed: number; count: number }[]
   correction: { temperature: number; n: number; logloss_before: number; logloss_after: number; active: boolean } | null
+  logloss_market_matches: number | null
 }
 export type ForwardPredictionRow = {
   id: number; model: string; league: string; kickoff_at: string; home: string; away: string
@@ -359,7 +360,7 @@ export type TrainingRun = {
   results: {
     data?: { matches: number; training_rows: number; features: number; upcoming: number }
     ml_ensemble?: { variants: Record<string, TrainingScore> }
-    feature_selection?: { baseline: number; first_season: number; groups: Record<string, { logloss: number; gain: number; kept: boolean }> }
+    feature_selection?: { baseline: number; first_season: number; min_coverage?: number; groups: Record<string, { logloss: number | null; gain: number | null; kept: boolean; coverage?: number; why?: string }> }
   } & Record<string, {
     variants?: Record<string, TrainingScore>
     leagues?: Record<string, TrainingLeague>
@@ -481,7 +482,7 @@ export const api = {
     patch<{ effective: Record<string, unknown>; defaults: Record<string, unknown>; overrides: Record<string, unknown>; restart_sections: string[] }>('/api/settings', { values }),
   resetSettings: (section: string) =>
     post<{ effective: Record<string, unknown>; defaults: Record<string, unknown>; overrides: Record<string, unknown>; restart_sections: string[] }>(`/api/settings/reset?section=${encodeURIComponent(section)}`),
-  forwardSummary: () => request<{ models: ForwardModel[]; calibration_min_matches: number; first_prediction: string | null }>('/api/forward/summary'),
+  forwardSummary: () => request<{ models: ForwardModel[]; market: { logloss: number; n: number } | null; calibration_min_matches: number; min_bets_for_roi: number; first_prediction: string | null }>('/api/forward/summary'),
   forwardPredictions: (model: string, status: 'open' | 'settled') =>
     request<ForwardPredictionRow[]>(`/api/forward/predictions?model=${encodeURIComponent(model)}&status=${status}`),
   trainingInfo: () => request<TrainingInfo>('/api/training/info'),

@@ -1298,6 +1298,8 @@ league_switch_min_rows = 200    # "auto" only switches a league to its own model
 auto_select = true
 auto_select_seasons = 3         # seasons used for the quick test
 auto_select_min_gain = 0.0003   # log-loss improvement a group must bring to be kept
+auto_select_min_coverage = 0.2  # share of the tested matches that must have the group's data; below it
+                                # the group is left out untested (a gain on mostly blank data is chance)
 retrain_every_days = 7          # the app retrains itself this often (0 = never automatically)
 retrain_after_new_results = 200 # ... or sooner, once this many matches have finished since the last run (0 = off)
 # Extra input groups you can switch on per training run (Training page). Off = blanked, as if never seen.
@@ -1432,7 +1434,10 @@ lookahead_days = 4
 stake_price_max_age_hours = 6    # paper trading and the Value bets page
 # Real money: a Stake price is only bet if it passes every check in backend/execution/bettable.py, when the
 # slip is built and again right before the helper sends it.
-default_model = "blend"
+# The model new strategies bet with and the Matches / Value bets / Forward test pages show first. ML ensemble
+# (average of XGBoost auto and neural net auto) has the lowest backtest log loss on 1X2, Over/Under 2.5 and BTTS
+# (31,884 matches, 2018/19 on). Each strategy can pick its own model on the Overview page.
+default_model = "ml_ensemble"
 
 # Multi bets ("Bet type: multi" on a strategy). With a target-odds value the app searches every
 # analysed upcoming match for the slip whose total odds land near the target and that the models
@@ -1862,6 +1867,7 @@ value_min_edge = 0.05           # a "value" mock bet needs p × price − 1 at l
 calibration_min_matches = 200   # settled matches before a model's learned correction is used
 temperature_bounds = [0.6, 1.8] # how far the correction may soften (>1) or sharpen (<1) a model
 rolling_window = 100            # matches in the rolling accuracy line on the Forward test page
+min_bets_for_roi = 200          # below this many priced mock bets the page marks an ROI as too early to trust
 
 # ---------------------------------------------------------------------------------------------
 # Every leg of every bet, with its own result (backend/bet_results.py, table bet_legs)

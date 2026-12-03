@@ -37,7 +37,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-03, API-Football xG first, player stats on hold)
+## Project handover (last updated 2026-12-03, plain-English pages, ML ensemble as the betting model, API-Football xG first)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -555,6 +555,32 @@ the ML system.
   finished since the last run (still weekly otherwise).
 - Tests: `tests/test_bet_results.py` (Stake words, reconciliation, mismatch, manual orders, summary, Settled-list
   repair, correction fit/shrinkage/CV, odds firewall, strategies betting with the corrected chance, retrain trigger).
+
+### Plain-English pages, ML ensemble bets, honest data checks (2026-12-03, later)
+Owner's questions: what the Value multi card means, which model bets, what training uses, what the forward test shows.
+- **Strategy card** (Overview): one plain sentence says the whole strategy (what it bets, which model, chance and value
+  limits, how the stake moves, real or pretend money and the .env cap); every field has a hover explanation (?);
+  "edge" is called "value" everywhere ("Min value (whole slip)", "Each match: min value"); the hidden per-match odds
+  limits (Min/Max odds per match) are editable; the duplicate Starting bet is gone; a note says when the .env ₹ limit
+  overrides Max stake. **Model picker** per strategy (`model` in `PATCH /api/strategies/{id}`, only models with live
+  predictions; new strategies get `strategies.default_model`).
+- **Preview bets** shows the time and target it was made for, and hides itself when any setting has changed since
+  (the owner saw "8.5–11.5" after changing the target from 10 to 20: an old preview, not a betting bug).
+- **"Nothing to bet" reasons:** the real reason comes first ("waiting for bet #16 to finish, last match Sat 06 Dec");
+  Stake prices that failed the bettable checks are a side note ("Also: …", `skipped_prices` in the cycle report).
+- **Default model is now `ml_ensemble`** (`strategies.default_model`): lowest backtest log loss on 1X2 (1.0208 vs blend
+  1.0244), O/U 2.5 and BTTS over 31,884 matches. Matches, Value bets and Forward test show it first; the live
+  strategies were switched to it. The Models page marks the model(s) placing bets ("betting", "Bets for: …").
+- **Training data check:** "Let the training decide" now first measures what share of the tested matches have each
+  group's data and only tests groups above `training.auto_select_min_coverage` (20%). Run #5 had kept news on a
+  0.0005 gain when under 1% of 2024/25–2025/26 matches had any news (chance). The Training page shows the share per
+  group, and the guide says what the models learn from and that bets are not training rows.
+- **Forward test:** a bookmakers row (margin-removed prices, comparison only) on the same settled matches, with each
+  model's log loss on exactly those matches ("Same matches"); ROI shows how many bets it rests on and is grey below
+  `forward.min_bets_for_roi` (200); the correction reads "too timid / too confident" with what it will do.
+- Found in passing (separate session, branch `claude/heuristic-wu-23432e`): API-Football had collected 0 xG
+  (`fixture_statistics`) and 310 unparsed player-stat responses; the queue order is being fixed there.
+- Tests: `tests/test_explained_pages.py`, `tests/test_autopilot.py`.
 
 ### Next steps (in order)
 0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.6**, loaded from

@@ -4,26 +4,11 @@ import { useState } from 'react'
 import { Guide, type GuideItem } from '../components/Guide'
 import { Badge, Card, CardHeader, EmptyState, PageHeader } from '../components/ui'
 import { api, type ModelSummary } from '../lib/api'
+import { MODEL_ABOUT, MODEL_LABEL } from '../lib/models'
 import { setting } from '../lib/settings'
 
-const LABEL: Record<string, string> = {
-  elo: 'Elo', dixon_coles: 'Dixon-Coles', blend: 'Blend (Elo + Dixon-Coles)',
-  xgb: 'XGBoost · global', xgb_league: 'XGBoost · per league', xgb_auto: 'XGBoost · auto',
-  nn: 'Neural net · global', nn_league: 'Neural net · per league', nn_auto: 'Neural net · auto',
-  ml_ensemble: 'ML ensemble',
-}
-const ABOUT: Record<string, string> = {
-  elo: 'One rating per team, updated after every match. Predicts home/draw/away from the rating gap.',
-  dixon_coles: 'Attack and defence strength per team, recent matches weighted more. Gives every scoreline, so also Over/Under 2.5 and BTTS.',
-  blend: 'Average of the Elo and Dixon-Coles home/draw/away probabilities; goal markets from Dixon-Coles.',
-  xgb: 'Gradient-boosted trees on form, ratings, shots, rest and head-to-head features; one model for all leagues.',
-  xgb_league: 'The global XGBoost model with extra trees fine-tuned on each league.',
-  xgb_auto: 'Per league, whichever of global / per-league XGBoost did better in earlier seasons.',
-  nn: 'Residual neural net with a head per market, trained on all leagues.',
-  nn_league: 'The global neural net fine-tuned on each league.',
-  nn_auto: 'Per league, whichever of global / per-league neural net did better in earlier seasons.',
-  ml_ensemble: 'Average of XGBoost auto and neural net auto.',
-}
+const LABEL = MODEL_LABEL
+const ABOUT = MODEL_ABOUT
 
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`
 const num = (v: number | undefined, d = 4) => (v === undefined ? '—' : v.toFixed(d))
@@ -71,8 +56,9 @@ function CalibrationChart({ data }: { data: ModelSummary['metrics']['calibration
   )
 }
 
-function Row({ label, sub, s, ou, btts, n, muted }: {
+function Row({ label, sub, s, ou, btts, n, muted, betting }: {
   label: string
+  betting?: boolean
   sub?: string
   s: ModelSummary['metrics']['1x2']
   ou?: number
@@ -83,7 +69,7 @@ function Row({ label, sub, s, ou, btts, n, muted }: {
   return (
     <tr className={muted ? 'text-zinc-500 dark:text-zinc-400' : ''}>
       <td className="px-5 py-3">
-        <div className={muted ? '' : 'font-medium'}>{label}</div>
+        <div className={muted ? '' : 'font-medium'}>{label}{betting && <span className="ml-2 align-middle"><Badge tone="warn">betting</Badge></span>}</div>
         {sub && <div className="text-xs text-zinc-500 dark:text-zinc-400">{sub}</div>}
       </td>
       <td className="tabular px-3 py-3 text-right">{n?.toLocaleString('en-IN') ?? ''}</td>
@@ -146,7 +132,15 @@ function ModelsGuide({ list, current }: { list: ModelSummary[]; current?: ModelS
 
 export default function Models() {
   const models = useQuery({ queryKey: ['models'], queryFn: api.models })
+  const strategies = useQuery({ queryKey: ['strategies'], queryFn: api.strategies })
   const list = models.data ?? []
+  const betting = (model: string) => (strategies.data ?? []).filter((s) => s.enabled && s.model === model).map((s) => s.name)
+  const subLine = (m: ModelSummary) => {
+    const parts = []
+    if (betting(m.model).length) parts.push(`Bets for: ${betting(m.model).join(', ')}`)
+    if (m.default) parts.push('Shown first on Matches, Value bets and Forward test')
+    return parts.join(' · ') || undefined
+  }
   const [selected, setSelected] = useState<string | null>(null)
   const current = list.find((m) => m.model === (selected ?? list.find((x) => x.default)?.model ?? list[0]?.model))
 
@@ -189,7 +183,7 @@ export default function Models() {
             </thead>
             <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
               {list.map((m) => (
-                <Row key={m.model} label={LABEL[m.model] ?? m.model} sub={m.default ? 'Shown on the Matches page' : undefined}
+                <Row key={m.model} label={LABEL[m.model] ?? m.model} sub={subLine(m)} betting={betting(m.model).length > 0}
                      s={m.metrics['1x2']} ou={m.metrics.ou25_logloss} btts={m.metrics.btts_logloss} n={m.metrics.n} />
               ))}
               {ref && (

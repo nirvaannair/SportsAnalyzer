@@ -185,15 +185,36 @@ def select_feature_groups(all_feats: pd.DataFrame, report: Any) -> tuple[dict[st
         return float(logloss_1x2(p, p["y_1x2"]).mean())
 
     baseline = score({}, "without extra groups")
-    tested = {"baseline": round(baseline, 5), "first_season": first, "groups": {}}
+    tested = {"baseline": round(baseline, 5), "first_season": first, "groups": {},
+              "min_coverage": cfg("training.auto_select_min_coverage")}
     chosen = {}
     for group in FEATURE_GROUPS:
+        share = group_coverage(all_feats, group, first)
+        if share < cfg("training.auto_select_min_coverage"):
+            # Too few tested matches have this data: any difference would be chance, so don't test or keep it.
+            chosen[group] = False
+            tested["groups"][group] = {"logloss": None, "gain": None, "kept": False, "coverage": round(share, 4),
+                                       "why": "too little data"}
+            continue
         with_group = score({group: True}, f"with {group}")
         gain = baseline - with_group
         chosen[group] = gain >= cfg("training.auto_select_min_gain")
-        tested["groups"][group] = {"logloss": round(with_group, 5), "gain": round(gain, 5), "kept": chosen[group]}
+        tested["groups"][group] = {"logloss": round(with_group, 5), "gain": round(gain, 5), "kept": chosen[group],
+                                   "coverage": round(share, 4), "why": "helped" if chosen[group] else "did not help"}
     report.finish_model()
     return chosen, tested
+
+
+def group_coverage(feats: pd.DataFrame, group: str, first_season: int) -> float:
+    """Share of finished matches from `first_season` on that have any value in this input group."""
+    from backend.models.features import FEATURE_GROUPS
+    from backend.models.ml import training_rows
+
+    rows = training_rows(feats)
+    rows = rows[rows["season"] >= first_season]
+    if rows.empty:
+        return 0.0
+    return float(rows[list(FEATURE_GROUPS[group])].notna().any(axis=1).mean())
 
 
 async def _train(run_id: int, models: list[str], first_test_season: int, as_of: date,
