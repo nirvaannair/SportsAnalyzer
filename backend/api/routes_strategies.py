@@ -13,7 +13,15 @@ from sqlalchemy.orm import aliased
 from backend.core.leagues import LEAGUES_BY_CODE
 from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
-from backend.database.models import AppSetting, Match, ModelRun, StakeOrder, Strategy, StrategyBet, Team
+from backend.database.models import (
+    AppSetting,
+    Match,
+    ModelRun,
+    StakeOrder,
+    Strategy,
+    StrategyBet,
+    Team,
+)
 from backend.execution.guardrails import Limits
 from backend.strategies.core import MARKETS, ladder_simulation, ladder_table
 from backend.strategies.engine import ladder_stake, plan, run_cycle, stake_wallet, strategy_bankroll

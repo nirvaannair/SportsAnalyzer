@@ -38,12 +38,32 @@ async def _bets(session) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["prediction_id", "rule", "market", "selection", "price", "stake", "status", "profit"])
 
 
+async def _market_reference(session, preds: pd.DataFrame) -> tuple[dict[str, Any] | None, set[int]]:
+    """Comparison only (never a model input): how the bookmakers' own prices, margin removed, scored on the
+    settled forward-test matches that have all three home/draw/away prices."""
+    from backend.evaluation.metrics import load_prices, market_reference
+
+    ids = sorted({int(m) for m in preds.loc[preds["settled_at"].notna(), "match_id"]}) if not preds.empty else []
+    if not ids:
+        return None, set()
+    rows = (await session.execute(select(Match.id, Match.home_goals, Match.away_goals).where(Match.id.in_(ids)))).all()
+    results = pd.DataFrame(rows, columns=["match_id", "home_goals", "away_goals"]).dropna()
+    prices = await load_prices(session, ids)
+    reference = market_reference(prices, results)
+    if reference is None:
+        return None, set()
+    cols = ["1x2_home", "1x2_draw", "1x2_away"]
+    priced = set(int(m) for m in prices.dropna(subset=cols)["match_id"]) & set(int(m) for m in results["match_id"])
+    return {"logloss": reference["logloss"], "n": reference["n"]}, priced
+
+
 @router.get("/summary")
 async def summary() -> dict[str, Any]:
     async with AsyncSessionFactory() as session:
         preds = await _frame(session)
         bets = await _bets(session)
         calib = await forward.calibrations(session)
+        market, market_ids = await _market_reference(session, preds)
     window = cfg("forward.rolling_window")
     models = []
     for model, group in preds.groupby("model") if not preds.empty else []:
@@ -88,9 +108,13 @@ async def summary() -> dict[str, Any]:
             "by_league": [{"league": lg, "n": int(len(g)), "logloss": float(g["logloss"].mean()),
                            "accuracy": float(g["correct"].mean())} for lg, g in settled.groupby("league")],
             "rules": rules, "rolling": rolling, "calibration": calibration, "correction": calib.get(model),
+            # the same matches the bookmakers row is scored on, so the two can be compared
+            "logloss_market_matches": float(settled.loc[settled["match_id"].isin(market_ids), "logloss"].mean())
+            if market_ids and settled["match_id"].isin(market_ids).any() else None,
         })
     models.sort(key=lambda m: (m["logloss"] is None, m["logloss"] or 0))
-    return {"models": models, "calibration_min_matches": cfg("forward.calibration_min_matches"),
+    return {"models": models, "market": market, "calibration_min_matches": cfg("forward.calibration_min_matches"),
+            "min_bets_for_roi": cfg("forward.min_bets_for_roi"),
             "first_prediction": str(preds["kickoff_at"].min())[:10] if not preds.empty else None}
 
 
