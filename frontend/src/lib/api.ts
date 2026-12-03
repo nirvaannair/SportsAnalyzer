@@ -291,6 +291,7 @@ export type CollectorProvider = {
   needs_key: boolean; key_env: string | null; configured: boolean; plan_daily_limit: number | null
   enabled: boolean; daily_budget: number; used_today: number; errors_today: number; remaining_reported: number | null
   queue: Partial<Record<'pending' | 'done' | 'failed' | 'unavailable', number>>
+  on_hold: { kind: string; label: string; pending: number }[]
   paused_until: string | null; reason: string | null; last_at: string | null; last_task: string | null
   recent: { label: string; status: string; items: number | null; error: string | null; done_at: string }[]
 }

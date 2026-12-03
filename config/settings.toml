@@ -1225,6 +1225,7 @@ ignore = ["match retour", "retour en tete", "de retour en tete", "retour gagnant
 max_attempts = 3
 followup_priority = 50          # per-match requests run after league-level ones
 retry_after_seconds = 60        # back-off after "too many requests"
+insert_batch = 2000             # queue rows written per database statement (Postgres allows ~32k values each)
 forbidden_endpoint_words = ["odds", "bookmaker", "bets"]
 
 [collector.providers.api_football]
@@ -1234,9 +1235,12 @@ plan = "Free: 100 requests/day, 10/minute, seasons 2022–2024"
 seasons = [2024, 2023, 2022]    # seasons the free plan serves (newest first)
 # Per-match requests queued for every finished fixture, in priority order (lower runs first).
 # fixtures/statistics carries expected goals (xG); fixtures/players carries player stats.
+# Pending tasks are re-prioritised to these offsets at every daily plan, so a change here applies to
+# the whole queue. hold = true keeps a kind queued but never fetched: player stats are held until a
+# parser turns them into match_players rows (nothing reads them yet); set it to false to fetch them.
 followups = [
-  { kind = "fixture_statistics", endpoint = "fixtures/statistics", label = "Team stats + xG", priority_offset = 0 },
-  { kind = "fixture_players", endpoint = "fixtures/players", label = "Player stats", priority_offset = 10 },
+  { kind = "fixture_statistics", endpoint = "fixtures/statistics", label = "Team stats + xG", priority_offset = 0, hold = false },
+  { kind = "fixture_players", endpoint = "fixtures/players", label = "Player stats", priority_offset = 10, hold = true },
 ]
 min_interval_seconds = 7.0
 plan_daily_limit = 100
@@ -1244,7 +1248,7 @@ default_daily_budget = 90
 key_env = "API_FOOTBALL_API_KEY"
 key_header = "x-apisports-key"
 signup_url = "https://dashboard.api-football.com/register"
-collects = "Injuries per league and season, fixture lists, then per-match player stats (minutes, rating, shots, passes, duels) for every fixture, newest first."
+collects = "Injuries per league and season, fixture lists, then per-match team stats with expected goals (xG) for every fixture, newest first. Per-match player stats stay queued on hold until their parser exists."
 
 [collector.providers.football_data_org]
 label = "football-data.org"
