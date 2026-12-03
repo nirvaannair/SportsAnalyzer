@@ -159,7 +159,7 @@ export default function ForwardTest() {
                   <div className="text-xs text-zinc-500 dark:text-zinc-400">
                     {current.correction ? (
                       <>{correctionText(current.correction, minMatches)} On these {current.correction.n} matches that would
-                        improve its log loss from {num(current.correction.logloss_before)} to {num(current.correction.logloss_after)}
+                        improve its log loss from {num(current.correction.logloss_before)} to {num(current.correction.logloss_after)}{' '}
                         (dial value {current.correction.temperature.toFixed(2)}; 1 = no change).</>
                     ) : 'The correction is fitted once matches are settled.'}
                   </div>
