@@ -37,7 +37,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-03, plain-English pages and ML ensemble as the betting model)
+## Project handover (last updated 2026-12-03, plain-English pages, ML ensemble as the betting model, API-Football xG first)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -101,7 +101,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | Automation loop in the API: every 15 min settle + strategy bets; every 6 h fixtures + predictions | ✅ | `backend/automation.py` |
 | Betting upgrades: confidence band per strategy, multi strategies (2–6 legs), approval threshold, In-play card (estimated total payout), Your Stake bets with cash-out | ✅ built; **needs three Learn-mode captures** (learned and verified: 4 own bets, ₹254.98 potential payout shown) | `backend/strategies/core.py`, `backend/execution/orders.py`, `routes_stake.py`, extension v0.1.2 |
 | **Trained ML models**: XGBoost (CUDA) + residual neural net (PyTorch CUDA), each global + per-league fine-tuned + "auto" (best per league) + ensemble; Training page with live loss curves | ✅ (see "ML models" below) | `backend/models/features.py`, `backend/models/ml.py`, `backend/training.py`, Training page |
-| **Free-plan API collector**: on/off switch per provider, daily budgets, quota meters, persistent queue | ✅ running: API-Football (injuries, then xG + player stats per match, 90 requests/day), OpenLigaDB, TheSportsDB, football-data.org (key added 2026-11-26) | `backend/collector/`, Data sources page |
+| **Free-plan API collector**: on/off switch per provider, daily budgets, quota meters, persistent queue | ✅ running: API-Football (injuries, then xG per match, 90 requests/day; player stats queued on hold), OpenLigaDB, TheSportsDB, football-data.org (key added 2026-11-26) | `backend/collector/`, Data sources page |
 | Cross-league strength (European cups / domestic cups data) | ⏳ partly: ratings carry across divisions; Champions League matches now collected from football-data.org | |
 | Player pages + player impact model (with/without), per-club per-season stats, current clubs (lineups + football-data.org squad lists) | ✅ (player vs opponent style ⏳) | `backend/models/player_stats.py`, Players page |
 | 3D team style maps | ⏳ | |
@@ -155,7 +155,7 @@ Every response is stored untouched in `raw_provider_observations` first. Odds en
 
 | Provider | Free plan | Collects | Status |
 |---|---|---|---|
-| API-Football | 100/day, 10/min, seasons 2022–2024 | injuries per league-season, fixture lists, then **player stats per fixture** (3,788 queued for 2024/25 so far) | **on since 2026-11-26** (budget 90/day): injuries first, then xG (`fixtures/statistics`) and player stats per match |
+| API-Football | 100/day, 10/min, seasons 2022–2024 | injuries per league-season, fixture lists, then **team stats + xG per fixture** (11,580 queued, 2022/23 to 2024/25); player stats per fixture queued but **on hold** | **on since 2026-11-26** (budget 90/day): injuries first, then xG (`fixtures/statistics`); see "xG before player stats" below |
 | football-data.org | 10/min, 12 competitions incl. Champions League | squads, matches (cross-league via the CL) | **on since 2026-11-26** (key in `.env` as `FOOTBALL_DATA_API_KEY`; budget 450/day, 10/min). Euros 2026/27 returns 404 (no tournament), marked unavailable |
 | OpenLigaDB | free, no key | Bundesliga + 2. Bundesliga 2015 to now with goal minutes | on |
 | TheSportsDB | test key, ~30/min | team metadata | on |
@@ -226,6 +226,17 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
   **A/B test 2026-11-26** (XGBoost global, walk-forward 2020/21 to now, 24,311 matches): without team stats 1.0214,
   with 1.0220 (England, which has the stats: 1.0259 vs 1.0276). No gain yet, so it stays **off by default**; re-test once
   API-Football xG has been collected (switch the collector on).
+- **xG before player stats (fixed 2026-12-03):** until today every API-Football request went to `fixtures/players`
+  (310 done, which nothing parses) and **none** to `fixtures/statistics` (0 of 11,580; 0 rows with `af_expected_goals`).
+  Cause: 3,478 player-stats tasks queued before xG existed kept their old priority (50, no +10 offset), tied with the
+  2024/25 xG tasks (also 50) and won on their lower task id; queued tasks were never re-prioritised (`on conflict do
+  nothing`). Now `expand_followups` (every daily plan and after each fixture list) **re-prioritises still-pending
+  follow-ups to the current settings** (done tasks untouched), so a changed `priority_offset` applies to the whole queue;
+  the first plan after the restart repaired the stuck tasks. Each follow-up in
+  `collector.providers.api_football.followups` also has **`hold`**: `fixture_players` is `hold = true` (queued, never
+  fetched) until a `fixtures/players` → `match_players` parser exists; set it to `false` to fetch them. The Data sources
+  page shows "Player stats: N on hold". Quota use is unchanged (same 90/day budget, odds endpoints still refused).
+  Tests: `tests/test_collector.py`.
 - **Not used, on purpose:** Understat returns an error page to non-browser clients (that is blocking automated access;
   we don't disguise ourselves as a browser). Sofascore, WhoScored, Transfermarkt, FBref and Flashscore block or forbid
   automated collection. StatsBomb open data is allowed but covers few of our league-seasons; it can be added later.
@@ -592,6 +603,8 @@ Owner's questions: what the Value multi card means, which model bets, what train
    what-if** (add a player's impact rating to the expected XI and re-predict); player vs opponent style; then the
    **3D style maps**.
 5. **Parsers for the collected API data** (API-Football player stats and injuries, OpenLigaDB, football-data.org) and
+   (once the `fixtures/players` parser exists, set `hold = false` on `fixture_players` in settings so they are fetched;
+   once xG has collected for a few thousand matches, re-test the team-stats group)
    **injury/news spiders** (Scrapy) feeding availability features; then retrain from the Training page.
 6. Retrain, backtest, paper-trade; compare with the market; only then consider Auto mode with real money.
 

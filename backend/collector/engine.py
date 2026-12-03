@@ -24,7 +24,7 @@ from uuid import uuid4
 
 import httpx
 from dotenv import load_dotenv
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, literal_column, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -107,7 +107,9 @@ async def plan(session: AsyncSession) -> dict[str, int]:
             result = await session.execute(insert(CollectorTask).values(rows).on_conflict_do_nothing()
                                            .returning(CollectorTask.id))
             added[name] = len(result.all())
-    added["api_football_followups"] = await expand_followups(session)
+    followups = await expand_followups(session)
+    added["api_football_followups"] = followups["added"]
+    added["api_football_reprioritised"] = followups["reprioritised"]
     # Kinds that go stale (e.g. squad lists) are fetched again every refresh_days; a copy older than that
     # in the raw store doesn't count as collected.
     rules = [(name, kind, int(days)) for name, provider in PROVIDERS.items()
@@ -146,15 +148,35 @@ def finished_fixture_ids(payload: Any) -> list[tuple[str, int]]:
     return out
 
 
-async def expand_followups(session: AsyncSession) -> int:
-    """For every API-Football fixture list we hold, queue per-fixture player stats (newest season first)."""
+def followup_settings(provider: str) -> list[dict[str, Any]]:
+    """Per-fixture follow-up requests configured for a provider (only API-Football has them)."""
+    return list(cfg(f"collector.providers.{provider}").get("followups") or [])
+
+
+def held_kinds(provider: str) -> list[str]:
+    """Follow-up kinds the settings hold back (hold = true): they stay queued but are never fetched,
+    e.g. player stats until a parser reads them, so the daily quota goes to data the models use."""
+    return [follow["kind"] for follow in followup_settings(provider) if follow.get("hold")]
+
+
+def followup_priority(follow: dict[str, Any], season: int, newest_season: int) -> int:
+    """Lower runs first: every follow-up after league-level tasks, ordered by its offset, newest season first."""
+    return cfg("collector.followup_priority") + follow["priority_offset"] + max(0, newest_season - season)
+
+
+async def expand_followups(session: AsyncSession) -> dict[str, int]:
+    """For every API-Football fixture list we hold, queue per-fixture follow-ups (newest season first).
+
+    Tasks already in the queue are kept, but a still-pending one whose priority no longer matches the
+    settings is re-prioritised. Without that, tasks queued before a setting changed keep their old
+    order for ever (on 2026-12-03 player stats queued before xG existed still ran ahead of all xG).
+    """
     payloads = (await session.execute(
         select(RawProviderObservation.payload).where(
             RawProviderObservation.provider_name == "api_football",
             RawProviderObservation.endpoint == "fixtures",
             RawProviderObservation.status.in_(("stored", "success")))
     )).scalars().all()
-    followup_priority = cfg("collector.followup_priority")
     newest_season = max(cfg("collector.providers.api_football.seasons"))
     rows, seen = [], set()
     for payload in payloads:
@@ -162,18 +184,26 @@ async def expand_followups(session: AsyncSession) -> int:
             if fixture_id in seen:
                 continue
             seen.add(fixture_id)
-            for follow in cfg("collector.providers.api_football.followups"):
+            for follow in followup_settings("api_football"):
                 rows.append({"provider": "api_football", "kind": follow["kind"], "endpoint": follow["endpoint"],
                              "params": {"fixture": int(fixture_id)},
                              "label": f"{follow['label']}, fixture {fixture_id} ({season}/{(season + 1) % 100:02d})",
-                             "priority": followup_priority + follow["priority_offset"] + max(0, newest_season - season),
+                             "priority": followup_priority(follow, season, newest_season),
                              "status": "pending"})
-    added = 0
-    for start in range(0, len(rows), 2000):
-        result = await session.execute(insert(CollectorTask).values(rows[start:start + 2000])
-                                       .on_conflict_do_nothing().returning(CollectorTask.id))
-        added += len(result.all())
-    return added
+    counts = {"added": 0, "reprioritised": 0}
+    batch = cfg("collector.insert_batch")
+    for start in range(0, len(rows), batch):
+        statement = insert(CollectorTask).values(rows[start:start + batch])
+        statement = statement.on_conflict_do_update(
+            constraint="uq_collector_tasks_request",
+            set_={"priority": statement.excluded.priority},
+            where=(CollectorTask.status == "pending") & (CollectorTask.priority != statement.excluded.priority),
+        ).returning(literal_column("xmax = 0"))  # true = a new row, false = an existing one re-prioritised
+        for (inserted,) in (await session.execute(statement)).all():
+            counts["added" if inserted else "reprioritised"] += 1
+    if counts["reprioritised"]:
+        log.info("collector: re-prioritised %d pending API-Football follow-ups", counts["reprioritised"])
+    return counts
 
 
 # ---------------------------------------------------------------------------
@@ -352,6 +382,17 @@ def _next_utc_midnight() -> datetime:
     return datetime(now.year, now.month, now.day, tzinfo=UTC) + timedelta(days=1)
 
 
+async def next_task(session: AsyncSession, provider: str) -> CollectorTask | None:
+    """The provider's next pending request (lowest priority, then oldest), skipping kinds on hold."""
+    query = select(CollectorTask).where(CollectorTask.provider == provider, CollectorTask.status == "pending")
+    held = held_kinds(provider)
+    if held:
+        query = query.where(CollectorTask.kind.not_in(held))
+    return (await session.execute(
+        query.order_by(CollectorTask.priority, CollectorTask.id).limit(1).with_for_update(skip_locked=True)
+    )).scalar_one_or_none()
+
+
 async def tick(client: httpx.AsyncClient) -> int:
     """Run at most one request per provider whose turn it is. Returns how many ran."""
     ran = 0
@@ -374,12 +415,9 @@ async def tick(client: httpx.AsyncClient) -> int:
             if await used_today(session, name) >= budget:
                 runtime["paused_until"], runtime["reason"] = _next_utc_midnight(), "Daily budget used up"
                 continue
-            task = (await session.execute(
-                select(CollectorTask).where(CollectorTask.provider == name, CollectorTask.status == "pending")
-                .order_by(CollectorTask.priority, CollectorTask.id).limit(1).with_for_update(skip_locked=True)
-            )).scalar_one_or_none()
+            task = await next_task(session, name)
             if task is None:
-                runtime["reason"] = "Queue empty"
+                runtime["reason"] = "Queue empty" + (" (the rest is on hold in settings)" if held_kinds(name) else "")
                 continue
             outcome = await run_task(session, provider, task, client)
             await session.commit()
@@ -425,6 +463,16 @@ async def overview(session: AsyncSession) -> dict[str, Any]:
     by_provider: dict[str, dict[str, int]] = {}
     for provider, status, n in counts:
         by_provider.setdefault(provider, {})[status] = n
+    held_rows = (await session.execute(
+        select(CollectorTask.provider, CollectorTask.kind, func.count())
+        .where(CollectorTask.status == "pending").group_by(CollectorTask.provider, CollectorTask.kind)
+    )).all()
+    labels = {(name, f["kind"]): f["label"] for name in PROVIDERS for f in followup_settings(name)}
+    on_hold: dict[str, list[dict[str, Any]]] = {}
+    for provider, kind, n in held_rows:
+        if provider in PROVIDERS and kind in held_kinds(provider):
+            on_hold.setdefault(provider, []).append({"kind": kind, "label": labels.get((provider, kind), kind),
+                                                     "pending": n})
     usage = {row.provider: row for row in (await session.execute(
         select(ProviderUsage).where(ProviderUsage.day == utc_today()))).scalars().all()}
     providers = []
@@ -440,7 +488,7 @@ async def overview(session: AsyncSession) -> dict[str, Any]:
             "plan_daily_limit": p.plan_daily_limit, **state["providers"][name],
             "used_today": u.requests if u else 0, "errors_today": u.errors if u else 0,
             "remaining_reported": u.remaining_reported if u else None,
-            "queue": by_provider.get(name, {}),
+            "queue": by_provider.get(name, {}), "on_hold": on_hold.get(name, []),
             "paused_until": runtime.get("paused_until"), "reason": runtime.get("reason"),
             "last_at": runtime.get("last_at"), "last_task": runtime.get("last_task"),
             "recent": [{"label": t.label, "status": t.status, "items": t.items, "error": t.error, "done_at": t.done_at}

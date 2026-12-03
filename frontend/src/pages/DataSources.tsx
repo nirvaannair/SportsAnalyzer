@@ -47,6 +47,7 @@ function ProviderCard({ p, masterOn, onChange }: {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['collector'] }),
   })
   const q = p.queue
+  const held = p.on_hold.reduce((sum, h) => sum + h.pending, 0)
   const total = (q.pending ?? 0) + (q.done ?? 0) + (q.failed ?? 0) + (q.unavailable ?? 0)
   const running = masterOn && p.enabled && p.configured
   const paused = p.paused_until && new Date(p.paused_until) > new Date()
@@ -83,7 +84,12 @@ function ProviderCard({ p, masterOn, onChange }: {
           </div>
           <Meter used={q.done ?? 0} budget={total} />
           <div className="mt-1.5 flex flex-wrap gap-1.5 text-xs">
-            <Badge>{(q.pending ?? 0).toLocaleString('en-IN')} waiting</Badge>
+            <Badge>{((q.pending ?? 0) - held).toLocaleString('en-IN')} waiting</Badge>
+            {p.on_hold.map((h) => (
+              <span key={h.kind} title="Queued but not fetched: on hold in settings until a parser uses this data">
+                <Badge>{h.label}: {h.pending.toLocaleString('en-IN')} on hold</Badge>
+              </span>
+            ))}
             {(q.unavailable ?? 0) > 0 && <Badge>{q.unavailable} not in free plan</Badge>}
             {(q.failed ?? 0) > 0 && (
               <button onClick={() => retry.mutate()} className="inline-flex items-center gap-1 rounded-md bg-rose-50 px-2 py-0.5 font-medium text-rose-700 hover:bg-rose-100 dark:bg-rose-950 dark:text-rose-300">
@@ -189,7 +195,7 @@ export default function DataSources() {
         },
         {
           title: 'API-Football',
-          body: 'The richest source: injuries and per-match player stats. Its free plan allows 100 requests a day, so the queue takes weeks. That is expected and fine.',
+          body: 'The richest source: injuries and per-match team stats with expected goals (xG), which the models use. Its free plan allows 100 requests a day, so the queue takes weeks. That is expected and fine. Per-match player stats stay queued "on hold" until a parser reads them, so no requests are spent on data nothing uses yet.',
           verdict: af?.enabled && c?.enabled ? 'good' : 'medium',
           verdictLabel: af?.enabled && c?.enabled ? 'Collecting' : 'Off: switch on to start',
         },
