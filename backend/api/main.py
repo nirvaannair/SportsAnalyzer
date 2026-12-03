@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, text
 
 from backend.api.routes_analysis import router as analysis_router
+from backend.api.routes_bet_results import router as bet_results_router
 from backend.api.routes_collector import router as collector_router
 from backend.api.routes_data import router as data_router
 from backend.api.routes_forward import router as forward_router
@@ -74,6 +75,7 @@ app.include_router(settings_router)
 app.include_router(forward_router)
 app.include_router(analysis_router)
 app.include_router(value_router)
+app.include_router(bet_results_router)
 
 
 @app.middleware("http")

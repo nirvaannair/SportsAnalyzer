@@ -223,7 +223,7 @@ export type MatchAnalysis = {
 export type ValueRow = {
   match_id: number; league: string; league_name: string; home: string; away: string; kickoff_at: string | null
   date: string; market: string; selection: string; p: number; price: number; fair_price: number | null
-  edge: number; price_source: 'stake' | 'market_avg'
+  edge: number; price_source: 'stake' | 'market_avg'; p_raw?: number; edge_raw?: number
 }
 export type ValueBets = { model: string; analysed: number; priced: number; lookahead_days: number; rows: ValueRow[] }
 export type LedgerBet = {
@@ -231,7 +231,43 @@ export type LedgerBet = {
   market: string; selection: string; mode: string; p_model: number; price: number; price_source: string
   edge: number; stake: number; status: string; profit: number | null; order_status: string | null
   created_at: string; settled_at: string | null
-  legs: { match_id: number; market: string; selection: string; p: number; price: number; match: string | null; score: string | null }[] | null
+  legs: BetLegRow[]; leg_summary: Record<'won' | 'lost' | 'void' | 'open', number>
+  stake_result: string | null; stake_payout: number | null; mismatch: boolean
+}
+export type LegStatus = 'open' | 'won' | 'lost' | 'void'
+export type BetLegRow = {
+  id: number; label: string; strategy: string | null; strategy_bet_id: number | null; stake_order_id: number | null
+  leg_index: number; legs_total: number; mode: string; model: string | null; league: string | null
+  match_id: number | null; market: string | null; selection: string | null; p_model: number | null
+  p_used: number | null; price: number | null; status: LegStatus; our_result: string | null
+  stake_result: string | null; stake_status: string | null; mismatch: boolean; slip_status: string | null
+  score: string | null; kickoff_at: string | null; decided_at: string | null
+}
+export type ResultGroup = {
+  key: string; n: number; won: number; hit_rate: number; mean_p: number; expected: number; gap: number
+  z: number | null; unit_profit: number | null; roi: number | null; mean_p_corrected?: number; mean_p_used?: number
+}
+export type ResultsSummary = {
+  source: string
+  totals: { decided: number; won: number; lost: number; open: number; mismatches: number; with_model_chance: number
+    hit_rate: number | null; mean_p: number | null; mean_p_corrected: number | null }
+  groups: Partial<Record<'model' | 'strategy' | 'market' | 'league' | 'price_band' | 'prob_band' | 'mode', ResultGroup[]>>
+  slips: { strategy: string; money: 'real' | 'paper'; slips: number; open: number; won: number; lost: number; void: number
+    staked: number; profit: number; roi: number | null; mismatch: number }[]
+}
+export type PickScores = {
+  n: number; hit_rate: number; mean_p: number; mean_p_corrected: number; logloss_raw: number; logloss_corrected: number
+  brier_raw: number; brier_corrected: number; priced: number; profit_raw: number; kept: number; profit_kept: number
+}
+export type MapParams = { a: number; b: number; n: number }
+export type PickCalibration = {
+  active?: boolean; n_picks?: number; n_unique?: number; fitted_at?: string; sources?: Record<string, number>
+  pooled?: MapParams; markets?: Record<string, MapParams>; models?: Record<string, Record<string, MapParams>>
+  leagues?: Record<string, { u: number; n: number }>
+  cv?: { overall: PickScores; models: Record<string, PickScores>; markets: Record<string, PickScores> } | null
+  settings: { enabled: boolean; apply_to_strategies: boolean; min_picks: number }
+  value_min_edge: number
+  temperatures: Record<string, { temperature: number; n: number; active: boolean }>
 }
 export type Exposure = {
   real: { bets: number; stake: number; potential_payout: number; cashout_value: number }
@@ -376,6 +412,7 @@ export type ResultsStatus = {
 export type AutopilotLeg = {
   match_id: number; market: string; selection: string; p: number; price: number; price_source: string
   match: string; pick: string; kickoff_at: string | null; score: string | null
+  status?: LegStatus; our_result?: string | null; stake_result?: string | null; mismatch?: boolean
 }
 export type AutopilotDecision = {
   type: 'multi' | 'single'; legs: AutopilotLeg[]; price: number; p: number; edge: number; stake: number
@@ -390,6 +427,7 @@ export type AutopilotOrder = {
   id: number; created_at: string; source: string; strategy: string | null; kind: string; description: string
   amount: number; currency: string; status: string; status_detail: string | null; price: number | null
   legs: AutopilotLeg[] | null; bet_status: string | null; profit: number | null
+  stake_result: string | null; stake_payout: number | null; mismatch: boolean
 }
 export type AutopilotView = {
   log: { at: string; trigger: string; settled: number; strategies: AutopilotStrategy[] }[]
@@ -478,6 +516,11 @@ export const api = {
   matchNews: (id: number) => request<MatchNews>(`/api/matches/${id}/news`),
   ledger: (status = '') => request<LedgerBet[]>(`/api/strategies/bets?limit=200${status ? `&status=${status}` : ''}`),
   automation: () => request<Automation>('/api/strategies/automation'),
+  resultsSummary: (source: string) => request<ResultsSummary>(`/api/bet-results/summary?source=${source}`),
+  resultLegs: (q: { status?: string; money?: string }) =>
+    request<BetLegRow[]>(`/api/bet-results/legs?${new URLSearchParams(Object.entries(q).filter(([, v]) => v))}`),
+  pickCalibration: () => request<PickCalibration>('/api/bet-results/calibration'),
+  refreshResults: () => post<{ legs: Record<string, number>; picks: Record<string, unknown> }>('/api/bet-results/refresh'),
   resultsStatus: () => request<ResultsStatus>('/api/results/status'),
   identityReview: () => request<IdentityReview>('/api/identity/review'),
   resolveMapping: (id: number, teamId: number) => post(`/api/identity/${id}/resolve`, { team_id: teamId }),

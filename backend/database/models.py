@@ -818,6 +818,11 @@ class StrategyBet(Base):
     profit: Mapped[float | None] = mapped_column(Float)
     stake_order_id: Mapped[int | None] = mapped_column(ForeignKey("stake_orders.id", ondelete="SET NULL"))
     legs: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)  # multi bets: one entry per selection
+    # Real bets: what Stake itself says (won / lost / void / cashout) and paid; mismatch = it disagrees
+    # with our own result from the final scores (Stake's wins: it is what pays).
+    stake_result: Mapped[str | None] = mapped_column(String(16))
+    stake_payout: Mapped[float | None] = mapped_column(Float)
+    mismatch: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -826,6 +831,61 @@ class StrategyBet(Base):
     __table_args__ = (
         UniqueConstraint("strategy_id", "match_id", "market", name="uq_strategy_bets_one_per_market"),
         Index("ix_strategy_bets_status", "status", "match_id"),
+    )
+
+
+class BetLeg(Base):
+    """One selection of one bet, with its own result: every leg of every multi, every single,
+    paper and real (strategy bets, and real Stake orders placed by the helper without a strategy).
+
+    status = the selection's result on the pitch (open / won / lost / void), also for a slip that
+    was voided because it never reached Stake (its pick still won or lost). our_result comes from
+    our final scores, stake_result from Stake's own leg status; Stake's wins when both exist and a
+    disagreement sets `mismatch`. p_model is the model's own chance, p_used the chance the betting
+    decision used (after the selected-pick correction, backend/evaluation/picks.py).
+    """
+
+    __tablename__ = "bet_legs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    strategy_bet_id: Mapped[int | None] = mapped_column(ForeignKey("strategy_bets.id", ondelete="CASCADE"))
+    stake_order_id: Mapped[int | None] = mapped_column(ForeignKey("stake_orders.id", ondelete="SET NULL"))
+    stake_bet_id: Mapped[str | None] = mapped_column(String(128))  # Stake's own bet id (real bets)
+    leg_index: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    legs_total: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)  # paper approve auto manual
+    strategy_id: Mapped[int | None] = mapped_column(Integer)
+    model: Mapped[str | None] = mapped_column(String(48))
+    match_id: Mapped[int | None] = mapped_column(ForeignKey("matches.id", ondelete="SET NULL"))
+    league: Mapped[str | None] = mapped_column(String(16))
+    market: Mapped[str | None] = mapped_column(String(16))  # 1x2 ou25 btts (None: a Stake market we don't model)
+    selection: Mapped[str | None] = mapped_column(String(16))
+    outcome_id: Mapped[str | None] = mapped_column(String(128))  # Stake outcome
+    label: Mapped[str] = mapped_column(String(300), nullable=False)
+    p_model: Mapped[float | None] = mapped_column(Float)
+    p_used: Mapped[float | None] = mapped_column(Float)
+    price: Mapped[float | None] = mapped_column(Float)
+    price_source: Mapped[str | None] = mapped_column(String(32))
+    slip_status: Mapped[str | None] = mapped_column(String(16))  # the whole bet: open won lost void
+    status: Mapped[str] = mapped_column(String(8), nullable=False, server_default="open")  # open won lost void
+    our_result: Mapped[str | None] = mapped_column(String(8))
+    stake_result: Mapped[str | None] = mapped_column(String(8))
+    stake_status: Mapped[str | None] = mapped_column(String(32))  # Stake's word for the leg, as sent
+    mismatch: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    home_goals: Mapped[int | None] = mapped_column(SmallInteger)
+    away_goals: Mapped[int | None] = mapped_column(SmallInteger)
+    kickoff_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("strategy_bet_id", "leg_index", name="uq_bet_legs_strategy_bet"),
+        UniqueConstraint("stake_order_id", "leg_index", name="uq_bet_legs_stake_order"),
+        Index("ix_bet_legs_status", "status"),
+        Index("ix_bet_legs_match", "match_id"),
     )
 
 

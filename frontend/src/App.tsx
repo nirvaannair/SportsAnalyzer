@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import {
   Bot, Brain, Bug, CalendarDays, FlaskConical, Database, GitMerge, GraduationCap, LayoutDashboard,
-  Newspaper, Power, Receipt, Settings, Sparkles, Users, Wallet,
+  Newspaper, Power, Receipt, Settings, Sparkles, Target, Users, Wallet,
 } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
@@ -22,6 +22,7 @@ import TeamNews from './pages/TeamNews'
 import Training from './pages/Training'
 import Overview from './pages/Overview'
 import Players from './pages/Players'
+import Results from './pages/Results'
 import Placeholder from './pages/Placeholder'
 import ValueBets from './pages/ValueBets'
 import { refresh } from './lib/settings'
@@ -43,6 +44,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
       { to: '/matches', label: 'Matches', icon: CalendarDays },
       { to: '/value', label: 'Value bets', icon: Sparkles },
       { to: '/ledger', label: 'Bet ledger', icon: Receipt },
+      { to: '/results', label: 'Results', icon: Target },
       { to: '/stake', label: 'Stake', icon: Wallet },
     ],
   },
@@ -167,6 +169,7 @@ export default function App() {
             <Route path="/scraper" element={<Scraper />} />
             <Route path="/stake" element={<Stake />} />
             <Route path="/ledger" element={<Ledger />} />
+            <Route path="/results" element={<Results />} />
             <Route path="/strategies" element={<Navigate to="/" replace />} />
             <Route path="/identity" element={<IdentityReview />} />
             {placeholders.map((item) => (

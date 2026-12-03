@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { Receipt } from 'lucide-react'
 import { useState } from 'react'
+import { LegResult } from '../components/LegResult'
 import { Badge, Card, CardHeader, EmptyState, PageHeader } from '../components/ui'
 import { api } from '../lib/api'
 import { refresh } from '../lib/settings'
 
-const STATUS_TONE: Record<string, 'neutral' | 'accent' | 'warn'> = { open: 'warn', won: 'accent', lost: 'neutral', void: 'neutral' }
+const STATUS_TONE: Record<string, 'neutral' | 'accent' | 'warn' | 'bad'> = { open: 'warn', won: 'accent', lost: 'bad', void: 'neutral' }
 const SELECTION_LABEL: Record<string, string> = {
   home: 'Home', draw: 'Draw', away: 'Away', over: 'Over 2.5', under: 'Under 2.5', yes: 'BTTS yes', no: 'BTTS no',
 }
@@ -23,7 +24,7 @@ export default function Ledger() {
     <>
       <PageHeader
         title="Bet ledger"
-        description="Every bet a strategy made: the model's probability, the price it took and the result. Paper bets are simulated."
+        description="Every bet a strategy made: the model's probability, the price it took and the result of each leg (from the final score, and Stake's own result for real bets). Paper bets are simulated."
         actions={
           <select value={status} onChange={(e) => setStatus(e.target.value)}
             className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm dark:border-zinc-800 dark:bg-zinc-900">
@@ -76,10 +77,14 @@ export default function Ledger() {
                         {b.market === 'multi' ? `Multi · ${b.selection}` : SELECTION_LABEL[b.selection] ?? b.selection}
                         <span className="ml-2 text-xs text-zinc-500">{b.mode}</span>
                       </div>
-                      {b.legs && (
+                      {b.legs.length > 0 && (
                         <ul className="mt-1 space-y-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                          {b.legs.map((leg, i) => (
-                            <li key={i}>{leg.match ?? `match #${leg.match_id}`} · {SELECTION_LABEL[leg.selection] ?? leg.selection} @ {leg.price.toFixed(2)}{leg.score ? ` · ${leg.score}` : ''}</li>
+                          {b.legs.map((leg) => (
+                            <li key={leg.id} className="flex flex-wrap items-center gap-x-2">
+                              <span>{leg.label}{leg.price != null ? ` @ ${leg.price.toFixed(2)}` : ''}{leg.score ? ` · ${leg.score}` : ''}</span>
+                              <LegResult status={leg.status} our={leg.our_result}
+                                stake={b.mode === 'paper' ? undefined : leg.stake_result} mismatch={leg.mismatch} />
+                            </li>
                           ))}
                         </ul>
                       )}
@@ -93,6 +98,14 @@ export default function Ledger() {
                     <td className="px-3 py-2.5">
                       <Badge tone={STATUS_TONE[b.status] ?? 'neutral'}>{b.status}</Badge>
                       {b.order_status && <span className="ml-2 text-xs text-zinc-500">Stake: {b.order_status}</span>}
+                      {b.legs.length > 1 && (
+                        <div className="mt-1 text-xs text-zinc-500">
+                          legs {b.leg_summary.won} won · {b.leg_summary.lost} lost{b.leg_summary.open ? ` · ${b.leg_summary.open} open` : ''}
+                          {b.leg_summary.void ? ` · ${b.leg_summary.void} void` : ''}
+                        </div>
+                      )}
+                      {b.stake_result && <div className="mt-1 text-xs text-zinc-500">Stake settled: {b.stake_result}</div>}
+                      {b.mismatch && <div className="mt-1"><Badge tone="warn">our result differs from Stake</Badge></div>}
                     </td>
                     <td className={`tabular px-5 py-2.5 text-right font-medium ${b.profit == null ? 'text-zinc-400' : b.profit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                       {b.profit == null ? '—' : `${b.profit >= 0 ? '+' : ''}${rupees(b.profit)}`}

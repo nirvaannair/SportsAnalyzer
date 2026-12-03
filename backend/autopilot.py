@@ -104,6 +104,10 @@ async def view(session: AsyncSession) -> dict[str, Any]:
                 if decision.get("order_id"):
                     decision["order_status"] = statuses.get(decision["order_id"])
 
+    from backend.api.routes_bet_results import legs_by_bet, legs_by_order
+
+    results = await legs_by_bet(session, {bet.id for _, bet, _ in orders if bet})
+    loose = await legs_by_order(session, {order.id for order, bet, _ in orders if bet is None})
     order_rows = []
     for order, bet, strategy_name in orders:
         legs = None
@@ -111,11 +115,22 @@ async def view(session: AsyncSession) -> dict[str, Any]:
             raw = bet.legs or [{"match_id": bet.match_id, "market": bet.market, "selection": bet.selection,
                                 "price": bet.price, "p": bet.p_model}]
             legs = [_describe_leg(leg, names) for leg in raw]
+            for leg, result in zip(legs, results.get(bet.id, []), strict=False):
+                leg.update(status=result["status"], our_result=result["our_result"],
+                           stake_result=result["stake_result"], mismatch=result["mismatch"])
+        elif loose.get(order.id):
+            legs = [{"match_id": r["match_id"], "market": r["market"], "selection": r["selection"],
+                     "price": r["price"], "p": r["p_model"], "match": r["label"], "pick": r["label"],
+                     "kickoff_at": r["kickoff_at"], "score": r["score"], "status": r["status"],
+                     "our_result": r["our_result"], "stake_result": r["stake_result"], "mismatch": r["mismatch"]}
+                    for r in loose[order.id]]
         order_rows.append({
             "id": order.id, "created_at": order.created_at, "source": order.source, "strategy": strategy_name,
             "kind": order.kind, "description": order.description, "amount": order.amount, "currency": order.currency,
             "status": order.status, "status_detail": order.status_detail, "price": order.price_at_creation,
-            "legs": legs, "bet_status": bet.status if bet else None, "profit": bet.profit if bet else None,
+            "legs": legs, "bet_status": bet.status if bet else (legs[0]["status"] if legs and len(legs) == 1 else None),
+            "profit": bet.profit if bet else None, "stake_result": bet.stake_result if bet else None,
+            "stake_payout": bet.stake_payout if bet else None, "mismatch": bet.mismatch if bet else False,
         })
 
     automation = await session.get(AppSetting, "automation")

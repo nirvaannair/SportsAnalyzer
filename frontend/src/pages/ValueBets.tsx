@@ -93,7 +93,7 @@ export default function ValueBets() {
     <>
       <PageHeader
         title="Value bets"
-        description="Every upcoming match and market where a price pays more than the model's fair odds, best first. Click one for the full analysis."
+        description="Every upcoming match and market where a price pays more than the model's fair odds, best first. Chances are corrected for how our past picks actually did (see Results). Click one for the full analysis."
         actions={
           <div className="flex flex-wrap gap-2">
             <Select value={model} onChange={setModel}>
@@ -152,7 +152,10 @@ export default function ValueBets() {
                     <td className="tabular whitespace-nowrap px-3 py-2.5 text-zinc-500">
                       {new Date(r.kickoff_at ?? r.date).toLocaleString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
                     </td>
-                    <td className="tabular px-3 py-2.5 text-right font-medium">{pct(r.p)}</td>
+                    <td className="tabular px-3 py-2.5 text-right font-medium"
+                      title={r.p_raw != null && r.p_raw !== r.p ? `Model said ${pct(r.p_raw)}; corrected for how our past picks actually did` : undefined}>
+                      {pct(r.p)}{r.p_raw != null && Math.abs(r.p_raw - r.p) > 0.005 && <div className="text-xs font-normal text-zinc-400">model {pct(r.p_raw)}</div>}
+                    </td>
                     <td className="tabular px-3 py-2.5 text-right text-zinc-500">{pct(1 / r.price)}</td>
                     <td className="tabular px-3 py-2.5 text-right text-zinc-500">{r.fair_price?.toFixed(2)}</td>
                     <td className="tabular px-3 py-2.5 text-right">

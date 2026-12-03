@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom'
 import { Guide } from '../components/Guide'
 import MatchAnalysisDialog from '../components/MatchAnalysis'
 import { Badge, Card, CardHeader, EmptyState, PageHeader, StatusDot } from '../components/ui'
+import { LegResult } from '../components/LegResult'
 import { api, type AutopilotDecision, type AutopilotLeg, type AutopilotStrategy } from '../lib/api'
 import { refresh } from '../lib/settings'
 
@@ -40,11 +41,15 @@ function Legs({ legs, onOpen }: { legs: AutopilotLeg[]; onOpen: (id: number) => 
     <ul className="mt-2 space-y-1">
       {legs.map((leg, i) => (
         <li key={i} className="flex flex-wrap items-baseline gap-x-3 text-sm">
-          <button onClick={() => onOpen(leg.match_id)} className="font-medium hover:underline">{leg.pick}</button>
-          <span className="text-zinc-500 dark:text-zinc-400">{leg.match} · {time(leg.kickoff_at)}</span>
+          {leg.match_id
+            ? <button onClick={() => onOpen(leg.match_id)} className="font-medium hover:underline">{leg.pick}</button>
+            : <span className="font-medium">{leg.pick}</span>}
+          {leg.match !== leg.pick && <span className="text-zinc-500 dark:text-zinc-400">{leg.match} · {time(leg.kickoff_at)}</span>}
           <span className="tabular text-xs text-zinc-500">
-            price {leg.price.toFixed(2)} · model {pct(leg.p)}{leg.score ? ` · result ${leg.score}` : ''}
+            {leg.price != null ? `price ${leg.price.toFixed(2)}` : ''}{leg.p != null ? ` · model ${pct(leg.p)}` : ''}
+            {leg.score ? ` · result ${leg.score}` : ''}
           </span>
+          <LegResult status={leg.status} our={leg.our_result} stake={leg.stake_result} mismatch={leg.mismatch} />
         </li>
       ))}
     </ul>
@@ -190,10 +195,12 @@ export default function Autopilot() {
                   <span className="tabular">{rupees(o.amount)}{o.price ? ` @ ${o.price.toFixed(2)}` : ''}</span>
                   <OrderBadge status={o.status} />
                   {o.bet_status && o.bet_status !== 'open' && (
-                    <Badge tone={o.bet_status === 'won' ? 'accent' : 'neutral'}>
+                    <Badge tone={o.bet_status === 'won' ? 'accent' : o.bet_status === 'lost' ? 'bad' : 'neutral'}>
                       {o.bet_status}{o.profit != null ? ` ${o.profit >= 0 ? '+' : ''}${rupees(o.profit)}` : ''}
                     </Badge>
                   )}
+                  {o.stake_result && <span className="text-xs text-zinc-500">Stake says {o.stake_result}{o.stake_payout != null ? `, paid ${rupees(o.stake_payout)}` : ''}</span>}
+                  {o.mismatch && <Badge tone="warn">our result differs from Stake</Badge>}
                 </div>
                 {o.legs ? <Legs legs={o.legs} onOpen={setOpenMatch} /> : <div className="mt-1 text-sm">{o.description}</div>}
                 {o.status_detail && <div className="mt-1 text-xs text-zinc-500">{o.status_detail}</div>}

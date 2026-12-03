@@ -9,8 +9,11 @@ One cycle (`run_cycle`):
        auto    -> also a Stake order approved immediately (still sent only while Execution
                   is ON, and only within the .env caps)
 
-Probabilities come from the odds-free models. Prices are used only as the payout:
-Stake's own price when the match is linked, else (paper only) the market-average price.
+Probabilities come from the odds-free models, through the selected-pick correction learned from
+settled picks (backend/evaluation/picks.py; only the model's chance goes in, never a price).
+Prices are used only as the payout: Stake's own price when the match is linked, else (paper
+only) the market-average price. Every leg of every bet gets its own result row
+(backend/bet_results.py), checked against Stake's own result for real bets.
 """
 
 from __future__ import annotations
@@ -210,6 +213,9 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
         StrategyBet.strategy_id == strategy.id, StrategyBet.status == "open", StrategyBet.market == "multi"))).scalars()
     in_multis = {leg["match_id"] for legs in open_legs for leg in (legs or [])}
     ids = [p["match_id"] for p in preds]
+    from backend.evaluation.picks import corrector
+
+    fix = await corrector(session)  # what settled picks taught us about trusting the model's chance
     rejected: Counter = Counter()
     stake_px = await stake_prices(session, ids, real=real, rejected=rejected)
     market_px = {} if real else await market_prices(session, ids)
@@ -234,7 +240,8 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
             else:
                 continue
             priced.add(pred["match_id"])
-            c = Candidate(pred["match_id"], market, selection, float(p), price, source, outcome_id)
+            chance = fix(strategy.model, market, pred["league"], float(p))
+            c = Candidate(pred["match_id"], market, selection, chance, price, source, outcome_id, p_raw=float(p))
             # Multis judge value on the whole slip; each leg only has to be fair value or better.
             if eligible(c, min_edge=leg_edge, min_price=strategy.min_price, max_price=strategy.max_price,
                         markets=strategy.markets, real_money=real,
@@ -334,6 +341,7 @@ async def plan(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
 
 def _leg_json(c: Candidate) -> dict[str, Any]:
     return {"match_id": c.match_id, "market": c.market, "selection": c.selection, "p": round(c.p, 4),
+            "p_raw": round(c.p if c.p_raw is None else c.p_raw, 4),
             "price": c.price, "outcome_id": c.outcome_id, "price_source": c.price_source}
 
 
@@ -357,7 +365,7 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
             c = item["single"]
             bet = StrategyBet(strategy_id=strategy.id, match_id=c.match_id, market=c.market, selection=c.selection,
                               mode=strategy.mode, p_model=c.p, price=c.price, price_source=c.price_source,
-                              edge=round(c.edge, 4), stake=stake)
+                              edge=round(c.edge, 4), stake=stake, legs=[_leg_json(c)])
             outcome_ids, first = [c.outcome_id], c.match_id
         chosen = item["multi"] if "multi" in item else item["single"]
         decision = {"type": "multi" if "multi" in item else "single",
@@ -406,10 +414,13 @@ async def run_cycle(session: AsyncSession, trigger: str = "automation") -> dict[
 
 
 async def _run_cycle(session: AsyncSession) -> dict[str, Any]:
+    from backend.bet_results import sync
+
     settled = await settle(session)
+    legs = await sync(session)  # every leg's result, and Stake's own result for real slips
     strategies = (await session.execute(
         select(Strategy).where(Strategy.archived.is_(False)).order_by(Strategy.id))).scalars().all()
-    report: dict[str, Any] = {"settled": settled, "strategies": {}}
+    report: dict[str, Any] = {"settled": settled, "legs": legs, "strategies": {}}
     for strategy in strategies:
         paused_now = await apply_drawdown_stop(session, strategy)
         result = await generate(session, strategy)
@@ -418,6 +429,7 @@ async def _run_cycle(session: AsyncSession) -> dict[str, Any]:
         if paused_now:
             result["paused"] = strategy.paused_reason
         report["strategies"][strategy.name] = result
+    await sync(session)  # rows for the bets just made
     await session.flush()
     return report
 

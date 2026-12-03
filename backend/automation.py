@@ -3,8 +3,10 @@
 Every 15 minutes: load final scores (ESPN; football-data.co.uk every few hours; Stake via the
 helper, backend/results.py), settle finished bets, apply drawdown stops, let enabled strategies place bets.
 Every 6 hours (and at start-up): refresh upcoming fixtures and re-predict them.
-Every cycle: retrain the ML models if the last run is older than training.retrain_every_days.
-Every cycle: forward test (mock bets on upcoming matches, settle finished ones, re-learn calibration).
+Every cycle: retrain the ML models if the last run is older than training.retrain_every_days, or
+sooner once training.retrain_after_new_results matches have finished since it (new results).
+Every cycle: forward test (mock bets on upcoming matches, settle finished ones, re-learn calibration),
+then refit the selected-pick correction from every settled pick and bet leg (backend/evaluation/picks.py).
 Every 15 minutes: keep the ESPN scraper going (backend/scraping/auto.py), if its switch is on.
 
 Nothing here can send a real bet by itself: real orders only go out through the Stake
@@ -66,7 +68,8 @@ async def strategy_cycle() -> dict[str, Any]:
 
 async def retrain_cycle() -> dict[str, Any]:
     """Start a training run (all models, auto-selected data) when the last one is older than
-    training.retrain_every_days. Runs in its own process; one at a time."""
+    training.retrain_every_days, or earlier once training.retrain_after_new_results matches have
+    finished since it. Runs in its own process; one at a time."""
     from sqlalchemy import select
 
     from backend import training
@@ -80,20 +83,43 @@ async def retrain_cycle() -> dict[str, Any]:
     if any(r.status in training.ACTIVE for r in runs):
         return {"retrain": "a run is in progress"}
     last = next((r for r in runs if r.status == "finished"), None)
-    if last and datetime.now(UTC) - (last.finished_at or last.created_at) < timedelta(days=days):
-        return {"retrain": f"next after {((last.finished_at or last.created_at) + timedelta(days=days)).date()}"}
+    reason = "first run"
+    if last:
+        since = last.finished_at or last.created_at
+        new_results = await finished_since(since)
+        enough = cfg("training.retrain_after_new_results")
+        if datetime.now(UTC) - since < timedelta(days=days) and not (enough and new_results >= enough):
+            return {"retrain": f"next after {(since + timedelta(days=days)).date()}"
+                               f" ({new_results} new results since the last run)"}
+        reason = f"{new_results} new results since run #{last.id}"
     from backend.models.ml import ML_MODELS
 
     run_id = await asyncio.to_thread(training.create_run, list(ML_MODELS))
     await asyncio.to_thread(training.launch, run_id)
-    return {"retrain": f"started training run #{run_id}"}
+    return {"retrain": f"started training run #{run_id} ({reason})"}
+
+
+async def finished_since(since: datetime) -> int:
+    """Matches with a final score that kicked off after `since` (each one is a new training row)."""
+    from sqlalchemy import func, select
+
+    from backend.database.models import Match
+
+    async with AsyncSessionFactory() as session:
+        return int((await session.execute(select(func.count()).select_from(Match).where(
+            Match.status == "finished", Match.home_goals.is_not(None),
+            Match.match_date >= since.date()))).scalar_one())
 
 
 async def forward_cycle() -> dict[str, Any]:
+    from backend.evaluation.picks import refresh
     from backend.forward import cycle
 
     async with AsyncSessionFactory() as session:
         report = await cycle(session)
+        await session.commit()
+    async with AsyncSessionFactory() as session:  # settled picks -> the correction strategies bet with
+        report["picks"] = await refresh(session)
         await session.commit()
     return report
 

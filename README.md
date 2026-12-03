@@ -37,7 +37,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-02, news in the match analysis)
+## Project handover (last updated 2026-12-03, every leg's result and the selected-pick correction)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -106,6 +106,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | Player pages + player impact model (with/without), per-club per-season stats, current clubs (lineups + football-data.org squad lists) | ✅ (player vs opponent style ⏳) | `backend/models/player_stats.py`, Players page |
 | 3D team style maps | ⏳ | |
 | News: ESPN + 80 RSS/Atom feeds (outlets, local papers, fan sites, blogs, fantasy/team news) in 5 languages; players named in the news with out/doubtful/back; used in every match analysis and as model inputs | ✅ | `backend/scraping/`, `backend/match_news.py`, Team news page, match analysis window |
+| **Every leg's result** (ours from scores, Stake's from your bet lists, mismatches flagged), Results page, selected-pick correction used by strategies | ✅ (2026-12-03) | `backend/bet_results.py`, `backend/evaluation/picks.py`, Results page |
 
 ### Known issues / gaps
 - Models are honest and calibrated but **weaker than the market**; the player layer and injuries are the plan to close the gap. Don't enable auto mode for real money until paper trading shows a calibrated, positive edge.
@@ -116,7 +117,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 - 35 ESPN teams (mostly Spain) stay unmatched until the backfill provides evidence; they show on Identity review.
 - **Learned Stake requests** (from the owner's tab, Learn mode): single bet `BetSlipFooter_SportBet`; multi `BetSlipFooter_SportBet#multi` (same mutation, several `outcomeIds`, empty `identifier` kept); own open bets `FetchActiveSportBets` (`user.activeSportBets[]` with `potentialMultiplier`, `cashoutMultiplier`, `cashoutDisabled`; re-run by the helper every minute with limit 50); cash-out `SportBetPreview_CashoutSportBet(betId, multiplier, cashoutPercent)`. **Cash-out values are computed by Stake in the browser** from streamed odds (no server endpoint; `cashoutMultiplier` in the bet list is a ceiling, not the live value). The dashboard shows availability exactly (all unsettled legs' markets active) and an *estimate* (`cashout_view`, ≈ potential ÷ Π current odds × 0.9617 per leg, calibrated on the owner's screen). **Dashboard cash-outs never send a computed multiplier**: on the owner's click the helper (extension v0.1.3) opens the bet's page in the owner's Stake tab (`?iid=sport:…&modal=bet`), presses **Stake's own Cashout button** (and Stake's confirm button if shown), and reports Stake's `cashoutSportBet` answer with the exact payout. If the button is missing or disabled it stops and reports why. This depends on Stake's page layout; if Stake redesigns it, update `runCashout` in `extension/content.js`. **Never use `BetsBoard_HighrollerSportBetsBase`**: it is the public board of *other people's* bets. `parse_sport_bets` only accepts bets under `user { }`.
 - Multi legs are treated as independent (legs always come from different matches).
-- **Fixed 2026-11-25 (night):** the learned "place bet" request had been picked up as the cash-out mutation (its name contains "Bet"); `is_bet_mutation` now excludes cash-out requests, so real bets use `BetSlipFooter_SportBet`. Bets that leave Stake's active list (settled or cashed out) are now marked `closed` on the next helper refresh, but only when the response really is the owner's `user.activeSportBets` list and holds fewer than 50 bets. We don't yet record whether a closed real bet won or lost; that needs Stake's settled-bets list (learn it from My Bets → Settled).
+- **Fixed 2026-11-25 (night):** the learned "place bet" request had been picked up as the cash-out mutation (its name contains "Bet"); `is_bet_mutation` now excludes cash-out requests, so real bets use `BetSlipFooter_SportBet`. Bets that leave Stake's active list (settled or cashed out) are now marked `closed` on the next helper refresh, but only when the response really is the owner's `user.activeSportBets` list and holds fewer than 50 bets. Whether a real bet and each of its legs won or lost is now read from Stake's Settled list (2026-12-03, see below).
 - **Owner's instruction (2026-11-25): cash-out is parked.** Don't work on it further unless asked. The main page no longer shows cash-out figures.
 
 ### ML models (built 2026-11-26)
@@ -502,6 +503,48 @@ source (news channels, fan pages, blogs), because relying on ESPN alone biases i
   blocked ("Not sent: ...") and its strategy bet voided. First check: 216 Stake prices on 72 matches pass; only
   Montpellier v Nantes is skipped (Stake: Fri 19:00, ours: Sat 13:00). Tests: `tests/test_bettable.py`.
 
+### Every leg's own result, and the models learning from what we bet (2026-12-03)
+Owner's request after the first real multi lost: detect every individual match we win and lose, and compute it in
+the ML system.
+- **Every leg has its own result** (table `bet_legs`, migration `e7a3c5b9d1f4`, `backend/bet_results.py`): one row
+  per selection of every strategy bet (paper and real, singles and multis; older bets were backfilled) and of every
+  real Stake order placed without a strategy (manual ₹1 test bets, labelled with Stake's own fixture and selection).
+  Each row keeps the model, league, market, the model's own chance (`p_model`), the chance the bet used (`p_used`),
+  the price, the score, **our result** (from the final score) and **Stake's result** (each leg's status in your
+  Stake bet lists), and when it was decided. Stake's result counts when it has one (it is what pays); if ours and
+  Stake's disagree the leg is flagged `mismatch` and counted, never hidden. Runs every automation cycle (after
+  settling) and from the **Re-check results** button.
+- **Real slips settled by Stake:** Stake's slip result and real payout are stored on the strategy bet
+  (`stake_result`, `stake_payout`); a real slip is settled as soon as Stake settles it (profit = payout − stake),
+  and one we had settled differently is corrected and flagged.
+- **Stake's Settled list (fixed a silent bug):** opening My Bets → Settled in Learn mode had replaced the Active
+  bets request the helper re-runs every minute, so open real bets (#16, #17) were never stored. The two requests now
+  have their own slots (`stake_bet_list_op`, `stake_settled_list_op`; a Settled-looking request found in the Active
+  slot is moved, `bet_list_ops` in `routes_stake.py`). The helper reads Active every minute and Settled every
+  `stake.settled_list_minutes` (10). Read-only: nothing is placed or cashed out.
+- **Results page** (new, Betting → Results; `GET /api/bet-results/summary|legs|calibration`, `POST /refresh`): legs
+  won/lost, hit rate against the model's chance and the corrected chance, by model, strategy, market, league, price
+  range, chance range and mode, with z (how surprising the gap is) and 1-unit profit; slips and ₹ profit per strategy
+  (real and paper); every leg with its result. The Bet ledger and Autopilot show each leg's result (and Stake's).
+- **Selected-pick correction** (`backend/evaluation/picks.py`, `[picks]` in settings). The picks we bet on are the
+  ones where a model is most above the price, so they collect its biggest over-estimates (winner's curse): the
+  forward test's value picks said **34.0%** and won **24.3%** (596 picks); Over/Under value picks said 48%, won 25%.
+  A Bayesian logistic map `logit(p') = a + b·logit(p) + league offset`, pooled → per market → per model and market,
+  each shrunk towards the level above (and the pooled one towards "no change"), a pick chosen by several models
+  counted once, fitted on every settled forward value pick and bet leg (599 picks, 144 distinct at first fit;
+  active from `min_picks` = 30). **Cross-validated by match:** log loss 0.556 → 0.537, Brier 0.184 → 0.176, mean
+  chance 34.0% → 24.7% against 24.2% won. Pooled map a = −0.54, b = 0.94 (blend ou25: a = −0.71); league offsets
+  small (ENG1 +0.08, ITA1 −0.05). **Strategies and the Value bets page now use the corrected chance** (each
+  candidate keeps `p_raw`); with today's evidence that cuts candidates sharply (Compounder 58 → 2, Value singles
+  45 → 5, Value multi 2 → 0), so real betting mostly pauses until picks prove themselves. Switch:
+  `picks.apply_to_strategies`. Odds-free: only the model's chance and the result go in (test
+  `test_prices_never_enter_the_fit`); the models, forward test and training data are unchanged.
+- **Training uses it:** refitted every forward cycle; every training run stores the evidence (legs per result,
+  correction score); the retrain now also starts early once `training.retrain_after_new_results` (200) matches have
+  finished since the last run (still weekly otherwise).
+- Tests: `tests/test_bet_results.py` (Stake words, reconciliation, mismatch, manual orders, summary, Settled-list
+  repair, correction fit/shrinkage/CV, odds firewall, strategies betting with the corrected chance, retrain trigger).
+
 ### Next steps (in order)
 0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.6**, loaded from
    `C:\Users\Nirvaan\Desktop\SportsAnalyzer\extension`) and keep a logged-in Stake tab open. Until then, Stake
@@ -509,6 +552,9 @@ source (news channels, fan pages, blogs), because relying on ESPN alone biases i
    mode switched on (strategy 6 is ready but still off/paper; that switch is the owner's).
 1. Nothing to do by hand: the weekly retrain re-tests players, injuries and team stats as their data grows (lineups
    now 9,983 matches). Watch the Forward test page: calibration kicks in after 200 settled matches per model.
+1. Watch the **Results** page: once a few hundred more legs settle, check that the corrected chance tracks the hit
+   rate per model and market (cross-validated row "All"), and which leagues and price ranges lose. If the correction
+   keeps cutting almost every candidate, that is the evidence saying the models are not yet beating the price there.
 2. First real cash-out through the dashboard (owner's click) and first strategy multi in approve mode, to confirm end to end.
 2. Compare the ML models with Elo/Dixon-Coles and the market on the Models page; tune them (hyper-parameter search,
    calibration layer) and paper-trade the best one.
@@ -534,7 +580,7 @@ Python 3.12 (`.venv`), FastAPI + uvicorn, SQLAlchemy 2 (async with asyncpg; psyc
 4. For Stake: Chrome with the **SportsAnalyzer Stake Helper** extension loaded from `extension/` and a logged-in stake.com tab.
 
 ### Dashboard pages
-Players (impact ratings, squads, best XI) · Team news (7-day mood, scored headlines, injuries) · Training (start/stop runs, live loss curve per season fold, global-vs-league table, backtest scores) · Data sources (collector switches, budgets, quota meters, queue) · Overview (top row: live Stake balance, money on Stake now with payout if all win, bets sent by the system today versus caps, strategies on; System card: helper, execution, learned requests, automation, predictions, scraper; In-play payout card; strategy controls: on/off, paper/approve/auto, reinvest %, settings incl. confidence band and multi legs) · Bet ledger · Matches (model probabilities vs prices) · Stake (helper, balance, switches, learned requests, approvals, Your Stake bets + cash-out, outcomes) · Models (backtest metrics, calibration, simulated bets) · Data sources · Scraper (runs, live log, items) · Identity review. Pages marked P2–P4 in the sidebar are not built yet.
+Players (impact ratings, squads, best XI) · Team news (7-day mood, scored headlines, injuries) · Training (start/stop runs, live loss curve per season fold, global-vs-league table, backtest scores) · Data sources (collector switches, budgets, quota meters, queue) · Overview (top row: live Stake balance, money on Stake now with payout if all win, bets sent by the system today versus caps, strategies on; System card: helper, execution, learned requests, automation, predictions, scraper; In-play payout card; strategy controls: on/off, paper/approve/auto, reinvest %, settings incl. confidence band and multi legs) · Bet ledger (each leg's result) · Results (legs won/lost by model, strategy, market, league, price; the selected-pick correction) · Matches (model probabilities vs prices) · Stake (helper, balance, switches, learned requests, approvals, Your Stake bets + cash-out, outcomes) · Models (backtest metrics, calibration, simulated bets) · Data sources · Scraper (runs, live log, items) · Identity review. Pages marked P2–P4 in the sidebar are not built yet.
 
 ---
 

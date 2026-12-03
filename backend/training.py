@@ -226,6 +226,10 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
     report = _Reporter(run_id, results)
     report.stage("data", "features", "Loading matches and building point-in-time features")
     async with AsyncSessionFactory() as session:
+        from backend.evaluation.picks import evidence
+
+        # How the live models' bets and picks did up to now (kept with the run, for comparison).
+        results["evidence"] = await evidence(session)
         matches = await load_matches(session)
         lineups, goal_events = await load_lineups(session)
         news = await load_news_mentions(session)
@@ -240,7 +244,9 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
     feats = apply_feature_groups(all_feats, feature_groups)
     finished = matches[matches["status"] == "finished"][["match_id", "home_goals", "away_goals", "season", "league"]]
     upcoming = upcoming_rows(feats, pd.Timestamp(as_of))
+    done = matches.loc[matches["status"] == "finished", "date"]
     results["data"] = {"matches": int(len(matches)), "training_rows": int(len(training_rows(feats))),
+                       "latest_result": str(pd.Timestamp(done.max()).date()) if len(done) else None,
                        "features": len(FEATURE_COLUMNS), "upcoming": int(len(upcoming)),
                        "matches_with_lineups": int(lineups["match_id"].nunique()) if not lineups.empty else 0,
                        "news_mentions": int(len(news)), "team_stat_rows": int(len(team_stats)),

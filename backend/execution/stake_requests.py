@@ -75,6 +75,24 @@ def active_bet_list(payload: Any) -> list[Any] | None:
     return None
 
 
+def is_settled_list(variables: Any, words: list[str]) -> bool:
+    """A learned own-bets request that asks for finished bets (My Bets -> Settled): a `status`
+    variable listing any of `words` (e.g. ["settled", "cashout", ...])."""
+    wanted = {w.lower() for w in words}
+    if isinstance(variables, list):
+        return any(is_settled_list(v, words) for v in variables)
+    if not isinstance(variables, dict):
+        return False
+    for key, value in variables.items():
+        if key.lower() in ("status", "statuses"):
+            values = value if isinstance(value, list) else [value]
+            if any(isinstance(v, str) and v.lower() in wanted for v in values):
+                return True
+        elif isinstance(value, dict | list) and is_settled_list(value, words):
+            return True
+    return False
+
+
 class TemplateError(ValueError):
     pass
 

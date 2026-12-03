@@ -82,6 +82,7 @@ class Candidate:
     price: float
     price_source: str
     outcome_id: str | None  # Stake outcome, needed for real bets
+    p_raw: float | None = None  # the model's own chance, before the selected-pick correction (p is what bets use)
 
     @property
     def edge(self) -> float:

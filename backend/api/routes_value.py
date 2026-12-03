@@ -1,7 +1,9 @@
 """Value bets page: every priced selection on every upcoming match, ranked by the model's edge.
 
-Edge = model chance x price - 1. Prices are Stake's when captured recently, else the pre-match market
-average (paper only). Prices are payouts, never model inputs.
+Edge = chance x price - 1, where the chance is the model's after the selected-pick correction
+(backend/evaluation/picks.py: what settled picks taught us about trusting it; the model's own chance
+is shown too). Prices are Stake's when captured recently, else the pre-match market average (paper
+only). Prices are payouts, never model inputs.
 """
 
 from __future__ import annotations
@@ -31,6 +33,9 @@ async def value_bets(model: str | None = None, min_edge: float = Query(0.0, ge=-
     async with AsyncSessionFactory() as session:
         preds = await upcoming_predictions(session, model)
         ids = [p["match_id"] for p in preds]
+        from backend.evaluation.picks import corrector
+
+        fix = await corrector(session)
         stake_px = await stake_prices(session, ids)
         market_px = await market_prices(session, ids)
         names = {m.id: (m, h, a) for m, h, a in (await session.execute(
@@ -54,13 +59,16 @@ async def value_bets(model: str | None = None, min_edge: float = Query(0.0, ge=-
             priced.add(pred["match_id"])
             if source and src != source:
                 continue
+            raw = float(p)
+            p = fix(model, mk, pred["league"], raw)
             edge = p * price - 1
             if edge < min_edge:
                 continue
             rows.append({"match_id": m.id, "league": pred["league"],
                          "league_name": LEAGUES_BY_CODE[pred["league"]].name if pred["league"] in LEAGUES_BY_CODE else pred["league"],
                          "home": h, "away": a, "kickoff_at": m.kickoff_at, "date": m.match_date,
-                         "market": mk, "selection": selection, "p": round(float(p), 4), "price": price,
+                         "market": mk, "selection": selection, "p": round(float(p), 4), "p_raw": round(raw, 4),
+                         "edge_raw": round(raw * price - 1, 4), "price": price,
                          "fair_price": round(1 / p, 2) if p else None, "edge": round(edge, 4), "price_source": src})
     rows.sort(key=lambda r: r["edge"], reverse=True)
     return {"model": model, "analysed": len(preds), "priced": len(priced),
