@@ -1295,6 +1295,7 @@ auto_select = true
 auto_select_seasons = 3         # seasons used for the quick test
 auto_select_min_gain = 0.0003   # log-loss improvement a group must bring to be kept
 retrain_every_days = 7          # the app retrains itself this often (0 = never automatically)
+retrain_after_new_results = 200 # ... or sooner, once this many matches have finished since the last run (0 = off)
 # Extra input groups you can switch on per training run (Training page). Off = blanked, as if never seen.
 [training.feature_groups.players]
 default = false
@@ -1535,6 +1536,13 @@ price_refresh_sport = "soccer"
 price_refresh_groups = ["winner"]
 helper_stale_seconds = 150   # Chrome runs timers in background tabs about once a minute, so the helper may check in only that often
 active_list_limit = 50
+# Your Settled bets (learned in Learn mode from My Bets -> Settled): every N minutes the helper reads
+# that list instead of the Active one, so the app sees each real bet's result and each leg's result.
+# Read-only; it never bets or cashes out. The Active list request is the one named here.
+active_list_operation = "FetchActiveSportBets"
+settled_list_minutes = 10
+settled_list_limit = 50
+settled_list_words = ["settled", "cashout", "cancelled"]   # a bet-list request asking for these statuses is the Settled list
 sent_timeout_minutes = 2
 cashout_leg_factor = 0.9617     # estimate only; calibrated on the owner's screen
 min_team_similarity = 0.45
@@ -1850,3 +1858,45 @@ value_min_edge = 0.05           # a "value" mock bet needs p × price − 1 at l
 calibration_min_matches = 200   # settled matches before a model's learned correction is used
 temperature_bounds = [0.6, 1.8] # how far the correction may soften (>1) or sharpen (<1) a model
 rolling_window = 100            # matches in the rolling accuracy line on the Forward test page
+
+# ---------------------------------------------------------------------------------------------
+# Every leg of every bet, with its own result (backend/bet_results.py, table bet_legs)
+# ---------------------------------------------------------------------------------------------
+[bets]
+# Stake's words for one leg's result in your bet lists (case ignored); anything else = still pending.
+stake_leg_won = ["won", "win"]
+stake_leg_lost = ["lost", "lose", "loss"]
+stake_leg_void = ["void", "voided", "cancelled", "canceled", "refund", "refunded", "push"]
+# Stake's words for a whole bet that is finished (your Settled list). A settled bet that paid more
+# than its stake won, paid nothing lost, paid back exactly its stake was void.
+stake_bet_settled = ["settled", "settledManual"]
+stake_bet_cashout = ["cashout"]
+stake_bet_void = ["cancelled", "canceled", "void", "refunded"]
+profit_tolerance = 0.01         # ₹: a slip's profit is corrected to Stake's payout when it differs by more
+# Results page: price and chance ranges for "where is the model wrong".
+price_bands = [1.0, 1.5, 2.0, 3.0, 5.0, 10.0, 1000.0]
+prob_bands = [0.0, 0.2, 0.35, 0.5, 0.65, 1.0]
+legs_shown = 200                # latest legs listed on the Results page
+
+# ---------------------------------------------------------------------------------------------
+# Selected-pick correction (backend/evaluation/picks.py)
+# ---------------------------------------------------------------------------------------------
+# The bets we choose are the ones where the model is furthest above the price, so on average the
+# model is too optimistic about exactly those (selection bias). From the real results of settled
+# picks (forward-test value picks + every bet leg) this learns how much to trust a chance p when it
+# is a pick: logit(p') = a + b·logit(p) + league offset, pooled over models -> per market -> per
+# model and market, each level shrunk towards the one above (the top one towards "no change").
+# Only the model's chance goes in, never a price. It changes betting decisions only.
+[picks]
+enabled = true
+apply_to_strategies = true      # strategies and the Value bets page bet with the corrected chance
+min_picks = 30                  # settled distinct picks needed before the correction is used
+sources = ["forward", "bets"]   # forward-test value picks, and paper + real bet legs
+prior_sd_intercept = 0.5        # how far the pooled correction may move from "no change" (logit scale) ...
+prior_sd_slope = 0.3
+child_sd_intercept = 0.25       # ... and a market's or a model's own correction from the level above
+child_sd_slope = 0.15
+league_sd = 0.2                 # league offsets: where picks do better or worse (shrunk towards 0)
+p_clip = [0.01, 0.99]           # chances are kept inside this range on the logit scale
+cv_folds = 5                    # cross-validated check: matches split into this many groups
+cv_seed = 7

@@ -190,6 +190,10 @@ async def growth(starting_bet: float = 1.0, odds: float = 5.0, reinvest_pct: flo
 
 @router.get("/bets")
 async def bets(strategy_id: int | None = None, status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+    """The bet ledger: every strategy bet, with every leg's own result (won / lost / void / open, from
+    our final scores and, for real bets, Stake's own leg status) and Stake's own slip result."""
+    from backend.api.routes_bet_results import legs_by_bet
+
     home, away = aliased(Team), aliased(Team)
     async with AsyncSessionFactory() as session:
         query = (select(StrategyBet, Strategy.name, Match, home.name, away.name, StakeOrder.status)
@@ -203,29 +207,19 @@ async def bets(strategy_id: int | None = None, status: str | None = None, limit:
         if status:
             query = query.where(StrategyBet.status == status)
         rows = (await session.execute(query)).all()
-        # Team names and results for every multi leg (the row itself only names the first match)
-        leg_ids = {leg["match_id"] for b, *_ in rows for leg in (b.legs or [])}
-        leg_home, leg_away = aliased(Team), aliased(Team)
-        leg_matches = {m.id: (m, h, a) for m, h, a in (await session.execute(
-            select(Match, leg_home.name, leg_away.name).join(leg_home, leg_home.id == Match.home_team_id)
-            .join(leg_away, leg_away.id == Match.away_team_id).where(Match.id.in_(leg_ids)))).all()} if leg_ids else {}
+        legs = await legs_by_bet(session, {b.id for b, *_ in rows})
 
-    def legs(b: StrategyBet) -> list[dict[str, Any]] | None:
-        if not b.legs:
-            return None
-        out = []
-        for leg in b.legs:
-            m, h, a = leg_matches.get(leg["match_id"], (None, None, None))
-            out.append({**leg, "match": f"{h} v {a}" if m else None,
-                        "score": None if m is None or m.home_goals is None else f"{m.home_goals}–{m.away_goals}"})
-        return out
+    def summary(bet_legs: list[dict[str, Any]]) -> dict[str, int]:
+        return {s: sum(1 for leg in bet_legs if leg["status"] == s) for s in ("won", "lost", "void", "open")}
 
     return [{
         "id": b.id, "strategy": name, "match": f"{h} v {a}", "date": m.match_date, "kickoff_at": m.kickoff_at,
         "score": None if m.home_goals is None else f"{m.home_goals}–{m.away_goals}",
         "market": b.market, "selection": b.selection, "mode": b.mode, "p_model": b.p_model, "price": b.price,
         "price_source": b.price_source, "edge": b.edge, "stake": b.stake, "status": b.status, "profit": b.profit,
-        "order_status": order_status, "created_at": b.created_at, "settled_at": b.settled_at, "legs": legs(b),
+        "order_status": order_status, "created_at": b.created_at, "settled_at": b.settled_at,
+        "legs": legs.get(b.id, []), "leg_summary": summary(legs.get(b.id, [])),
+        "stake_result": b.stake_result, "stake_payout": b.stake_payout, "mismatch": b.mismatch,
     } for b, name, m, h, a, order_status in rows]
 
 
@@ -253,7 +247,8 @@ async def _leg_details(session, legs: list) -> list[dict[str, Any]]:
         out.append({"match_id": c.match_id, "match": f"{h} v {a}", "home": h, "away": a,
                     "kickoff_at": m.kickoff_at, "date": m.match_date, "market": c.market, "selection": c.selection,
                     "pick": _SELECTION_LABEL[(c.market, c.selection)].format(home=h, away=a),
-                    "p": round(c.p, 4), "price": c.price, "fair_price": round(1 / c.p, 2),
+                    "p": round(c.p, 4), "p_raw": round(c.p if c.p_raw is None else c.p_raw, 4),
+                    "price": c.price, "fair_price": round(1 / c.p, 2),
                     "edge": round(c.edge, 4), "price_source": c.price_source})
     return out
 

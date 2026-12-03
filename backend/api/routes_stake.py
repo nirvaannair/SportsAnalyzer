@@ -56,6 +56,7 @@ from backend.execution.stake_requests import (
     cashout_view,
     describe_operation,
     is_bet_mutation,
+    is_settled_list,
     parse_sport_bets,
     template_name,
 )
@@ -266,22 +267,56 @@ async def heartbeat(body: Heartbeat) -> dict[str, Any]:
         })
         learn = bool(await _get(session, "stake_learn_mode", False))
         enabled = bool(await _get(session, "stake_execution_enabled", False))
+        # Your Active bets once a minute; every stake.settled_list_minutes your Settled bets instead
+        # (each real bet's result and each leg's result). Both read-only.
         bet_list_request = None
-        list_name = await _get(session, "stake_bet_list_op")
-        if list_name:
-            op = (await session.execute(select(StakeOperation).where(
-                StakeOperation.operation_name == list_name))).scalar_one_or_none()
-            if op:
-                variables = dict(op.sample_variables or {})
-                if "limit" in variables:
-                    variables["limit"] = cfg("stake.active_list_limit")  # all open bets, not just the first few
-                bet_list_request = {"operationName": op.operation_name, "query": op.query, "variables": variables}
+        active, settled = await bet_list_ops(session)
+        op = settled if settled is not None and await _settled_list_due(session) else active
+        if op is not None:
+            variables = dict(op.sample_variables or {})
+            if "limit" in variables:  # all of them, not just the first few
+                variables["limit"] = cfg("stake.settled_list_limit") if op is settled else cfg("stake.active_list_limit")
+            bet_list_request = {"operationName": op.operation_name, "query": op.query, "variables": variables}
         price_requests = await _price_requests_if_due(session)
         result_requests = await stake_result_requests(session)
         await session.commit()
     return {"learn_mode": learn, "execution_enabled": enabled, "poll_seconds": 5,
             "bet_list_request": bet_list_request, "bet_list_every_seconds": 60,
             "price_requests": price_requests, "result_requests": result_requests}
+
+
+async def bet_list_ops(session: AsyncSession) -> tuple[StakeOperation | None, StakeOperation | None]:
+    """(Active-bets request, Settled-bets request), both learned in Learn mode from My Bets.
+
+    Until 2026-12-03 both shared one slot, so opening My Bets -> Settled replaced the Active list
+    the helper refreshes. A Settled-looking request found in the Active slot is moved to its own
+    slot and the Active slot falls back to stake.active_list_operation."""
+    words = cfg("stake.settled_list_words")
+    active_name = await _get(session, "stake_bet_list_op")
+    settled_name = await _get(session, "stake_settled_list_op")
+    wanted = {n for n in (active_name, settled_name, cfg("stake.active_list_operation")) if n}
+    ops = {op.operation_name: op for op in (await session.execute(
+        select(StakeOperation).where(StakeOperation.operation_name.in_(wanted)))).scalars()}
+    active = ops.get(active_name) if active_name else None
+    fallback = ops.get(cfg("stake.active_list_operation"))
+    if fallback is not None and is_settled_list(fallback.sample_variables, words):
+        fallback = None
+    if active is not None and is_settled_list(active.sample_variables, words):
+        if not settled_name:
+            settled_name = active.operation_name
+            await _put(session, "stake_settled_list_op", settled_name)
+        active = fallback
+        if fallback is not None:
+            await _put(session, "stake_bet_list_op", fallback.operation_name)
+    elif active is None:
+        active = fallback
+    return active, ops.get(settled_name) if settled_name else None
+
+
+async def _settled_list_due(session: AsyncSession) -> bool:
+    last = await _get(session, "stake_settled_list_at")
+    return not last or datetime.now(UTC) - datetime.fromisoformat(last) >= timedelta(
+        minutes=cfg("stake.settled_list_minutes"))
 
 
 async def _price_requests_if_due(session) -> list[dict[str, Any]] | None:
@@ -392,8 +427,11 @@ async def captured(body: Captured) -> dict[str, Any]:
             bets = parse_sport_bets(data)
             if bets:
                 await _store_stake_bets(session, bets)
-                if response.get("operationName"):  # remember it: the helper re-runs it every minute
-                    await _put(session, "stake_bet_list_op", response["operationName"])
+                if response.get("operationName"):  # remember it: the helper re-runs it
+                    # My Bets -> Active (refreshed every minute) or another own-bets list such as
+                    # Settled (refreshed every stake.settled_list_minutes, for results).
+                    key = "stake_bet_list_op" if active_bet_list(data) is not None else "stake_settled_list_op"
+                    await _put(session, key, response["operationName"])
         await link_stake_fixtures(session)
         await session.commit()
     return {"stored": stored, "outcomes": outcomes_seen}
@@ -506,13 +544,17 @@ class BetList(BaseModel):
 
 @router.post("/helper/bets")
 async def helper_bets(body: BetList) -> dict[str, Any]:
-    """The helper re-runs your Stake "My Bets" request every minute; this stores the result."""
+    """The helper re-runs your Stake "My Bets" request every minute (Active, or every few minutes
+    Settled); this stores the result. Results per bet and per leg are read from it by
+    backend/bet_results.py at the next cycle."""
     data = _scrub(body.data or {})
     bets = parse_sport_bets(data)
     listed = active_bet_list(data)
     closed = 0
     async with AsyncSessionFactory() as session:
         await _store_stake_bets(session, bets)
+        if listed is None:  # not the Active list: the Settled one was read
+            await _put(session, "stake_settled_list_at", datetime.now(UTC).isoformat())
         # A bet that has left Stake's active list is settled (or cashed out). Only trust a full
         # list: one that is really the active list and shorter than the requested page size.
         if listed is not None and len(listed) < cfg("stake.active_list_limit"):

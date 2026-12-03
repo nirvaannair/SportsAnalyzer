@@ -49,11 +49,12 @@ export function StatusDot({ tone }: { tone: keyof typeof DOT }) {
   return <span className={`inline-block size-2 rounded-full ${DOT[tone]}`} />
 }
 
-export function Badge({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'accent' | 'warn' }) {
+export function Badge({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'accent' | 'warn' | 'bad' }) {
   const tones = {
     neutral: 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300',
     accent: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300',
     warn: 'bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300',
+    bad: 'bg-rose-50 text-rose-700 dark:bg-rose-950 dark:text-rose-300',
   }
   return <span className={`inline-flex items-center whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium ${tones[tone]}`}>{children}</span>
 }

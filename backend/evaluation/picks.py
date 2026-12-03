@@ -1,0 +1,280 @@
+"""Selected-pick correction: how far to trust the model's chance on the picks we actually choose.
+
+Why: strategies bet where the model's chance is furthest above the price. Wherever a model is too
+optimistic, that shows up as "value" more often, so the picks we choose are over-confident on
+average even when the model is well calibrated on all matches (selection bias, the winner's
+curse). The forward test shows it: on 2026-12-03 every model's 1X2 favourites won more often than
+predicted (the models are a little timid overall), but their value picks won less often than
+predicted (e.g. blend: Over/Under value picks said 51%, won 33%).
+
+What: from the real results of settled picks (forward-test value picks of every model, plus every
+paper and real bet leg), a Bayesian logistic map per model and market:
+
+    logit(p') = a + b * logit(p) + u[league]
+
+fitted in three levels, each shrunk towards the one above: pooled over all models and markets
+(shrunk towards "no change": a = 0, b = 1), per market, per model and market. League offsets u
+(shrunk towards 0) show where picks do better or worse than predicted. With few results it stays
+close to "no change" and moves as evidence comes in. A pick that several models chose counts once
+in the pooled fits (one match, one result).
+
+Only the model's own chance goes in, never a price (README §5.0): the map is learned from real
+results and changes betting decisions only (strategies, Value bets page). The models'
+predictions, the forward test and training are untouched. A cross-validated check (picks of
+held-out matches scored by a map fitted without them) shows whether it really helps.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from scipy.optimize import minimize
+from scipy.special import expit
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.core.settings import cfg
+from backend.database.models import (
+    AppSetting,
+    BetLeg,
+    Competition,
+    ForwardPrediction,
+    Match,
+    MockBet,
+)
+
+STATE_KEY = "pick_calibration"
+COLUMNS = ["source", "model", "match_id", "market", "selection", "p", "price", "won", "league", "date"]
+
+
+def logit(p: np.ndarray | float) -> np.ndarray:
+    low, high = cfg("picks.p_clip")
+    q = np.clip(np.asarray(p, dtype=float), low, high)
+    return np.log(q / (1 - q))
+
+
+# ----------------------------------------------------------------------------- fitting
+
+def fit_map(z: np.ndarray, y: np.ndarray, w: np.ndarray, *, a0: float = 0.0, b0: float = 1.0,
+            sd_a: float, sd_b: float, offset: np.ndarray | None = None,
+            groups: np.ndarray | None = None, sd_group: float | None = None) -> tuple[float, float, np.ndarray]:
+    """Maximum a-posteriori weighted logistic regression y ~ a + b*z (+ offset) (+ u[group]),
+    with priors a ~ N(a0, sd_a), b ~ N(b0, sd_b), u ~ N(0, sd_group). Returns (a, b, u)."""
+    k = int(groups.max()) + 1 if groups is not None and len(groups) else 0
+    off = np.zeros(len(z)) if offset is None else offset
+
+    def objective(theta: np.ndarray) -> tuple[float, np.ndarray]:
+        a, b, u = theta[0], theta[1], theta[2:]
+        eta = a + b * z + off + (u[groups] if k else 0.0)
+        nll = -np.sum(w * (y * eta - np.logaddexp(0.0, eta)))
+        resid = w * (expit(eta) - y)
+        value = nll + (a - a0) ** 2 / (2 * sd_a ** 2) + (b - b0) ** 2 / (2 * sd_b ** 2)
+        grad = [resid.sum() + (a - a0) / sd_a ** 2, (resid * z).sum() + (b - b0) / sd_b ** 2]
+        if k:
+            value += float(np.sum(u ** 2)) / (2 * sd_group ** 2)
+            grad_u = np.bincount(groups, weights=resid, minlength=k) + u / sd_group ** 2
+            return float(value), np.concatenate([grad, grad_u])
+        return float(value), np.array(grad)
+
+    start = np.concatenate([[a0, b0], np.zeros(k)])
+    result = minimize(objective, start, jac=True, method="L-BFGS-B")
+    return float(result.x[0]), float(result.x[1]), result.x[2:]
+
+
+def _pick_key(frame: pd.DataFrame) -> pd.Series:
+    return frame["match_id"].astype(str) + "|" + frame["market"] + "|" + frame["selection"]
+
+
+def fit_all(frame: pd.DataFrame) -> dict[str, Any]:
+    """The three-level map (pooled -> market -> model and market) plus league offsets."""
+    c = cfg("picks")
+    z, y = logit(frame["p"].to_numpy()), frame["won"].to_numpy(dtype=float)
+    key = _pick_key(frame)
+    w = (1.0 / key.map(key.value_counts())).to_numpy(dtype=float)  # one unit per distinct pick
+    leagues = frame["league"].fillna("?").astype(str)
+    names = sorted(leagues.unique())
+    groups = leagues.map({name: i for i, name in enumerate(names)}).to_numpy()
+    a, b, u = fit_map(z, y, w, sd_a=c["prior_sd_intercept"], sd_b=c["prior_sd_slope"],
+                      groups=groups, sd_group=c["league_sd"])
+    offset = u[groups]
+    markets: dict[str, dict[str, float]] = {}
+    for market, idx in frame.groupby("market").indices.items():
+        am, bm, _ = fit_map(z[idx], y[idx], w[idx], a0=a, b0=b, sd_a=c["child_sd_intercept"],
+                            sd_b=c["child_sd_slope"], offset=offset[idx])
+        markets[str(market)] = {"a": round(am, 4), "b": round(bm, 4), "n": round(float(w[idx].sum()), 1)}
+    models: dict[str, dict[str, dict[str, float]]] = {}
+    for (model, market), idx in frame.groupby(["model", "market"]).indices.items():
+        parent = markets[str(market)]
+        am, bm, _ = fit_map(z[idx], y[idx], np.ones(len(idx)), a0=parent["a"], b0=parent["b"],
+                            sd_a=c["child_sd_intercept"], sd_b=c["child_sd_slope"], offset=offset[idx])
+        models.setdefault(str(model), {})[str(market)] = {"a": round(am, 4), "b": round(bm, 4), "n": int(len(idx))}
+    counts = leagues.groupby(leagues).size()
+    unique = int(key.nunique())
+    return {"pooled": {"a": round(a, 4), "b": round(b, 4), "n": unique},
+            "leagues": {name: {"u": round(float(u[i]), 4), "n": int(counts[name])} for i, name in enumerate(names)},
+            "markets": markets, "models": models, "n_picks": int(len(frame)), "n_unique": unique,
+            "active": bool(c["enabled"]) and unique >= c["min_picks"]}
+
+
+def _params(state: dict[str, Any], model: str | None, market: str | None) -> dict[str, float]:
+    return ((state.get("models") or {}).get(model or "", {}).get(market or "")
+            or (state.get("markets") or {}).get(market or "") or state["pooled"])
+
+
+def corrected(state: dict[str, Any] | None, model: str | None, market: str | None, league: str | None,
+              p: float) -> float:
+    """The chance to bet with: the model's p through the learned map (unchanged until active)."""
+    if not state or not state.get("active") or p is None:
+        return p
+    params = _params(state, model, market)
+    u = ((state.get("leagues") or {}).get(league or "?") or {}).get("u", 0.0)
+    return float(expit(params["a"] + params["b"] * float(logit(p)) + u))
+
+
+def apply_frame(state: dict[str, Any], frame: pd.DataFrame) -> np.ndarray:
+    return np.array([corrected(state, r.model, r.market, r.league, r.p) for r in frame.itertuples()])
+
+
+# ----------------------------------------------------------------------------- honest check
+
+def _logloss(p: np.ndarray, y: np.ndarray) -> float:
+    low, high = cfg("picks.p_clip")
+    q = np.clip(p, low, high)
+    return float(-np.mean(y * np.log(q) + (1 - y) * np.log(1 - q)))
+
+
+def _scores(frame: pd.DataFrame, cv: np.ndarray) -> dict[str, Any]:
+    y, p = frame["won"].to_numpy(dtype=float), frame["p"].to_numpy(dtype=float)
+    priced = frame["price"].notna().to_numpy()
+    price = frame["price"].to_numpy(dtype=float)
+    unit = np.where(y == 1, price - 1, -1.0)
+    kept = priced & (cv * np.nan_to_num(price) - 1 >= cfg("forward.value_min_edge"))
+    return {"n": int(len(frame)), "hit_rate": round(float(y.mean()), 4), "mean_p": round(float(p.mean()), 4),
+            "mean_p_corrected": round(float(cv.mean()), 4),
+            "logloss_raw": round(_logloss(p, y), 5), "logloss_corrected": round(_logloss(cv, y), 5),
+            "brier_raw": round(float(np.mean((p - y) ** 2)), 5), "brier_corrected": round(float(np.mean((cv - y) ** 2)), 5),
+            "priced": int(priced.sum()), "profit_raw": round(float(unit[priced].sum()), 2),
+            "kept": int(kept.sum()), "profit_kept": round(float(unit[kept].sum()), 2)}
+
+
+def cross_validate(frame: pd.DataFrame) -> np.ndarray:
+    """Each pick scored by a map fitted without its match (matches split into cfg picks.cv_folds)."""
+    folds = cfg("picks.cv_folds")
+    matches = frame["match_id"].unique()
+    order = np.random.default_rng(cfg("picks.cv_seed")).permutation(len(matches))
+    fold_of = {m: i % folds for i, m in enumerate(matches[order])}
+    fold = frame["match_id"].map(fold_of).to_numpy()
+    out = frame["p"].to_numpy(dtype=float).copy()
+    for k in range(folds):
+        test = fold == k
+        if not test.any() or test.all():
+            continue
+        state = {**fit_all(frame[~test]), "active": True}
+        out[test] = apply_frame(state, frame[test])
+    return out
+
+
+def evaluate(frame: pd.DataFrame) -> dict[str, Any]:
+    """Cross-validated: log loss / Brier of the picks before and after the correction, and what the
+    value picks the correction would still keep (corrected chance x price - 1 >= the forward test's
+    value threshold) earned, as 1-unit singles, versus all of them."""
+    cv = cross_validate(frame)
+    by_model = {str(model): _scores(frame.iloc[idx], cv[idx]) for model, idx in frame.groupby("model").indices.items()}
+    by_market = {str(market): _scores(frame.iloc[idx], cv[idx]) for market, idx in frame.groupby("market").indices.items()}
+    return {"overall": _scores(frame, cv), "models": by_model, "markets": by_market}
+
+
+# ----------------------------------------------------------------------------- data + state
+
+async def load_picks(session: AsyncSession) -> pd.DataFrame:
+    """Settled picks: forward-test value picks and every bet leg the models chose (one row per
+    model, match, market and selection; a real or paper bet leg wins over the forward test's copy)."""
+    sources = set(cfg("picks.sources"))
+    rows: list[dict[str, Any]] = []
+    if "forward" in sources:
+        for model, match_id, market, selection, p, price, status, league, day in (await session.execute(
+                select(ForwardPrediction.model, ForwardPrediction.match_id, MockBet.market, MockBet.selection,
+                       MockBet.p_model, MockBet.price, MockBet.status, Competition.code, Match.match_date)
+                .join(ForwardPrediction, ForwardPrediction.id == MockBet.prediction_id)
+                .join(Match, Match.id == ForwardPrediction.match_id)
+                .join(Competition, Competition.id == Match.competition_id)
+                .where(MockBet.rule == "value", MockBet.status.in_(["won", "lost"])))).all():
+            rows.append({"source": "forward", "model": model, "match_id": match_id, "market": market,
+                         "selection": selection, "p": p, "price": price, "won": int(status == "won"),
+                         "league": league, "date": day})
+    if "bets" in sources:
+        for model, match_id, market, selection, p, price, status, league, day in (await session.execute(
+                select(BetLeg.model, BetLeg.match_id, BetLeg.market, BetLeg.selection, BetLeg.p_model,
+                       BetLeg.price, BetLeg.status, BetLeg.league, Match.match_date)
+                .join(Match, Match.id == BetLeg.match_id)
+                .where(BetLeg.status.in_(["won", "lost"]), BetLeg.p_model.is_not(None),
+                       BetLeg.model.is_not(None), BetLeg.market.is_not(None)))).all():
+            rows.append({"source": "bets", "model": model, "match_id": match_id, "market": market,
+                         "selection": selection, "p": p, "price": price, "won": int(status == "won"),
+                         "league": league, "date": day})
+    frame = pd.DataFrame(rows, columns=COLUMNS)
+    if frame.empty:
+        return frame
+    frame["rank"] = (frame["source"] != "bets").astype(int)
+    frame = (frame.sort_values("rank").drop_duplicates(["model", "match_id", "market", "selection"])
+             .drop(columns="rank").sort_values(["date", "match_id"]).reset_index(drop=True))
+    return frame
+
+
+async def load_state(session: AsyncSession) -> dict[str, Any]:
+    row = await session.get(AppSetting, STATE_KEY)
+    return dict(row.value) if row and isinstance(row.value, dict) else {}
+
+
+def _signature(frame: pd.DataFrame) -> str:
+    return f"{len(frame)}:{int(frame['won'].sum())}:{int(frame['match_id'].sum())}" if not frame.empty else "0"
+
+
+async def refresh(session: AsyncSession, force: bool = False) -> dict[str, Any]:
+    """Refit the map (and its cross-validated check) when new picks have settled."""
+    import asyncio
+
+    frame = await load_picks(session)
+    current = await load_state(session)
+    signature = _signature(frame)
+    settings_stamp = repr(sorted(cfg("picks").items()))
+    if not force and current.get("signature") == signature and current.get("settings") == settings_stamp:
+        return {"picks": "unchanged", "n_unique": current.get("n_unique", 0)}
+    if frame.empty:
+        state: dict[str, Any] = {"active": False, "n_picks": 0, "n_unique": 0, "pooled": {"a": 0.0, "b": 1.0, "n": 0},
+                                 "leagues": {}, "markets": {}, "models": {}}
+    else:
+        state = await asyncio.to_thread(fit_all, frame)
+        state["cv"] = await asyncio.to_thread(evaluate, frame) if frame["match_id"].nunique() >= cfg("picks.cv_folds") else None
+        state["sources"] = {str(k): int(v) for k, v in frame["source"].value_counts().items()}
+    state.update(signature=signature, settings=settings_stamp, fitted_at=datetime.now(UTC).isoformat())
+    statement = insert(AppSetting).values(key=STATE_KEY, value=state)
+    await session.execute(statement.on_conflict_do_update(index_elements=["key"], set_={"value": statement.excluded.value}))
+    return {"picks": "refitted", "n_unique": state["n_unique"], "active": state["active"]}
+
+
+async def corrector(session: AsyncSession) -> Callable[[str | None, str | None, str | None, float], float]:
+    """A function (model, market, league, p) -> the chance to bet with. Identity when switched off."""
+    state = await load_state(session) if cfg("picks.apply_to_strategies") else {}
+    return lambda model, market, league, p: corrected(state, model, market, league, p)
+
+
+async def evidence(session: AsyncSession) -> dict[str, Any]:
+    """What the results say at this moment (saved with every training run, shown on the Results page):
+    legs decided per status, forward-test matches settled, and the correction's cross-validated score."""
+    from sqlalchemy import func
+
+    legs = {str(s): int(n) for s, n in (await session.execute(
+        select(BetLeg.status, func.count()).group_by(BetLeg.status))).all()}
+    forward = int((await session.execute(select(func.count(func.distinct(ForwardPrediction.match_id))).where(
+        ForwardPrediction.settled_at.is_not(None)))).scalar_one())
+    state = await load_state(session)
+    overall = ((state.get("cv") or {}).get("overall")) or {}
+    return {"legs": legs, "forward_matches_settled": forward, "picks": state.get("n_unique", 0),
+            "correction_active": bool(state.get("active")), "pooled": state.get("pooled"),
+            "picks_logloss_raw": overall.get("logloss_raw"), "picks_logloss_corrected": overall.get("logloss_corrected")}
