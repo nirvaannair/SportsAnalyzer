@@ -11,6 +11,10 @@ def test_reasons_are_plain() -> None:
     assert _reason({"created": 1}) == "Made 1 bet."
     assert _reason({"created": 0, "notes": ["daily limit reached"], "candidates": 4}) == "No bet: daily limit reached."
     assert "filters" in _reason({"created": 0, "notes": [], "candidates": 0})
+    # skipped Stake prices are a side note after the real reason
+    text = _reason({"created": 0, "notes": ["waiting for bet #16 to finish"], "candidates": 0,
+                    "skipped_prices": "5 Stake prices skipped: closed (5)"})
+    assert text.startswith("No bet: waiting for bet #16") and text.endswith("(Also: 5 Stake prices skipped: closed (5).)")
 
 
 async def test_record_keeps_newest_first_and_caps(db_session, settings_override) -> None:

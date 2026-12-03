@@ -1428,7 +1428,10 @@ lookahead_days = 4
 stake_price_max_age_hours = 6    # paper trading and the Value bets page
 # Real money: a Stake price is only bet if it passes every check in backend/execution/bettable.py, when the
 # slip is built and again right before the helper sends it.
-default_model = "blend"
+# The model new strategies bet with and the Matches / Value bets / Forward test pages show first. ML ensemble
+# (average of XGBoost auto and neural net auto) has the lowest backtest log loss on 1X2, Over/Under 2.5 and BTTS
+# (31,884 matches, 2018/19 on). Each strategy can pick its own model on the Overview page.
+default_model = "ml_ensemble"
 
 # Multi bets ("Bet type: multi" on a strategy). With a target-odds value the app searches every
 # analysed upcoming match for the slip whose total odds land near the target and that the models

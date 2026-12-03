@@ -52,6 +52,11 @@ function Segmented<T extends string>({ value, options, onChange }: {
   )
 }
 
+// A preview made with any of these different from now is out of date and is hidden.
+const STALE_KEYS: (keyof StrategyRow)[] = ['model', 'mode', 'bet_style', 'kind', 'target_odds', 'multi_legs', 'leg_min_edge',
+  'min_edge', 'min_prob', 'max_prob', 'min_price', 'max_price', 'markets', 'leagues', 'starting_bet', 'stake_pct',
+  'kelly_fraction', 'max_stake', 'reinvest_pct', 'max_bets_per_day']
+
 const pctText = (v: number) => `${(v * 100).toFixed(1)}%`
 
 /** What the strategy would bet right now: the multi slip or the singles, each match clickable. */
@@ -60,9 +65,11 @@ function Preview({ data, onOpen }: { data: SlipPreview; onOpen: (matchId: number
     <div className="mt-3 rounded-lg border border-zinc-200 p-3 text-sm dark:border-zinc-800">
       <div className="mb-2 text-xs text-zinc-500 dark:text-zinc-400">
         Analysed {data.analysed} upcoming matches · {data.priced} with prices · {data.candidates} picks passed the filters
-        {data.target_window && ` · looking for total odds ${data.target_window[0]}–${data.target_window[1]}`}
+        {data.target_window && ` · looking for total odds ${data.target_window[0]}–${data.target_window[1]} (target ${data.target_odds}×)`}
+        {` · preview made ${new Date(data.made_at).toLocaleTimeString()}`}
       </div>
       {data.bets.length === 0 && <p className="text-zinc-500">Nothing to bet right now{data.notes.length ? `: ${data.notes.join('; ')}` : ''}.</p>}
+      {data.skipped && <p className="mt-1 text-xs text-zinc-400">Also: {data.skipped}.</p>}
       {data.bets.map((b, i) => (
         <div key={i} className="mb-3 last:mb-0">
           {b.type === 'multi' && (
@@ -190,7 +197,9 @@ function StrategyRowView({ s }: { s: StrategyRow }) {
         <GrowthCalculator startingBet={s.starting_bet ?? 1} odds={s.target_odds ?? 5} reinvestPct={s.reinvest_pct}
           onApply={(v) => update.mutate({ ...v, kind: 'compound', bet_style: 'multi' })} />
       )}
-      {preview.data && <Preview data={preview.data} onOpen={setOpenMatch} />}
+      {preview.data && (STALE_KEYS.some((k) => JSON.stringify(preview.data.strategy[k]) !== JSON.stringify(s[k]))
+        ? <p className="mt-3 text-xs text-amber-600">Settings changed since the last preview. Press Preview bets again.</p>
+        : <Preview data={preview.data} onOpen={setOpenMatch} />)}
       {preview.error && <p className="mt-2 text-xs text-rose-600">{(preview.error as Error).message}</p>}
       {openMatch !== null && <MatchAnalysisDialog matchId={openMatch} onClose={() => setOpenMatch(null)} />}
 
