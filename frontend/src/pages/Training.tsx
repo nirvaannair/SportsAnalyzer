@@ -251,17 +251,33 @@ function Results({ run }: { run: TrainingRun }) {
       <CardHeader title="Which data helped (tested before training)" aside={<span className="text-xs text-zinc-500">XGBoost, seasons from {selection.first_season}</span>} />
       <table className="w-full text-sm">
         <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-          <tr><td className="px-5 py-2 text-zinc-500">Without any extra group</td><td className="tabular px-3 py-2 text-right">{num(selection.baseline)}</td><td /><td /></tr>
+          <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+            <th className="px-5 py-2 font-medium">Inputs</th>
+            <th className="px-3 py-2 text-right font-medium" title="Share of the tested matches that had this data at all">Matches with this data</th>
+            <th className="px-3 py-2 text-right font-medium">Log loss</th>
+            <th className="px-3 py-2 text-right font-medium">Change</th>
+            <th className="px-5 py-2" />
+          </tr>
+          <tr><td className="px-5 py-2 text-zinc-500">Without any extra group</td><td /><td className="tabular px-3 py-2 text-right">{num(selection.baseline)}</td><td /><td /></tr>
           {Object.entries(selection.groups).map(([g, r]) => (
             <tr key={g}>
               <td className="px-5 py-2">With {g.replaceAll('_', ' ')}</td>
-              <td className="tabular px-3 py-2 text-right">{num(r.logloss)}</td>
-              <td className={`tabular px-3 py-2 text-right ${r.gain > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>{r.gain > 0 ? '−' : '+'}{Math.abs(r.gain).toFixed(4)}</td>
-              <td className="px-5 py-2 text-right"><Badge tone={r.kept ? 'accent' : 'neutral'}>{r.kept ? 'kept' : 'left out'}</Badge></td>
+              <td className={`tabular px-3 py-2 text-right ${r.coverage !== undefined && selection.min_coverage !== undefined && r.coverage < selection.min_coverage ? 'text-amber-600' : ''}`}>
+                {r.coverage === undefined ? '—' : `${(r.coverage * 100).toFixed(1)}%`}</td>
+              <td className="tabular px-3 py-2 text-right">{r.logloss === null ? 'not tested' : num(r.logloss)}</td>
+              <td className={`tabular px-3 py-2 text-right ${r.gain === null ? '' : r.gain > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                {r.gain === null ? '' : `${r.gain > 0 ? '−' : '+'}${Math.abs(r.gain).toFixed(4)}`}</td>
+              <td className="px-5 py-2 text-right" title={r.why}><Badge tone={r.kept ? 'accent' : 'neutral'}>{r.kept ? 'kept' : r.why === 'too little data' ? 'too little data' : 'left out'}</Badge></td>
             </tr>
           ))}
         </tbody>
       </table>
+      <p className="px-5 py-3 text-xs text-zinc-500 dark:text-zinc-400">
+        Lower log loss = better predictions. Changes smaller than about 0.001 are within chance.
+        {selection.min_coverage !== undefined
+          ? ` A group is only tested when at least ${Math.round(selection.min_coverage * 100)}% of the tested matches have its data.`
+          : ' This run was made before the data check existed: news had data for under 1% of the tested matches, so its "kept" was chance.'}
+      </p>
     </Card>
   )
   if (rows.length === 0) return selectionCard ?? null
@@ -392,6 +408,23 @@ function TrainingGuide({ run }: { run?: TrainingRun }) {
         API-Football collector are filling this in.</>,
       verdict: lineups !== undefined && lineups > setting<number>('verdicts.lineups_enough') ? 'good' : 'medium',
       verdictLabel: lineups !== undefined && lineups > setting<number>('verdicts.lineups_enough') ? 'Enough' : 'Team data yes, player data growing',
+    },
+    {
+      title: 'What the models learn from',
+      body: <>The final score of every finished match (and its shots and corners), from the football-data.co.uk results
+        files, with scores for the latest matches from ESPN and Stake. From that it builds, for each match, only what was
+        known before kickoff: team strength, recent form, home and away form, rest days, previous meetings, league and time
+        of season. Never bookmaker odds. The extra groups (players from ESPN lineups, news from 80+ feeds, injuries from
+        API-Football, team match stats) are added only when the test above shows they help.</>,
+      verdict: 'info',
+    },
+    {
+      title: 'Are our bets used for training?',
+      body: <>No. The models learn from every match's result, not from our bets: bets are a small, one-sided sample (picked
+        where the model disagreed with the price), and learning from them would bring prices into the models. Bet and
+        pick results are stored per match (Results page) and teach a separate correction: how far to trust the model's
+        chance on the picks we bet on. That correction is what the strategies use.</>,
+      verdict: 'info',
     },
   ]
   return <Guide items={items} />
