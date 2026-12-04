@@ -789,7 +789,7 @@ Every time (one terminal each for the API and the dashboard):
 
 ```powershell
 docker compose up -d --wait db                                    # Postgres 17 on localhost:5433
-.\.venv\Scripts\alembic.exe upgrade head                          # apply database migrations
+.\.venv\Scripts\alembic.exe upgrade heads                         # apply database migrations
 .\.venv\Scripts\uvicorn.exe backend.api.main:app --reload --port 8000   # API on :8000
 npm --prefix frontend run dev                                     # dashboard on http://localhost:5173
 ```

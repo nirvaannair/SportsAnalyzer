@@ -99,7 +99,7 @@ Done "running"
 
 # 3. Database migrations (adds any new tables)
 Step "Database migrations"
-if (-not (Run { & (Join-Path $venv 'alembic.exe') upgrade head })) { Fail "Migrations failed (see above)." }
+if (-not (Run { & (Join-Path $venv 'alembic.exe') upgrade heads })) { Fail "Migrations failed (see above)." }
 Done "up to date"
 
 # 4. API server (also runs automation, the collector and the always-on scraper)
