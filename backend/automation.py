@@ -90,6 +90,48 @@ async def backfill_finished_since(since: datetime) -> str | None:
     return None
 
 
+async def fail_dead_training_runs(session) -> list[int]:
+    """Self-healing: a training run whose process is gone (app restart, crash, PC switched off) would otherwise stay
+    "running" for ever and block every later retrain. Mark it failed so the loop starts a new one; same for a run
+    that never left the queue (training.queued_timeout_minutes)."""
+    from sqlalchemy import select
+
+    from backend import training
+    from backend.database.models import TrainingRun
+    from backend.scraping.run import pid_alive
+
+    now = datetime.now(UTC)
+    rows = (await session.execute(select(TrainingRun).where(TrainingRun.status.in_(training.ACTIVE)))).scalars().all()
+    failed = []
+    for run in rows:
+        if run.status == "running" and not await asyncio.to_thread(pid_alive, run.pid):
+            run.message = "The training process stopped (app restart or crash); the automation loop starts it again."
+        elif run.status == "queued" and now - run.created_at > timedelta(minutes=cfg("training.queued_timeout_minutes")):
+            run.message = "Never started; the automation loop starts it again."
+        else:
+            continue
+        run.status, run.finished_at = "failed", now
+        failed.append(run.id)
+    if failed:
+        await session.commit()
+    return failed
+
+
+def retry_wait(runs: list, days: float) -> datetime | None:
+    """After failed runs in a row (newest first), when to try again: training.retry_after_failed_minutes, doubling
+    per failure, at most retrain_every_days. None = no failure to wait for (or the wait is over)."""
+    failures = 0
+    for run in runs:
+        if run.status != "failed":
+            break
+        failures += 1
+    if not failures:
+        return None
+    minutes = min(cfg("training.retry_after_failed_minutes") * 2 ** (failures - 1), days * 24 * 60)
+    again = (runs[0].finished_at or runs[0].created_at) + timedelta(minutes=minutes)
+    return again if datetime.now(UTC) < again else None
+
+
 async def retrain_cycle() -> dict[str, Any]:
     """Start a training run (all models, auto-selected data) when the last one is older than
     training.retrain_every_days, or earlier once training.retrain_after_new_results matches have
@@ -103,9 +145,14 @@ async def retrain_cycle() -> dict[str, Any]:
     if not days:
         return {"retrain": "off"}
     async with AsyncSessionFactory() as session:
+        dead = await fail_dead_training_runs(session)
         runs = (await session.execute(select(TrainingRun).order_by(TrainingRun.id.desc()).limit(20))).scalars().all()
     if any(r.status in training.ACTIVE for r in runs):
         return {"retrain": "a run is in progress"}
+    wait = retry_wait(runs, days)
+    if wait is not None:
+        return {"retrain": f"run #{runs[0].id} stopped{' (process gone)' if dead else ''}; "
+                           f"starting it again after {wait:%Y-%m-%d %H:%M} UTC"}
     last = next((r for r in runs if r.status == "finished"), None)
     reason = "first run"
     if last:
