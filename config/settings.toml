@@ -1238,14 +1238,32 @@ label = "API-Football"
 base_url = "https://v3.football.api-sports.io"
 plan = "Pro until 2027-01-04: 7,500 requests/day, 300/minute, every season"
 first_season = 2015             # oldest season collected (our match history starts in 2015/16); up to the current one
+# Season order (owner, 2026-12-04: "start with 2026, then 2025 then 2024, then the rest"): the newest
+# core_seasons are collected one after the other, everything about a season before the next older one starts.
+# A task's priority = its base priority + season rank (0 = current) x season_priority_step; seasons older
+# than core_seasons also get older_seasons_after, so they only run once everything else is done.
+core_seasons = 3
+season_priority_step = 100
+older_seasons_after = 10000
 # The current season changes every matchday: its fixture list (kickoffs, final scores) and injury lists get
 # their own kinds, fetched again every refresh_days (fractions of a day: 0.04 = about every hour).
-refresh_days = { current_fixtures = 0.04, current_injuries = 0.25, coaches = 7 }
+refresh_days = { current_fixtures = 0.04, current_injuries = 0.25, coverage = 7, coaches = 7, squads = 7, transfers = 30 }
+# What API-Football holds per league and season (leagues?id=, one request per competition, first of all):
+# injury lists and match details are only asked for where the coverage says they exist, so no request
+# comes back empty (on the first Pro day injury lists of seasons without coverage came back empty).
+coverage = { kind = "coverage", endpoint = "leagues", label = "Data coverage", priority = 0 }
+# Fixture lists and injury lists per league and season (base priorities; the season rank is added).
+lists = { injuries = 10, fixtures = 20 }
 # Match details: one /fixtures?ids=a-b-c request returns, for up to `fixture_batch` finished matches at once,
 # team stats with expected goals (xG), every player's stats and rating, lineups and events.
 details = { kind = "fixture_details", label = "Match details (team stats + xG, player ratings, lineups)", fixture_batch = 20, priority = 50 }
-# Coach history per club (start / end month of every coach), for the "coach" feature group.
-coaches = { kind = "coaches", label = "Coach history", priority = 40 }
+# Per club, for the clubs in our leagues during the core seasons: coach history ("coach" feature group),
+# current squad (age, position, shirt number), transfer history; then the injury history of every squad
+# player (sidelined, `batch` players per request). Base priorities after the current season's match details.
+coaches = { kind = "coaches", endpoint = "coachs", label = "Coach history", priority = 60 }
+squads = { kind = "squads", endpoint = "players/squads", label = "Squad", priority = 65 }
+transfers = { kind = "transfers", endpoint = "transfers", label = "Transfers", priority = 70 }
+sidelined = { kind = "sidelined", endpoint = "sidelined", label = "Injury history", batch = 20, priority = 80 }
 # Per-fixture kinds the free plan used (one request per match); still-pending ones are marked "superseded",
 # the batched match details cover them.
 superseded_kinds = ["fixture_statistics", "fixture_players"]
@@ -1254,14 +1272,18 @@ statuses_finished = ["FT", "AET", "PEN"]
 # Back-fill (everything except the refresh_days kinds) stops this many requests short of the daily budget,
 # so the current season's fixture lists and injury lists can still be refreshed later in the day.
 backfill_reserve = 400
-min_interval_seconds = 0.5      # 120 requests/minute at most (the plan allows 300)
+# The plan is read from API-Football's /status (free, not counted) at every re-plan: its daily limit caps the
+# budget, and the per-minute limit from response headers sets the pace (rate_share of it), so the collector
+# follows the plan by itself when Pro ends on 2027-01-04 (free plan: 100/day, 10/minute, no current season).
+rate_share = 0.4
+min_interval_seconds = 0.5      # fastest pace ever used; slower when the plan's per-minute limit asks for it
 plan_per_minute = 300
 plan_daily_limit = 7500
 default_daily_budget = 7300
 key_env = "API_FOOTBALL_API_KEY"
 key_header = "x-apisports-key"
 signup_url = "https://dashboard.api-football.com/register"
-collects = "Every season since 2015/16: fixture lists, injury lists, coach histories, then match details for every finished match in batches of 20 (team stats with xG, player ratings and stats, lineups, events). The current season's fixtures are refreshed hourly and its injuries every 6 hours."
+collects = "Season by season, newest first (2026/27, 2025/26, 2024/25, then older): fixture lists, injury lists where API-Football has them, match details in batches of 20 (team stats with xG, player ratings and stats, lineups); then coach histories, squads, transfers and injury histories of the clubs in our leagues. Only the leagues we bet on (owner, 2026-12-04). The current season is refreshed hourly (fixtures) and every 6 hours (injuries)."
 
 [collector.providers.football_data_org]
 label = "football-data.org"

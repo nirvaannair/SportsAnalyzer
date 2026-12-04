@@ -80,8 +80,23 @@ def api_football_seasons(today: date | None = None) -> list[int]:
     return list(range(_season_start(today), first - 1, -1))
 
 
+def season_priority(base: int, season: int, newest: int) -> int:
+    """Lower runs first. Everything about a season runs before the next older season starts; seasons past
+    core_seasons only after everything else (owner: 2026, then 2025, then 2024, then the rest)."""
+    settings = cfg("collector.providers.api_football")
+    rank = max(0, newest - season)
+    later = settings["older_seasons_after"] if rank >= settings["core_seasons"] else 0
+    return int(base + rank * settings["season_priority_step"] + later)
+
+
 def _api_football_tasks() -> list[TaskSpec]:
-    tasks = []
+    """Only the leagues we bet on ([[leagues]]): what API-Football holds for each (coverage), then per season
+    the fixture and injury lists. Injury lists for seasons without coverage are skipped once the coverage
+    answer is in (engine.apply_coverage)."""
+    settings = cfg("collector.providers.api_football")
+    coverage, lists = settings["coverage"], settings["lists"]
+    tasks = [TaskSpec(coverage["kind"], coverage["endpoint"], {"id": lg["api_football"]},
+                      f"{coverage['label']} {lg['name']}", coverage["priority"]) for lg in cfg("leagues")]
     seasons = api_football_seasons()
     for season in seasons:
         current = season == seasons[0]
@@ -90,10 +105,10 @@ def _api_football_tasks() -> list[TaskSpec]:
             label = f"{lg['name']} {_season_label(season)}"
             # The current season changes every matchday: its own kinds, fetched again (refresh_days).
             tasks.append(TaskSpec("current_injuries" if current else "injuries", "injuries", p,
-                                  f"Injuries {label}", 10))
+                                  f"Injuries {label}", season_priority(lists["injuries"], season, seasons[0])))
             tasks.append(TaskSpec("current_fixtures" if current else "fixtures", "fixtures", p,
-                                  f"Fixtures {label}", 20))
-    # Batched match details and coach histories are added by expand_followups() once fixture lists are in.
+                                  f"Fixtures {label}", season_priority(lists["fixtures"], season, seasons[0])))
+    # Match details and per-club requests are added by engine.expand_followups() once fixture lists are in.
     return tasks
 
 

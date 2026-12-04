@@ -690,6 +690,23 @@ and asked to exploit it fully, and to add ClubElo.
 - `predictions` joined the forbidden endpoint words: API-Football's own predictions may lean on bookmaker prices.
 - The daily budget was raised to 7,300 on the Data sources page (DB state; settings default is the same).
 
+**Making the month count (owner, 2026-12-04, later):** Pro ends 2027-01-04 and won't be renewed, so no request
+may be wasted, and only the leagues we bet on are collected. Changes:
+- **Season order:** 2026/27 first, then 2025/26, then 2024/25 (`core_seasons = 3`), each finished before the next
+  one starts: task priority = base + season rank × `season_priority_step`. Older seasons only run after everything
+  else (`older_seasons_after`). Pending tasks follow a changed order at the next re-plan.
+- **Coverage first:** `leagues?id=` (one request per league, weekly) says what API-Football holds per season.
+  Injury lists without coverage are marked `skipped` (e.g. Segunda División has injuries only for 2025/26), and
+  match details are only asked for where details exist. On the first Pro morning ~140 requests went to injury lists
+  of old seasons that came back empty; that can't happen any more.
+- **Per club** (clubs in our leagues during the core seasons only; others `skipped`): coach history, current squad
+  (age, position, number), transfer history; then the **injury history** of every squad player (`sidelined`,
+  20 players per request). Squads, transfers and sidelined are stored raw for now (parsers are a next step).
+- **Follows the plan by itself:** every re-plan reads `/status` (free): its daily limit caps the budget, and the
+  per-minute limit from response headers sets the pace (`rate_share`). When the plan drops to free on 2027-01-04
+  the collector slows to the free limits, and current-season requests come back "not in plan" and are marked
+  unavailable. ESPN, football-data.org, OpenLigaDB and football-data.co.uk stay the sources for current data.
+
 **Parsing** (`backend/collector/af_details.py`): details become team stats on our matches (`team_match_stats`,
 `af_*`, the same as before) and one row per player per match in the new table **`af_player_matches`** (minutes,
 rating, started, position, all numeric stats as JSON; API-Football ids, mapped to ours when features are built).
