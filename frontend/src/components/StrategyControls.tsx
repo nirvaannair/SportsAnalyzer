@@ -146,7 +146,7 @@ function Tracker({ s }: { s: StrategyRow }) {
   const tone: Record<string, string> = { won: 'text-emerald-600 dark:text-emerald-400', lost: 'text-rose-600', open: 'text-amber-600' }
   return (
     <div className="mt-3">
-      <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-6">
+      <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
         {tiles.map(([k, v, hint]) => (
           <div key={k}>
             <dt className="text-xs text-zinc-500 dark:text-zinc-400">{k}</dt>
