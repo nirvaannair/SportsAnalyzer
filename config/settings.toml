@@ -1452,6 +1452,18 @@ price_max_age_minutes = 45      # the Stake price must have been refreshed this 
 kickoff_tolerance_minutes = 180 # Stake's kick-off must be this close to ours (when we know ours)
 team_scope = "tracked"          # both teams must play in these divisions this season ([teams.scopes])
 
+# "Only very sure" (owner's rule, 2026-12-04): once the Stake wallet holds more than `above` (₹), every
+# strategy (paper and real) only bets selections the models are very sure of: the chance after the
+# selected-pick correction must be at least `min_chance` (for a multi, the whole slip's chance, so every
+# leg is at least that sure too), with at least `min_edge` value, and only while the correction has enough
+# settled picks to be trusted (`require_correction`). Below `above` the strategies bet as configured.
+[strategies.sure_mode]
+enabled = true
+above = 5000.0                  # ₹ in the Stake wallet (the helper's latest reading)
+min_chance = 0.80               # corrected chance of winning, per single or per whole multi slip
+min_edge = 0.03                 # value still required (chance x price - 1); a strategy's own higher minimum wins
+require_correction = true       # no bets at all in this mode until the selected-pick correction is active
+
 [strategies.multi]
 target_tolerance = 0.15         # accept total odds within ±15% of the target (5 -> 4.25 to 5.75)
 min_legs = 2

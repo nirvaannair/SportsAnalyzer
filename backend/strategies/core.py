@@ -89,6 +89,12 @@ class Candidate:
         return self.p * self.price - 1
 
 
+def very_sure(picks: Iterable[Any], min_chance: float, min_edge: float) -> list[Any]:
+    """Only the picks (singles or whole multi slips) the models are very sure of and that are still value:
+    chance (after the selected-pick correction) >= min_chance and chance x price - 1 >= min_edge."""
+    return [c for c in picks if c.p >= min_chance and c.edge >= min_edge]
+
+
 def best_per_market(candidates: Iterable[Candidate]) -> list[Candidate]:
     """At most one selection per match and market: the one with the biggest edge."""
     best: dict[tuple[int, str], Candidate] = {}

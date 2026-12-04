@@ -37,7 +37,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-03, plain-English pages, ML ensemble as the betting model, API-Football xG first)
+## Project handover (last updated 2026-12-04, only-very-sure bets above ₹5,000)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -63,6 +63,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 - **Multi bets (accumulators):** combine several selections into one Stake multi, where all legs must win for the
   combined payout.
 - **Estimated total payout** of all bets currently in play (and the stake at risk), shown on the dashboard.
+- **Only very sure bets once the Stake wallet is above ₹5,000 (added 2026-12-04):** see "Only very sure" below.
 - **Large bets need approval even in Auto mode:** above an approval threshold (e.g. ₹1,000, set by the owner) a bet
   waits for the owner's click before it goes to Stake.
 - **Cash-out:** show Stake's current cash-out value for open bets, and let the owner cash out from the dashboard.
@@ -581,6 +582,20 @@ Owner's questions: what the Value multi card means, which model bets, what train
 - Found in passing (separate session, branch `claude/heuristic-wu-23432e`): API-Football had collected 0 xG
   (`fixture_statistics`) and 310 unparsed player-stat responses; the queue order is being fixed there.
 - Tests: `tests/test_explained_pages.py`, `tests/test_autopilot.py`.
+
+### Only very sure above ₹5,000 (owner's rule, 2026-12-04)
+- Owner: "once the stake goes above 5k, I want the application to make bets which it's only very very very sure of".
+- `[strategies.sure_mode]` in settings (editable on the Settings page): when the **Stake wallet** (the helper's latest
+  reading of the available balance) is above `above` (₹5,000), **every strategy, paper and real**, only bets a single or
+  a whole multi slip whose chance **after the selected-pick correction** is at least `min_chance` (80%) and whose value
+  is at least `min_edge` (3%; the strategy's own higher minimum still applies). For a multi the whole slip must reach
+  80%, so in practice that means one or two near-certain legs; target-odds slips (e.g. 5x) stop betting. If the
+  correction isn't active (too few settled picks, or `picks.apply_to_strategies` off) nothing is bet at all in this
+  mode (`require_correction`), because the raw model chances on picked bets are over-confident.
+- Code: `sure_rule` / `sure_note` in `backend/strategies/engine.py` (applied in `plan`, so previews, the Autopilot
+  notes and real cycles all follow it), `very_sure` in `backend/strategies/core.py`. Overview shows an "Only very
+  sure: on/off" line under the wallet strip. Tests: `tests/test_sure_mode.py`.
+- On 2026-12-04 the wallet was ₹499, so the rule was not active yet.
 
 ### Next steps (in order)
 0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.6**, loaded from

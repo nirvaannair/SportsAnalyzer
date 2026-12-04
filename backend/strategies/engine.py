@@ -51,6 +51,7 @@ from backend.strategies.core import (
     multi_result,
     settle_profit,
     stake_size,
+    very_sure,
     won,
 )
 
@@ -186,6 +187,35 @@ async def stake_wallet(session: AsyncSession) -> float | None:
     return float(value) if value is not None else None
 
 
+async def sure_rule(session: AsyncSession) -> dict[str, Any] | None:
+    """The "only very sure" rule when it applies (Stake wallet above strategies.sure_mode.above), else None.
+
+    'blocked' is set when the rule applies but nothing may be bet at all (the selected-pick correction
+    isn't trusted yet), so the strategy waits rather than betting on the models' raw, over-confident chances.
+    """
+    settings = cfg("strategies.sure_mode")
+    if not settings["enabled"]:
+        return None
+    wallet = await stake_wallet(session)
+    if wallet is None or wallet <= settings["above"]:
+        return None
+    rule = {"wallet": wallet, "above": settings["above"], "min_chance": settings["min_chance"],
+            "min_edge": settings["min_edge"], "blocked": None}
+    if settings["require_correction"] and cfg("picks.apply_to_strategies"):
+        from backend.evaluation.picks import load_state
+
+        if not (await load_state(session)).get("active"):
+            rule["blocked"] = "only-very-sure mode: waiting until the selected-pick correction is active"
+    elif settings["require_correction"]:
+        rule["blocked"] = "only-very-sure mode: the selected-pick correction is switched off (picks.apply_to_strategies)"
+    return rule
+
+
+def sure_note(rule: dict[str, Any]) -> str:
+    return (f"only-very-sure mode (Stake wallet ₹{rule['wallet']:,.0f} is above ₹{rule['above']:,.0f}): "
+            f"bets need a {rule['min_chance']:.0%}+ chance and {rule['min_edge']:.0%}+ value")
+
+
 async def ladder_stake(session: AsyncSession, strategy: Strategy) -> float:
     """The compounding ladder's next stake, from this strategy's settled bets."""
     rows = (await session.execute(
@@ -306,6 +336,14 @@ async def plan(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
         if wallet is not None:
             cap = min(cap, wallet)
             out["wallet"] = wallet
+    sure = await sure_rule(session)  # big wallet: only selections the models are very sure of
+    if sure is not None:
+        out["sure_mode"] = sure
+        if sure["blocked"]:
+            out["notes"].append(sure["blocked"])
+            return out
+        candidates = very_sure(candidates, sure["min_chance"], sure["min_edge"])
+        out["candidates"] = len(candidates)
     ladder = strategy.kind == "compound"
     if ladder:
         if bank.open_stakes > 0:
@@ -330,6 +368,10 @@ async def plan(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
         multi = await asyncio.to_thread(choose_multi, strategy, candidates)
         if multi is None:
             out["notes"].append(_no_multi_note(strategy))
+            return out
+        if sure is not None and not very_sure([multi], sure["min_chance"], sure["min_edge"]):
+            out["notes"].append(f"best slip has a {multi.p:.0%} chance and {multi.edge:.0%} value: "
+                                f"not sure enough for only-very-sure mode")
             return out
         stake = size(multi.p, multi.price, bank.available)
         if stake <= 0:
@@ -365,6 +407,9 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
     real, notes, created = planned["real"], list(planned["notes"]), 0
     if not planned["bets"] and not notes and not planned["candidates"]:
         notes.append("no selection passed its filters (value, price and chance limits)")
+    sure = planned.get("sure_mode")
+    if sure and not sure["blocked"]:
+        notes.insert(0, sure_note(sure))
     decisions: list[dict[str, Any]] = []  # what it chose and what became of it (Autopilot page)
     for item in planned["bets"]:
         stake = item["stake"]
@@ -408,7 +453,7 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
     await session.flush()
     return {"created": created, "candidates": planned["candidates"], "analysed": planned["analysed"],
             "priced": planned["priced"], "notes": notes, "skipped_prices": planned["skipped"],
-            "decisions": decisions}
+            "decisions": decisions, "sure_mode": bool(sure)}
 
 
 async def apply_drawdown_stop(session: AsyncSession, strategy: Strategy) -> bool:
