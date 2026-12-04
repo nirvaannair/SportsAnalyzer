@@ -382,10 +382,14 @@ async def cycle() -> dict[str, Any]:
     async with AsyncSessionFactory() as session:
         current = await latest_run(session, finished=False)
         if current is not None and current.status in ACTIVE:
+            from backend.scraping.run import pid_alive
+
             started = current.started_at or current.created_at
-            if datetime.now(UTC) - started < timedelta(hours=cfg("patterns.stale_hours")):
+            gone = current.status == "running" and not await asyncio.to_thread(pid_alive, current.pid)
+            if not gone and datetime.now(UTC) - started < timedelta(hours=cfg("patterns.stale_hours")):
                 return {"patterns": f"run #{current.id} in progress"}
-            current.status, current.message = "failed", "Stopped responding (marked failed by the automation loop)"
+            current.status, current.message = "failed", ("The pattern process stopped (app restart or crash)" if gone
+                                                          else "Stopped responding (marked failed by the automation loop)")
             current.finished_at = datetime.now(UTC)
             await session.commit()
         training = (await session.execute(select(func.count()).select_from(TrainingRun)

@@ -1428,6 +1428,10 @@ auto_select_min_coverage = 0.2  # share of the tested matches that must have the
 retrain_every_days = 7          # the app retrains itself this often (0 = never automatically)
 retrain_after_new_results = 200 # ... or sooner, once this many matches have finished since the last run (0 = off)
 retrain_after_new_details = 200 # ... or once the newest seasons' API-Football match details are all in and this many detail batches (20 matches each) arrived since the last run (0 = off)
+# Self-healing: a run whose process is gone (app restart, crash, PC off) is marked failed by the automation loop and
+# started again after this many minutes, doubling after each failure in a row (capped at retrain_every_days).
+retry_after_failed_minutes = 30
+queued_timeout_minutes = 30     # a run still queued (never started) after this long is marked failed and retried
 # Extra input groups you can switch on per training run (Training page). Off = blanked, as if never seen.
 [training.feature_groups.players]
 default = false
