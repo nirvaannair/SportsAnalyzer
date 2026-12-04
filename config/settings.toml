@@ -1359,6 +1359,7 @@ auto_select_min_coverage = 0.2  # share of the tested matches that must have the
                                 # the group is left out untested (a gain on mostly blank data is chance)
 retrain_every_days = 7          # the app retrains itself this often (0 = never automatically)
 retrain_after_new_results = 200 # ... or sooner, once this many matches have finished since the last run (0 = off)
+retrain_after_new_details = 200 # ... or once the newest seasons' API-Football match details are all in and this many detail batches (20 matches each) arrived since the last run (0 = off)
 # Extra input groups you can switch on per training run (Training page). Off = blanked, as if never seen.
 [training.feature_groups.players]
 default = false

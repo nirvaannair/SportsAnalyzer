@@ -804,7 +804,9 @@ when proposed).
    mode switched on (strategy 6 is ready but still off/paper; that switch is the owner's).
 1. Nothing to do by hand: the weekly retrain re-tests players, injuries, team stats, European games and (new)
    player ratings and coach as their data grows (lineups now 27k matches). **Once the API-Football back-fill is done (about a day), start a
-   training run with auto-selection** so the new groups and the full xG history are tested straight away.
+   training run with auto-selection** so the new groups and the full xG history are tested straight away. This now
+   happens by itself: `training.retrain_after_new_details` starts a run once the newest seasons' match details are
+   all in (`backend/automation.py`, `backfill_finished_since`).
 1. **Before 2027-01-04** (Pro ends): decide whether to renew. If not, set the API-Football settings back to the
    free plan (see Known issues). Optional while Pro lasts: fetch **confirmed lineups** about 50 minutes before
    kickoff (`fixtures?ids=` for upcoming matches) and re-predict with the real XI.
