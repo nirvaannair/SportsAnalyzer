@@ -445,7 +445,6 @@ def calibration_error(frame: pd.DataFrame, market: str) -> float:
     for k in classes:
         pk, yk = p[:, k], (y == k).astype(float)
         which = np.minimum((pk * bins).astype(int), bins - 1)
-        total = np.bincount(which, minlength=bins)
         said = np.bincount(which, weights=pk, minlength=bins)
         hit = np.bincount(which, weights=yk, minlength=bins)
         errors.append(float(np.abs(hit - said).sum() / max(len(pk), 1)))

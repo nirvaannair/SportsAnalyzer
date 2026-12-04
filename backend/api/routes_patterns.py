@@ -23,7 +23,7 @@ from backend.database.models import AppSetting, Pattern, PatternFinding, Pattern
 from backend.scraping.run import pid_alive
 
 router = APIRouter(prefix="/api/patterns")
-STATUS_ORDER = {"confirmed": 0, "candidate": 1, "faded": 2, "dropped": 3}
+STATUSES = ("confirmed", "candidate", "faded", "dropped")  # display order
 
 
 def _run(run: PatternRun) -> dict[str, Any]:
@@ -60,7 +60,7 @@ async def overview() -> dict[str, Any]:
         proposals = await session.get(AppSetting, patterns.PROPOSALS_KEY)
         live = await patterns.live_record(session)
     finished = [r for r in runs if r.status == "finished"]
-    listed = sorted(rows, key=lambda p: (STATUS_ORDER.get(p.status, 9), -abs((p.latest or {}).get("discovery", {}).get("gap", 0))))
+    listed = sorted(rows, key=lambda p: (STATUSES.index(p.status) if p.status in STATUSES else len(STATUSES), -abs((p.latest or {}).get("discovery", {}).get("gap", 0))))
     live_matches = live.get("matches") or {}
     return {
         "model": patterns.target_model(),
@@ -72,7 +72,7 @@ async def overview() -> dict[str, Any]:
         "active": next((_run(r) for r in runs if r.status in patterns.ACTIVE), None),
         "runs": [_run(r) for r in runs],
         "patterns": [_pattern(p) for p in listed],
-        "counts": {s: sum(p.status == s for p in rows) for s in STATUS_ORDER},
+        "counts": {s: sum(p.status == s for p in rows) for s in STATUSES},
         "proposals": (proposals.value or {}).get("proposals", []) if proposals and isinstance(proposals.value, dict) else [],
         "live": {"at": live.get("at"), "run_id": live.get("run_id"), "adopted": live.get("adopted", []),
                  "matches": len(live_matches),
