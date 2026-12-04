@@ -192,6 +192,7 @@ function stakeHow(s: SlipStrategy) {
   if (s.kind === 'compound') return `compounding ladder: next step ₹${s.ladder_stake ?? s.rules.starting_bet}, ${s.rules.reinvest_pct}% of each win reinvested`
   if (s.kind === 'kelly') return `${s.rules.kelly_fraction} Kelly of the ₹${s.available.toFixed(0)} pot`
   if (s.kind === 'fixed') return `₹${s.rules.starting_bet ?? 1} on every slip`
+  if (s.kind === 'chain') return `compounding: new slips ₹${s.rules.starting_bet ?? 1}; a won slip's stake + ${s.rules.reinvest_pct}% of its profit goes on the next slip`
   return `${s.rules.stake_pct}% of the ₹${s.available.toFixed(0)} pot (compounds as the pot grows)`
 }
 

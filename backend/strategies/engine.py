@@ -25,6 +25,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from backend.core.settings import cfg
 from backend.database.models import (
@@ -47,6 +48,7 @@ from backend.strategies.core import (
     best_per_market,
     build_multi,
     build_target_multi,
+    chain_next_stake,
     ineligible_reasons,
     ladder_next_stake,
     likeliest_multi,
@@ -229,6 +231,46 @@ def sure_note(rule: dict[str, Any]) -> str:
             f"bets need a {rule['min_chance']:.0%}+ chance and {rule['min_edge']:.0%}+ value")
 
 
+def apply_simple_setup(strategy: Strategy) -> bool:
+    """Every strategy uses the simple setup (owner, 2026-12-04): you set the total odds (or number of matches), the
+    stake per slip and slips per day; everything else is set here from [strategies.simple]. Mode, on/off and those
+    four fields are never changed. Returns whether anything changed (only the first time per strategy)."""
+    if strategy.pick_by == "chance" and strategy.kind == "chain" and strategy.bet_style == "multi":
+        return False
+    simple = cfg("strategies.simple")
+    strategy.pick_by, strategy.kind, strategy.bet_style = "chance", "chain", "multi"
+    strategy.model = cfg("strategies.default_model")
+    strategy.markets = ["1x2", "ou25", "btts"]
+    strategy.min_price, strategy.max_price = simple["default_min_price"], simple["default_max_price"]
+    strategy.min_prob, strategy.max_prob = 0.0, 1.0
+    strategy.reinvest_pct = simple["default_reinvest_pct"]
+    strategy.drawdown_stop_pct = simple["drawdown_stop_pct"]
+    strategy.starting_bet = strategy.starting_bet or cfg("strategies.min_stake")
+    strategy.max_stake = max(strategy.max_stake, strategy.bankroll_start)  # a rolled-on win may stake more
+    if not strategy.target_odds and not strategy.multi_legs:
+        strategy.target_odds = simple["default_target_odds"]
+    return True
+
+
+async def ensure_simple_setup(session: AsyncSession) -> int:
+    strategies = (await session.execute(select(Strategy).where(Strategy.archived.is_(False)))).scalars().all()
+    changed = sum(apply_simple_setup(s) for s in strategies)
+    if changed:
+        await session.flush()
+    return changed
+
+
+async def chain_waiting(session: AsyncSession, strategy: Strategy) -> StrategyBet | None:
+    """The oldest won bet of this strategy whose return hasn't been put on a next slip yet (a next slip that
+    was voided, i.e. never placed, doesn't count)."""
+    child = aliased(StrategyBet)
+    return (await session.execute(
+        select(StrategyBet).where(
+            StrategyBet.strategy_id == strategy.id, StrategyBet.status == "won",
+            ~select(child.id).where(child.chain_from == StrategyBet.id, child.status != "void").exists())
+        .order_by(StrategyBet.settled_at, StrategyBet.id).limit(1))).scalars().first()
+
+
 async def ladder_stake(session: AsyncSession, strategy: Strategy) -> float:
     """The compounding ladder's next stake, from this strategy's settled bets."""
     rows = (await session.execute(
@@ -263,6 +305,12 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
     from backend.evaluation.picks import corrector
 
     fix = await corrector(session)  # what settled picks taught us about trusting the model's chance
+    # Simple setup: every pick is checked by the other models too (each with its own pick correction).
+    checks: dict[str, dict[int, dict[tuple[str, str], float | None]]] = {}
+    if strategy.pick_by == "chance":
+        for name in cfg("strategies.simple.check_models"):
+            if name != strategy.model:
+                checks[name] = {row["match_id"]: row["p"] for row in await upcoming_predictions(session, name)}
     rejected: Counter = Counter()
     stake_px = await stake_prices(session, ids, real=real, rejected=rejected)
     market_px = {} if real else await market_prices(session, ids)
@@ -303,16 +351,32 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
                 continue
             priced.add(pred["match_id"])
             chance = fix(strategy.model, market, pred["league"], float(p))
-            c = Candidate(pred["match_id"], market, selection, chance, price, source, outcome_id, p_raw=float(p))
+            views = [chance]
+            for name, by_match in checks.items():
+                other = (by_match.get(pred["match_id"]) or {}).get((market, selection))
+                if other is not None:
+                    views.append(fix(name, market, pred["league"], float(other)))
+            c = Candidate(pred["match_id"], market, selection, chance, price, source, outcome_id, p_raw=float(p),
+                          models_low=min(views) if checks else None, models_high=max(views) if checks else None,
+                          models_n=len(views) if checks else 0)
             # Multis judge value on the whole slip; each leg only has to be fair value or better.
             failed = ineligible_reasons(c, min_edge=leg_edge, min_price=strategy.min_price,
                                         max_price=strategy.max_price, markets=strategy.markets, real_money=real,
                                         min_prob=strategy.min_prob, max_prob=strategy.max_prob)
+            if checks and not models_agree(c):
+                failed.append("agree")
             if not failed:
                 candidates.append(c)
             note(pred, market, selection, p, "priced", candidate=c, failed=failed)
     return {"candidates": candidates, "analysed": len(preds), "priced": len(priced), "rejected": rejected,
             "match_ids": ids, "leg_edge": leg_edge}
+
+
+def models_agree(c: Candidate) -> bool:
+    """Simple setup: enough check models have this pick and none is far less sure than the strategy's model."""
+    simple = cfg("strategies.simple")
+    return (c.models_n >= simple["min_models"] and c.models_low is not None
+            and c.p - c.models_low <= simple["max_disagreement"])
 
 
 def target_window(strategy: Strategy) -> list[float] | None:
@@ -415,6 +479,11 @@ async def plan(session: AsyncSession, strategy: Strategy,
             out["not_sure"] = [c for c in before if c not in candidates]
     if trace is not None:
         out["pool"] = candidates
+    if strategy.kind == "chain":  # a won slip waiting to roll on funds the next slip, else a new chain starts
+        funded = await chain_waiting(session, strategy)
+        if funded is not None:
+            out["chain_from"] = funded.id
+            out["chain_stake"] = chain_next_stake(funded.stake, funded.profit or 0.0, strategy.reinvest_pct)
     ladder = strategy.kind == "compound"
     if ladder:
         if bank.open_stakes > 0:
@@ -424,8 +493,8 @@ async def plan(session: AsyncSession, strategy: Strategy,
         out["ladder_stake"] = wanted
 
     def size(p: float, price: float, available: float) -> float:
-        if strategy.kind == "fixed":  # the same stake every time (simple setup)
-            wanted_fixed = strategy.starting_bet or cfg("strategies.min_stake")
+        if strategy.kind in ("fixed", "chain"):  # the same stake every time, or a won slip's return rolling on
+            wanted_fixed = out.get("chain_stake") or strategy.starting_bet or cfg("strategies.min_stake")
             stake = float(int(min(wanted_fixed, cap, available)))
             if stake < wanted_fixed:
                 out["notes"].append(f"stake ₹{wanted_fixed:g} trimmed to ₹{stake:g} "
@@ -500,7 +569,7 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
             bet = StrategyBet(strategy_id=strategy.id, match_id=multi.legs[0].match_id, market="multi",
                               selection=f"{len(legs)} legs", mode=strategy.mode, p_model=multi.p, price=multi.price,
                               price_source="stake" if all(c.price_source == "stake" for c in multi.legs) else "mixed",
-                              edge=round(multi.edge, 4), stake=stake, legs=legs)
+                              edge=round(multi.edge, 4), stake=stake, legs=legs, chain_from=planned.get("chain_from"))
             outcome_ids, first = [c.outcome_id for c in multi.legs], multi.legs[0].match_id
         else:
             c = item["single"]
@@ -558,6 +627,7 @@ async def run_cycle(session: AsyncSession, trigger: str = "automation") -> dict[
 async def _run_cycle(session: AsyncSession) -> dict[str, Any]:
     from backend.bet_results import sync
 
+    await ensure_simple_setup(session)
     settled = await settle(session)
     legs = await sync(session)  # every leg's result, and Stake's own result for real slips
     strategies = (await session.execute(

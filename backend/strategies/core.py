@@ -83,6 +83,11 @@ class Candidate:
     price_source: str
     outcome_id: str | None  # Stake outcome, needed for real bets
     p_raw: float | None = None  # the model's own chance, before the selected-pick correction (p is what bets use)
+    # Simple setup: the lowest and highest chance the check models give this pick (after their own correction),
+    # and how many of them have it. None when not checked.
+    models_low: float | None = None
+    models_high: float | None = None
+    models_n: int = 0
 
     @property
     def edge(self) -> float:
@@ -291,6 +296,14 @@ def likeliest_multi(candidates: Iterable[Candidate], legs: int) -> Multi | None:
 
 
 # ----------------------------------------------------------------------------- compounding ladder
+
+def chain_next_stake(won_stake: float, won_profit: float, reinvest_pct: float) -> float:
+    """Compounding chain (simple setup): after a winning slip, the next slip of its chain stakes the winning stake plus
+    `reinvest_pct` of its profit (100% = the whole return rides on). A loss ends the chain; new chains start at the
+    starting stake."""
+    share = min(max(reinvest_pct, 0.0), 100.0) / 100.0
+    return round(won_stake + share * max(won_profit, 0.0), 2)
+
 
 def ladder_next_stake(starting_bet: float, reinvest_pct: float,
                       settled: Iterable[tuple[str, float, float]]) -> float:

@@ -335,10 +335,13 @@ async def _price_requests_if_due(session) -> list[dict[str, Any]] | None:
         if not league.get("stake_slug"):
             continue
         category, tournament = league["stake_slug"].split("/", 1)
+        limits = cfg("stake.price_refresh_market_limits") or {}
         for group in cfg("stake.price_refresh_groups"):
-            requests.append({"operationName": op.operation_name, "query": op.query, "variables": {
-                **(op.sample_variables or {}), "sport": cfg("stake.price_refresh_sport"),
-                "category": category, "tournament": tournament, "group": group}})
+            variables = {**(op.sample_variables or {}), "sport": cfg("stake.price_refresh_sport"),
+                         "category": category, "tournament": tournament, "group": group}
+            if group in limits and "marketLimit" in variables:
+                variables["marketLimit"] = limits[group]
+            requests.append({"operationName": op.operation_name, "query": op.query, "variables": variables})
     await _put(session, "stake_price_refresh_at", now.isoformat())
     return requests or None
 

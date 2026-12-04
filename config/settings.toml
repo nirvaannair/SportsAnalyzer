@@ -1660,6 +1660,19 @@ max_legs = 12                   # 10x odds from 1.3 picks needs about 9 matches
 default_target_odds = 10        # used when you switch a strategy to the simple setup without a target
 default_min_price = 1.2         # odds per match in the simple setup (the Advanced settings can change them)
 default_max_price = 3.0
+# Every pick is checked by these models too (each with its own pick correction): a pick goes on a slip only when
+# none of them is more than max_disagreement below the strategy's model (all models must agree it is likely),
+# and at least min_models of them have a chance for it. Elo has home/draw/away only.
+check_models = ["ml_ensemble", "xgb_auto", "nn_auto", "dixon_coles", "elo"]
+max_disagreement = 0.10
+min_models = 3
+# Compounding chains: a winning slip's stake plus this share of its profit goes on the next slip; a loss ends the
+# chain and new slips start at the stake per slip. Used when a strategy is switched to the simple setup.
+default_reinvest_pct = 100
+# The strategy's own pot (its starting bankroll) is the testing money: it pauses only when that much has been lost
+# (the owner: the whole ₹500 may be used for testing). Real bets stay within the .env caps and the Stake wallet.
+drawdown_stop_pct = 100
+tracker_recent = 8               # slips listed in the testing tracker on each strategy card
 
 # Strategies created when they don't exist yet (all off, paper mode). Every strategy can bet singles
 # or one multi slip (Bet type on the Overview page). Owner's set (2026-11-29): four value strategies
@@ -1740,7 +1753,12 @@ default_value = 0.05            # default chance per bet = (1 + this) / odds, i.
 price_refresh_minutes = 20
 price_refresh_operation = "TournamentIndex"
 price_refresh_sport = "soccer"
-price_refresh_groups = ["winner"]
+# Stake's market groups (names from its SportAllGroups answer): winner = home/draw/away, Total = over/under lines,
+# "Both Teams to Score". Over/under 2.5 and BTTS prices let real slips use those markets too (owner, 2026-12-04).
+price_refresh_groups = ["winner", "Total", "Both Teams to Score"]
+# Markets per fixture asked for, per group (the learned request asks for 1): Total lists several lines (1.5, 2.5,
+# 3.5...) and we need the 2.5 one.
+price_refresh_market_limits = { Total = 6 }
 helper_stale_seconds = 150   # Chrome runs timers in background tabs about once a minute, so the helper may check in only that often
 active_list_limit = 50
 # Your Settled bets (learned in Learn mode from My Bets -> Settled): every N minutes the helper reads

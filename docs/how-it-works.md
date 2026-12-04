@@ -214,6 +214,12 @@ margin removed (blue line on the bar), the best price and the market average.
      chances, and Stake prices (for paper, the market average when Stake has none).
    - Singles: the best-value picks above `min_edge`. Multis: a search for the slip closest to the target odds
      (e.g. 15.0 for Compounder) where the whole slip still has `min_edge` value, legs from different matches.
+   - **Every strategy uses the simple setup** (since 2026-12-04 the card has only total odds or matches, stake per
+     slip and slips per day; `apply_simple_setup` sets the rest). Every pick is also checked by the other models in
+     `strategies.simple.check_models`: it is dropped when fewer than 3 have it or one is more than 10 points less
+     sure. Stakes run as **compounding chains**: a new slip stakes the stake per slip; when a slip wins, its stake and
+     winnings go on the next slip of that chain (`strategy_bets.chain_from`); a loss ends that chain. Several chains
+     run at once, within slips per day, the strategy's pot and the `.env` caps.
    - **Simple setup** (`pick_by = "chance"`, the default way to set a strategy up since 2026-12-04): you give the
      total odds you want (or a number of matches), the stake per slip and slips per day. `best_chance_multi`
      searches every combination (one pick per match, any market, each priced within the strategy's odds per match)

@@ -858,6 +858,8 @@ class Strategy(Base):
     kind:   flat (stake_pct of the pot) | kelly (kelly_fraction x Kelly stake)
             | compound (ladder: starting_bet, then last stake + reinvest_pct of each win; back to the start on a loss)
             | fixed (starting_bet on every bet or slip; several can be open at once)
+            | chain (simple setup: new slips at starting_bet; a won slip's stake + reinvest_pct of its profit goes on
+              the next slip of its chain, a loss ends the chain; several chains run at once)
     mode:   paper (simulated) | approve (real, waits for your click) | auto (real, no click)
     reinvest_pct: share of each win's profit that goes back into the pot (the rest is banked).
     """
@@ -908,6 +910,8 @@ class StrategyBet(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     strategy_id: Mapped[int] = mapped_column(ForeignKey("strategies.id", ondelete="CASCADE"), nullable=False)
+    # compounding chain (stake kind "chain"): the won bet whose return funded this one
+    chain_from: Mapped[int | None] = mapped_column(ForeignKey("strategy_bets.id", ondelete="SET NULL"))
     match_id: Mapped[int] = mapped_column(ForeignKey("matches.id"), nullable=False)
     market: Mapped[str] = mapped_column(String(16), nullable=False)  # 1x2 | ou25 | btts
     selection: Mapped[str] = mapped_column(String(16), nullable=False)
