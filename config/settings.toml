@@ -1279,6 +1279,10 @@ sidelined = { kind = "sidelined", endpoint = "sidelined", label = "Injury histor
 superseded_kinds = ["fixture_statistics", "fixture_players"]
 followups = []                  # per-fixture requests: none any more (see details)
 statuses_finished = ["FT", "AET", "PEN"]
+# Upcoming matches whose kick-off API-Football's current fixture lists may move (TV picks, cup ties): ours is
+# updated when it differs by more than kickoff_change_minutes, so Stake's price isn't refused for a stale time.
+statuses_upcoming = ["NS"]
+kickoff_change_minutes = 5
 # Back-fill (everything except the refresh_days kinds) stops this many requests short of the daily budget,
 # so the current season's fixture lists and injury lists can still be refreshed later in the day.
 backfill_reserve = 400
@@ -1630,6 +1634,18 @@ min_leg_edge = 0.0              # each leg must be at least fair value by the mo
 value_page_strategy = "Value multi"   # the Value bets page shows the slip this strategy would bet now
 target_odds_min = 1.5           # the smallest / largest target you can type on the strategy
 target_odds_max = 1000
+
+# The simple setup (owner, 2026-12-04): you give the total odds you want (or a number of matches) and the stake;
+# the app builds the slip with the best chance of winning by the model (after the correction from past picks), from
+# any market (home/draw/away, over/under 2.5, both teams score), one pick per match. No value rule. Each pick still
+# has to be within the strategy's odds per match (min/max) and, for real money, pass every Stake check.
+[strategies.simple]
+max_over_target = 0.25          # total odds from the target up to 25% above it (10 -> 10 to 12.5)
+min_legs = 2
+max_legs = 12                   # 10x odds from 1.3 picks needs about 9 matches
+default_target_odds = 10        # used when you switch a strategy to the simple setup without a target
+default_min_price = 1.2         # odds per match in the simple setup (the Advanced settings can change them)
+default_max_price = 3.0
 
 # Strategies created when they don't exist yet (all off, paper mode). Every strategy can bet singles
 # or one multi slip (Bet type on the Overview page). Owner's set (2026-11-29): four value strategies

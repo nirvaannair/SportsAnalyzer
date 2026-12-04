@@ -191,6 +191,7 @@ function Total({ label, value, hint, good }: { label: string; value: string; hin
 function stakeHow(s: SlipStrategy) {
   if (s.kind === 'compound') return `compounding ladder: next step ₹${s.ladder_stake ?? s.rules.starting_bet}, ${s.rules.reinvest_pct}% of each win reinvested`
   if (s.kind === 'kelly') return `${s.rules.kelly_fraction} Kelly of the ₹${s.available.toFixed(0)} pot`
+  if (s.kind === 'fixed') return `₹${s.rules.starting_bet ?? 1} on every slip`
   return `${s.rules.stake_pct}% of the ₹${s.available.toFixed(0)} pot (compounds as the pot grows)`
 }
 
@@ -464,8 +465,10 @@ export default function BetSlips() {
             </div>}>
             <Funnel view={view} s={s} step={step} replay={replay} />
             <p className="mt-2 text-[11px] text-zinc-500">
-              {modelLabel(s.model)} · each {s.bet_style === 'multi' ? 'leg' : 'bet'} needs {pct(s.rules.leg_edge)}+ value
-              {s.bet_style === 'multi' && <> · whole slip {pct(s.rules.min_edge)}+ value{s.rules.target_window ? ` · total odds ${s.rules.target_window[0]}–${s.rules.target_window[1]} (target ${s.rules.target_odds})` : ` · ${s.rules.multi_legs} legs`}</>}
+              {s.rules.pick_by === 'chance'
+                ? <>{modelLabel(s.model)} · the slip with the best chance of winning{s.rules.target_window ? ` with total odds ${s.rules.target_window[0]}–${s.rules.target_window[1]}` : ` from the ${s.rules.multi_legs} likeliest picks`} · no value rule</>
+                : <>{modelLabel(s.model)} · each {s.bet_style === 'multi' ? 'leg' : 'bet'} needs {pct(s.rules.leg_edge)}+ value
+              {s.bet_style === 'multi' && <> · whole slip {pct(s.rules.min_edge)}+ value{s.rules.target_window ? ` · total odds ${s.rules.target_window[0]}–${s.rules.target_window[1]} (target ${s.rules.target_odds})` : ` · ${s.rules.multi_legs} legs`}</>}</>}
               {(s.rules.min_prob > 0 || s.rules.max_prob < 1) && <> · chance {pct(s.rules.min_prob)}–{pct(s.rules.max_prob)}</>}
               {' '}· odds {s.rules.min_price}–{s.rules.max_price} · markets {s.rules.markets.join(', ')}
               {' '}· pick correction {view.correction.active ? `on (${view.correction.picks} settled picks)` : 'not active'}

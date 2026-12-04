@@ -74,3 +74,33 @@ def test_eligibility() -> None:
     assert not eligible(_c(1, "ou25", "over", 0.6, 2.0), real_money=False, **kw)  # market off
     assert not eligible(_c(1, "1x2", "home", 0.2, 8.0), real_money=False, **kw)  # price too high
     assert not eligible(_c(1, "1x2", "home", 0.5, 2.2, outcome=None), real_money=True, **kw)  # no Stake outcome
+
+
+def test_best_chance_multi_reaches_the_target_with_the_likeliest_slip() -> None:
+    from backend.strategies.core import Candidate, best_chance_multi
+
+    def c(match, p, price, sel="home"):
+        return Candidate(match, "1x2", sel, p, price, "stake", f"o{match}{sel}")
+
+    # Five 1.5-odds picks at 70% and two 3.2-odds picks at 33%.
+    pool = [c(i, 0.70, 1.5) for i in range(1, 6)] + [c(10, 0.33, 3.2), c(11, 0.33, 3.2)]
+    slip = best_chance_multi(pool, 5.0, max_over=0.25, min_legs=2, max_legs=12, price_step=0.005)
+    assert slip is not None and slip.price >= 5.0 and slip.price <= 6.25
+    # 1.5^4 = 5.06 at 0.7^4 = 24% beats 3.2 x 1.5 x ... combinations and 3.2 x 3.2 = 10.2 (too high)
+    assert len(slip.legs) == 4 and all(leg.price == 1.5 for leg in slip.legs)
+    assert abs(slip.p - 0.7 ** 4) < 1e-9
+    # One leg per match even when a match has two likely picks.
+    pool2 = [c(1, 0.8, 1.6), c(1, 0.75, 1.7, "draw"), c(2, 0.8, 1.6)]
+    slip2 = best_chance_multi(pool2, 2.5, max_over=0.25, min_legs=2, max_legs=12, price_step=0.005)
+    assert slip2 is not None and len({leg.match_id for leg in slip2.legs}) == len(slip2.legs)
+    assert best_chance_multi(pool2, 50.0, max_over=0.25, min_legs=2, max_legs=12, price_step=0.005) is None
+
+
+def test_likeliest_multi_takes_the_most_likely_pick_of_each_match() -> None:
+    from backend.strategies.core import Candidate, likeliest_multi
+
+    pool = [Candidate(1, "1x2", "home", 0.6, 1.7, "stake", "a"), Candidate(1, "ou25", "under", 0.65, 1.6, "stake", "b"),
+            Candidate(2, "btts", "no", 0.55, 1.8, "stake", "c"), Candidate(3, "1x2", "away", 0.3, 3.5, "stake", "d")]
+    slip = likeliest_multi(pool, 2)
+    assert slip is not None and [(leg.match_id, leg.selection) for leg in slip.legs] == [(1, "under"), (2, "no")]
+    assert likeliest_multi(pool, 4) is None

@@ -5,7 +5,8 @@ lineups and events. This module turns them into:
   * team stats on our match (team_match_stats, af_* names), the same way the free plan's
     /fixtures/statistics answers were stored (engine.store_fixture_statistics);
   * one af_player_matches row per player per match (minutes, rating, shots, passes, duels...).
-It also reads API-Football's current-season fixture lists for final scores (results source "api-football").
+It also reads API-Football's current-season fixture lists for final scores (results source "api-football")
+and for moved kick-off times of upcoming matches (apply_kickoffs).
 
 The raw answers stay untouched in raw_provider_observations; reparse_stored() rebuilds everything from
 them (e.g. after a parser change). Nothing here reads or stores odds.
@@ -15,13 +16,20 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.settings import cfg
-from backend.database.models import AfPlayerMatch, ProviderEntityMapping, RawProviderObservation
+from backend.database.models import (
+    AfPlayerMatch,
+    Competition,
+    Match,
+    ProviderEntityMapping,
+    RawProviderObservation,
+)
 
 
 def _number(value: Any) -> float | None:
@@ -175,5 +183,53 @@ async def apply_results(session: AsyncSession, today: date | None = None) -> dic
         else:
             outcome = await apply_result(session, int(match_id), home_goals, away_goals, "api-football")
         counts[outcome] = counts.get(outcome, 0) + 1
+    await session.flush()
+    return counts
+
+
+def moved_kickoff(current: datetime | None, new: datetime, tolerance: timedelta) -> bool:
+    """Whether API-Football's kick-off differs from ours by more than the tolerance (or ours is unknown)."""
+    return current is None or abs(current - new) > tolerance
+
+
+async def apply_kickoffs(session: AsyncSession, today: date | None = None) -> dict[str, int]:
+    """Moved kick-offs: the newest API-Football fixture list per league and season (refreshed hourly for the
+    current season) -> kick-off time and date of our upcoming matches, through the fixture mappings.
+
+    Fixture sources we read days ahead (football-data.co.uk, ESPN) keep the time they had then; when a league
+    moves a match (TV picks, cup ties), Stake and API-Football show the new time and the bettable check refused
+    the Stake price ("Stake's kick-off time differs from ours"). Only matches still scheduled are changed."""
+    settings = cfg("collector.providers.api_football")
+    today = today or datetime.now(UTC).date()
+    rows = (await session.execute(text("""
+        WITH newest AS (
+            SELECT DISTINCT ON (request_parameters) payload FROM raw_provider_observations
+            WHERE provider_name = 'api_football' AND endpoint = 'fixtures' AND request_parameters ? 'league'
+              AND status IN ('stored', 'success')
+            ORDER BY request_parameters, received_at DESC)
+        SELECT item->'fixture'->>'id', item->'fixture'->>'date'
+        FROM newest, jsonb_array_elements(COALESCE(payload->'response', '[]'::jsonb)) item
+        WHERE item->'fixture'->'status'->>'short' = ANY(:upcoming) AND item->'fixture'->>'date' >= :today
+    """), {"upcoming": list(settings["statuses_upcoming"]), "today": today.isoformat()})).all()
+    if not rows:
+        return {}
+    kickoffs = {fixture_id: datetime.fromisoformat(stamp) for fixture_id, stamp in rows if stamp}
+    targets = (await session.execute(
+        select(ProviderEntityMapping.provider_entity_id, Match, Competition.code)
+        .join(Match, Match.id == ProviderEntityMapping.canonical_id)
+        .join(Competition, Competition.id == Match.competition_id)
+        .where(ProviderEntityMapping.provider_name == "api_football", ProviderEntityMapping.entity_type == "match",
+               ProviderEntityMapping.provider_entity_id.in_(list(kickoffs)), Match.status == "scheduled"))).all()
+    zones = {lg["code"]: ZoneInfo(lg["timezone"]) for lg in cfg("leagues")}
+    tolerance = timedelta(minutes=settings["kickoff_change_minutes"])
+    counts = {"moved": 0, "unchanged": 0}
+    for fixture_id, match, code in targets:
+        new = kickoffs[fixture_id].astimezone(UTC)
+        if not moved_kickoff(match.kickoff_at, new, tolerance):
+            counts["unchanged"] += 1
+            continue
+        match.kickoff_at = new
+        match.match_date = new.astimezone(zones.get(code, UTC)).date()
+        counts["moved"] += 1
     await session.flush()
     return counts

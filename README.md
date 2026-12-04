@@ -115,8 +115,10 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | ClubElo ratings (collector + "ClubElo ratings" input group) | ⏳ built, but api.clubelo.com didn't answer on 2026-12-04, and the input stays blank until its method is checked odds-free | `backend/collector/clubelo.py` |
 | **Pattern finder + corrector**: segments where the betting model is wrong, confirmed out of time, corrector adopted per market only when it wins on held-out seasons; Patterns page | ✅ (2026-12-04; BTTS corrected, 0 patterns confirmed yet) | `backend/models/patterns.py`, `backend/patterns.py`, Patterns page |
 | **Edge reality check**: what bets at each claimed edge did in the backtest (closing prices), shown on Live analysis next to every price | ✅ (2026-12-04): **no edge band made money** (ml_ensemble 0–5% −4.7% … 30–50% −13%) | `backend/evaluation/edge_reality.py`, `[edge_reality]` |
+| **Simple slip setup** on every strategy: total odds wanted (or number of matches), stake per slip, slips per day; the app builds the slip with the best chance by the model that reaches the odds (any market, one pick per match, no value rule); the old rules sit under "Advanced settings" | ✅ (2026-12-04, owner's request) | `best_chance_multi`, `likeliest_multi` in `backend/strategies/core.py`, `strategies.pick_by`, `[strategies.simple]`, `StrategyControls.tsx` |
 
 ### Known issues / gaps
+- **Moved kick-offs** (2026-12-04): the fixture sources we read days ahead keep old times when a league moves a match, and the real-money check then refused Stake's price ("Stake's kick-off time differs from ours"; 35 upcoming matches were stale). `af_details.apply_kickoffs` now takes the time from API-Football's hourly current fixture lists in every results cycle. After Pro ends (2027-01-04) the free plan has no current season, so this needs another source (ESPN's schedule) then.
 - Models are honest and calibrated but **weaker than the market**; the player layer and injuries are the plan to close the gap. Don't enable auto mode for real money until paper trading shows a calibrated, positive edge.
 - Pinnacle closing odds stop partway through 2025/26; market-average closing odds are the comparison from then on.
 - API-Football is on the **Pro plan until 2027-01-04** (7,500 requests/day). After that the free plan can't fetch several fixtures per request and has no current season: lower `default_daily_budget`, `plan_daily_limit` and `plan_per_minute` again, raise `min_interval_seconds`, and lower the budget on the Data sources page. Everything already collected stays in the raw store.
@@ -854,11 +856,10 @@ apart from "no value"; on a test database the Stake funnel adds up, every stage 
 selection rows add up, and an SRL fixture wrongly linked to a real match with the best price never becomes a leg).
 
 ### Next steps (in order)
-0. **Owner's decision (asked 2026-12-04):** Compounder (strategy 2) is enabled in **Auto** with Execution ON. So far
-   it has placed ₹1 test bets only (1 lost, 1 open, 1 void), but the edge reality check says no edge level has made
-   money in the backtest. Options: switch it to paper, or add a gate so strategies only bet edge bands with a
-   positive backtest return (`edge_reality.any_profitable` / `lookup` are ready for that). Don't change modes
-   without the owner.
+0. **Owner's decision (2026-12-04): Compounder (strategy 2) stays on Auto**, with Execution ON, even though the
+   edge reality check shows no edge level has made money in the backtest (its bets are ₹1 test bets within the
+   `.env` caps). Don't switch it to paper or add an edge-band gate unless the owner asks; `edge_reality.lookup` /
+   `any_profitable` are ready if they do.
 0. **The Odds API key** is in `.env` as `THE_ODDS_API_KEY` (the `odds_api` entry in the settings source list) but
    nothing uses it yet. Planned use: Over/Under and BTTS prices, a sharp reference price, closing-line value.
    Prices only, never model inputs.
