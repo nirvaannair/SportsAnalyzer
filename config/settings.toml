@@ -16,6 +16,7 @@ data_sources = [
   { name = "api_football", label = "API-Football", key_env = "API_FOOTBALL_API_KEY" },
   { name = "football_data_org", label = "football-data.org", key_env = "FOOTBALL_DATA_API_KEY" },
   { name = "openligadb", label = "OpenLigaDB", key_env = "" },
+  { name = "clubelo", label = "ClubElo", key_env = "" },
   { name = "thesportsdb", label = "TheSportsDB", key_env = "THESPORTSDB_API_KEY" },
   { name = "odds_api", label = "The Odds API", key_env = "ODDS_API_KEY" },
   { name = "stake", label = "Stake", key_env = "STAKE_ACCESS_TOKEN" },
@@ -1222,36 +1223,45 @@ back = ["de retour", "retour", "revient", "rétabli", "remis", "disponible", "re
 ignore = ["match retour", "retour en tete", "de retour en tete", "retour gagnant"]
 
 # ---------------------------------------------------------------------------------------------
-# Free-plan API collector (Data sources page)
+# API collector (Data sources page)
 # ---------------------------------------------------------------------------------------------
 [collector]
 max_attempts = 3
 followup_priority = 50          # per-match requests run after league-level ones
 retry_after_seconds = 60        # back-off after "too many requests"
 insert_batch = 2000             # queue rows written per database statement (Postgres allows ~32k values each)
-forbidden_endpoint_words = ["odds", "bookmaker", "bets"]
+forbidden_endpoint_words = ["odds", "bookmaker", "bets", "predictions"]
+replan_minutes = 20             # how often the queue is re-planned (new fixtures, refreshes, new match details)
 
 [collector.providers.api_football]
 label = "API-Football"
 base_url = "https://v3.football.api-sports.io"
-plan = "Free: 100 requests/day, 10/minute, seasons 2022–2024"
-seasons = [2024, 2023, 2022]    # seasons the free plan serves (newest first)
-# Per-match requests queued for every finished fixture, in priority order (lower runs first).
-# fixtures/statistics carries expected goals (xG); fixtures/players carries player stats.
-# Pending tasks are re-prioritised to these offsets at every daily plan, so a change here applies to
-# the whole queue. hold = true keeps a kind queued but never fetched: player stats are held until a
-# parser turns them into match_players rows (nothing reads them yet); set it to false to fetch them.
-followups = [
-  { kind = "fixture_statistics", endpoint = "fixtures/statistics", label = "Team stats + xG", priority_offset = 0, hold = false },
-  { kind = "fixture_players", endpoint = "fixtures/players", label = "Player stats", priority_offset = 10, hold = true },
-]
-min_interval_seconds = 7.0
-plan_daily_limit = 100
-default_daily_budget = 90
+plan = "Pro until 2027-01-04: 7,500 requests/day, 300/minute, every season"
+first_season = 2015             # oldest season collected (our match history starts in 2015/16); up to the current one
+# The current season changes every matchday: its fixture list (kickoffs, final scores) and injury lists get
+# their own kinds, fetched again every refresh_days (fractions of a day: 0.04 = about every hour).
+refresh_days = { current_fixtures = 0.04, current_injuries = 0.25, coaches = 7 }
+# Match details: one /fixtures?ids=a-b-c request returns, for up to `fixture_batch` finished matches at once,
+# team stats with expected goals (xG), every player's stats and rating, lineups and events.
+details = { kind = "fixture_details", label = "Match details (team stats + xG, player ratings, lineups)", fixture_batch = 20, priority = 50 }
+# Coach history per club (start / end month of every coach), for the "coach" feature group.
+coaches = { kind = "coaches", label = "Coach history", priority = 40 }
+# Per-fixture kinds the free plan used (one request per match); still-pending ones are marked "superseded",
+# the batched match details cover them.
+superseded_kinds = ["fixture_statistics", "fixture_players"]
+followups = []                  # per-fixture requests: none any more (see details)
+statuses_finished = ["FT", "AET", "PEN"]
+# Back-fill (everything except the refresh_days kinds) stops this many requests short of the daily budget,
+# so the current season's fixture lists and injury lists can still be refreshed later in the day.
+backfill_reserve = 400
+min_interval_seconds = 0.5      # 120 requests/minute at most (the plan allows 300)
+plan_per_minute = 300
+plan_daily_limit = 7500
+default_daily_budget = 7300
 key_env = "API_FOOTBALL_API_KEY"
 key_header = "x-apisports-key"
 signup_url = "https://dashboard.api-football.com/register"
-collects = "Injuries per league and season, fixture lists, then per-match team stats with expected goals (xG) for every fixture, newest first. Per-match player stats stay queued on hold until their parser exists."
+collects = "Every season since 2015/16: fixture lists, injury lists, coach histories, then match details for every finished match in batches of 20 (team stats with xG, player ratings and stats, lineups, events). The current season's fixtures are refreshed hourly and its injuries every 6 hours."
 
 [collector.providers.football_data_org]
 label = "football-data.org"
@@ -1262,6 +1272,7 @@ extra_competitions = { CL = "Champions League", EC = "European Championship" }
 # Fetch again after this many days: squad lists weekly (transfers, loans; Players page current clubs),
 # the current season's match lists every 6 hours (final scores for settling, Champions League dates).
 refresh_days = { teams = 7, current_matches = 0.25 }
+plan_per_minute = 10
 min_interval_seconds = 7.0
 default_daily_budget = 500
 key_env = "FOOTBALL_DATA_API_KEY"
@@ -1277,6 +1288,25 @@ league_shortcuts = { GER1 = "bl1", GER2 = "bl2" }
 min_interval_seconds = 3.0
 default_daily_budget = 200
 collects = "Bundesliga and 2. Bundesliga matches with goal minutes and scorers."
+
+[collector.providers.clubelo]
+label = "ClubElo"
+base_url = "http://api.clubelo.com"
+plan = "Free, no key (one CSV per request; we keep it gentle)"
+payload_format = "csv"
+snapshot = { kind = "snapshot", label = "Ratings of every club on", priority = 10 }
+history = { kind = "club_history", label = "Rating history", priority = 20 }
+refresh_days = { club_history = 7 }
+# ClubElo country codes for our leagues' countries; clubs up to this division get their history fetched.
+countries = { England = "ENG", Spain = "ESP", Italy = "ITA", Germany = "GER", France = "FRA" }
+max_level = 2
+aliases = {}                    # ClubElo club name -> one of our names for it, where the name matcher can't place it
+# The clubelo feature group stays blank until ClubElo's method has been checked to use match results only
+# (no bookmaker odds). The site was unreachable on 2026-12-04, so it couldn't be checked yet.
+verified_odds_free = false
+min_interval_seconds = 5.0
+default_daily_budget = 400
+collects = "Elo ratings of every club in our countries (two divisions), with the full history of each, for a cross-league strength input. The model input stays off until ClubElo's method is checked to be odds-free."
 
 [collector.providers.thesportsdb]
 label = "TheSportsDB"
@@ -1328,6 +1358,21 @@ default = false
 label = "European matches"
 about = "Champions League games around each match (days since and until, games in the last weeks) and recent European form, from football-data.org."
 
+[training.feature_groups.af_players]
+default = false
+label = "Player ratings"
+about = "API-Football player ratings: the team's recent rating, the strength of its regulars, the same without the players listed missing for the match, and the share of minutes they leave."
+
+[training.feature_groups.coach]
+default = false
+label = "Coach"
+about = "Days the current coach has been in charge and how many coaches the club had in the past year (API-Football coach histories)."
+
+[training.feature_groups.clubelo]
+default = false
+label = "ClubElo ratings"
+about = "ClubElo's rating of each club the day before the match. Blank until ClubElo's method is checked to be odds-free (settings: collector.providers.clubelo.verified_odds_free)."
+
 [training.feature_groups.team_stats]
 default = false
 label = "Team match stats"
@@ -1377,6 +1422,15 @@ team_stats_window = 5           # matches averaged for the team-stats features
 # European matches (football-data.org): "days since/until" stop at days_cap (= no European game near);
 # recent_days counts games in that window; form averages points and goal difference over form_matches.
 europe = { days_cap = 10, recent_days = 30, form_matches = 6 }
+# API-Football player ratings (backend/models/extra_inputs.py): team rating over the last team_window matches;
+# regulars = most minutes over the last regular_matches; a side = xi_size regulars, each rated by his last
+# player_matches ratings shrunk toward the average as if prior_weight average games were added; players on
+# API-Football's injury list with one of missing_types count as missing.
+af_players = { team_window = 5, regular_matches = 10, xi_size = 11, player_matches = 10, prior_weight = 3, missing_types = ["Missing Fixture"] }
+# Coach: days in charge stop counting at days_cap; coach starts are counted over changes_window_days.
+coach = { days_cap = 1000, changes_window_days = 365 }
+# ClubElo: the rating as of lag_days before the match.
+clubelo = { lag_days = 1 }
 # API-Football injury list types -> our two injury features
 injury_types = { missing = ["Missing Fixture"], doubtful = ["Questionable"] }
 # Per-team match stats used as features (ESPN names, and af_* from API-Football; af_expected_goals = xG)

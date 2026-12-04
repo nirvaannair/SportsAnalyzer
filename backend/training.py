@@ -260,7 +260,11 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
         from backend.collector.fdorg_matches import load_europe
 
         europe = await load_europe(session)
-    all_feats = build_features(matches, lineups, goal_events, news, team_stats, injuries, news_players, europe)
+        from backend.models.extra_inputs import load_extra_inputs
+
+        extra_inputs = await load_extra_inputs(session)
+    all_feats = build_features(matches, lineups, goal_events, news, team_stats, injuries, news_players, europe,
+                               extra_inputs)
     if auto_select:
         feature_groups, results["feature_selection"] = select_feature_groups(all_feats, report)
         _set(run_id, args={"first_test_season": first_test_season, "feature_groups": feature_groups,
@@ -379,7 +383,8 @@ async def ml_live_predictions(matches: pd.DataFrame, as_of: date,
                               team_stats: pd.DataFrame | None = None,
                               injuries: pd.DataFrame | None = None,
                               news_players: pd.DataFrame | None = None,
-                              europe: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
+                              europe: pd.DataFrame | None = None,
+                              extra_inputs: dict[str, pd.DataFrame] | None = None) -> dict[str, pd.DataFrame]:
     """Predict upcoming matches with every saved ML model (used by the automation loop)."""
     from backend.models.features import apply_feature_groups, build_features
     from backend.models.ml import (
@@ -396,7 +401,7 @@ async def ml_live_predictions(matches: pd.DataFrame, as_of: date,
     if not saved:
         return {}
     feats = await asyncio.to_thread(build_features, matches, lineups, goal_events, news, team_stats, injuries,
-                                    news_players, europe)
+                                    news_players, europe, extra_inputs)
     upcoming = upcoming_rows(feats, pd.Timestamp(as_of))
     await asyncio.to_thread(save_live_features, upcoming)  # for the match analysis window
     out: dict[str, pd.DataFrame] = {}

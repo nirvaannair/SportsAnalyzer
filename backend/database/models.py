@@ -632,6 +632,32 @@ class TeamMatchStats(Base):
     __table_args__ = (UniqueConstraint("match_id", "team_id", name="uq_team_match_stats"),)
 
 
+class AfPlayerMatch(Base):
+    """One player's stats in one finished match, from API-Football match details (fixtures?ids=).
+
+    Kept under API-Football's own ids (fixture, team, player); backend/models/af_inputs.py maps fixtures
+    and teams to ours through provider_entity_mappings when the features are built. Never odds."""
+
+    __tablename__ = "af_player_matches"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    af_fixture_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    af_team_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    af_player_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    player_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    match_date: Mapped[date] = mapped_column(Date, nullable=False)
+    position: Mapped[str | None] = mapped_column(String(8))
+    started: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    minutes: Mapped[int | None] = mapped_column(SmallInteger)
+    rating: Mapped[float | None] = mapped_column(Float)
+    stats: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+
+    __table_args__ = (
+        UniqueConstraint("af_fixture_id", "af_player_id", name="uq_af_player_matches"),
+        Index("ix_af_player_matches_team_date", "af_team_id", "match_date"),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Stake execution (browser helper)
 # ---------------------------------------------------------------------------

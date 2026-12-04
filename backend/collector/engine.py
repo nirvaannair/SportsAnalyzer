@@ -114,9 +114,9 @@ async def plan(session: AsyncSession) -> dict[str, int]:
                     where=(CollectorTask.kind != statement.excluded.kind) | (CollectorTask.label != statement.excluded.label))
                 .returning(CollectorTask.id, literal_column("(xmax = 0)")))  # xmax = 0: a new row, not an update
             added[name] = sum(1 for _id, inserted in result.all() if inserted)
-    followups = await expand_followups(session)
-    added["api_football_followups"] = followups["added"]
-    added["api_football_reprioritised"] = followups["reprioritised"]
+    if "api_football" in PROVIDERS:
+        followups = await expand_followups(session)
+        added.update({f"api_football_{k}": v for k, v in followups.items()})
     # Kinds that go stale (e.g. squad lists) are fetched again every refresh_days; a copy older than that
     # in the raw store doesn't count as collected.
     # Days may be fractional (0.25 = every 6 hours).
@@ -149,68 +149,109 @@ def finished_fixture_ids(payload: Any) -> list[tuple[str, int]]:
     if not isinstance(payload, dict):
         return out
     season = (payload.get("parameters") or {}).get("season")
+    finished = set(cfg("collector.providers.api_football.statuses_finished"))
     for item in payload.get("response") or []:
         fixture = item.get("fixture") or {}
-        if fixture.get("id") and (fixture.get("status") or {}).get("short") in ("FT", "AET", "PEN"):
+        if fixture.get("id") and (fixture.get("status") or {}).get("short") in finished:
             out.append((str(fixture["id"]), int(season or 0)))
     return out
 
 
 def followup_settings(provider: str) -> list[dict[str, Any]]:
-    """Per-fixture follow-up requests configured for a provider (only API-Football has them)."""
+    """Per-fixture follow-up requests configured for a provider (none since the batched match details)."""
     return list(cfg(f"collector.providers.{provider}").get("followups") or [])
 
 
 def held_kinds(provider: str) -> list[str]:
-    """Follow-up kinds the settings hold back (hold = true): they stay queued but are never fetched,
-    e.g. player stats until a parser reads them, so the daily quota goes to data the models use."""
+    """Follow-up kinds the settings hold back (hold = true): they stay queued but are never fetched."""
     return [follow["kind"] for follow in followup_settings(provider) if follow.get("hold")]
 
 
-def followup_priority(follow: dict[str, Any], season: int, newest_season: int) -> int:
-    """Lower runs first: every follow-up after league-level tasks, ordered by its offset, newest season first."""
-    return cfg("collector.followup_priority") + follow["priority_offset"] + max(0, newest_season - season)
+def refresh_kinds(provider: str) -> list[str]:
+    """Kinds fetched again every refresh_days: the only ones that may use the provider's backfill_reserve."""
+    return list(cfg(f"collector.providers.{provider}").get("refresh_days") or {})
+
+
+def detail_chunks(fixtures: list[tuple[str, int, str]], covered: set[str], batch: int) -> list[tuple[int, list[str]]]:
+    """(season, fixture ids) chunks of at most `batch` finished fixtures not yet asked for, newest first.
+
+    `fixtures` holds (fixture id, season, kickoff). Each chunk stays inside one season, so its priority
+    can follow the season."""
+    todo: dict[str, tuple[int, str]] = {}
+    for fixture_id, season, kickoff in fixtures:
+        if fixture_id not in covered:
+            todo[fixture_id] = (season, kickoff or "")
+    ordered = sorted(todo.items(), key=lambda kv: (kv[1][0], kv[1][1], kv[0]), reverse=True)
+    chunks: list[tuple[int, list[str]]] = []
+    for fixture_id, (season, _kickoff) in ordered:
+        if chunks and chunks[-1][0] == season and len(chunks[-1][1]) < batch:
+            chunks[-1][1].append(fixture_id)
+        else:
+            chunks.append((season, [fixture_id]))
+    return chunks
+
+
+async def _finished_fixtures(session: AsyncSession) -> list[tuple[str, int, str]]:
+    """(fixture id, season, kickoff) of every finished fixture in the newest list per league and season.
+
+    Read inside Postgres: the lists are large and the current season's is stored again every hour."""
+    rows = (await session.execute(text("""
+        WITH newest AS (
+            SELECT DISTINCT ON (request_parameters) payload, (request_parameters->>'season')::int AS season
+            FROM raw_provider_observations
+            WHERE provider_name = 'api_football' AND endpoint = 'fixtures' AND request_parameters ? 'league'
+              AND status IN ('stored', 'success')
+            ORDER BY request_parameters, received_at DESC)
+        SELECT item->'fixture'->>'id', season, item->'fixture'->>'date'
+        FROM newest, jsonb_array_elements(COALESCE(payload->'response', '[]'::jsonb)) item
+        WHERE item->'fixture'->'status'->>'short' = ANY(:finished)
+    """), {"finished": list(cfg("collector.providers.api_football.statuses_finished"))})).all()
+    return [(str(fixture_id), int(season), kickoff or "") for fixture_id, season, kickoff in rows if fixture_id]
 
 
 async def expand_followups(session: AsyncSession) -> dict[str, int]:
-    """For every API-Football fixture list we hold, queue per-fixture follow-ups (newest season first).
+    """Queue API-Football work that depends on what was collected: match details for finished fixtures
+    (batched, `details.fixture_batch` per request, newest season first) and the coach history of every
+    club we track. Pending per-fixture tasks of the free plan are marked superseded."""
+    from backend.collector.providers import api_football_seasons
 
-    Tasks already in the queue are kept, but a still-pending one whose priority no longer matches the
-    settings is re-prioritised. Without that, tasks queued before a setting changed keep their old
-    order for ever (on 2026-12-03 player stats queued before xG existed still ran ahead of all xG).
-    """
-    payloads = (await session.execute(
-        select(RawProviderObservation.payload).where(
-            RawProviderObservation.provider_name == "api_football",
-            RawProviderObservation.endpoint == "fixtures",
-            RawProviderObservation.status.in_(("stored", "success")))
-    )).scalars().all()
-    newest_season = max(cfg("collector.providers.api_football.seasons"))
-    rows, seen = [], set()
-    for payload in payloads:
-        for fixture_id, season in finished_fixture_ids(payload):
-            if fixture_id in seen:
-                continue
-            seen.add(fixture_id)
-            for follow in followup_settings("api_football"):
-                rows.append({"provider": "api_football", "kind": follow["kind"], "endpoint": follow["endpoint"],
-                             "params": {"fixture": int(fixture_id)},
-                             "label": f"{follow['label']}, fixture {fixture_id} ({season}/{(season + 1) % 100:02d})",
-                             "priority": followup_priority(follow, season, newest_season),
-                             "status": "pending"})
-    counts = {"added": 0, "reprioritised": 0}
+    settings = cfg("collector.providers.api_football")
+    counts = {"added": 0, "superseded": 0, "coaches": 0}
+    superseded = list(settings.get("superseded_kinds") or [])
+    if superseded:
+        result = await session.execute(update(CollectorTask).where(
+            CollectorTask.provider == "api_football", CollectorTask.kind.in_(superseded),
+            CollectorTask.status == "pending").values(status="superseded", error="covered by the batched match details"))
+        counts["superseded"] = result.rowcount or 0
+
+    details = settings["details"]
+    covered: set[str] = set()
+    for (ids,) in (await session.execute(text(
+            "SELECT params->>'ids' FROM collector_tasks WHERE provider = 'api_football' AND kind = :kind"),
+            {"kind": details["kind"]})).all():
+        covered.update((ids or "").split("-"))
+    newest_season = api_football_seasons()[0]
+    rows = [{"provider": "api_football", "kind": details["kind"], "endpoint": "fixtures",
+             "params": {"ids": "-".join(ids)},
+             "label": f"{details['label']}: {len(ids)} matches ({season}/{(season + 1) % 100:02d})",
+             "priority": details["priority"] + max(0, newest_season - season), "status": "pending"}
+            for season, ids in detail_chunks(await _finished_fixtures(session), covered, details["fixture_batch"])]
+
+    coaches = settings["coaches"]
+    teams = (await session.execute(select(ProviderEntityMapping.provider_entity_id, ProviderEntityMapping.provider_label)
+                                   .where(ProviderEntityMapping.provider_name == "api_football",
+                                          ProviderEntityMapping.entity_type == "team",
+                                          ProviderEntityMapping.canonical_id.is_not(None)))).all()
+    coach_rows = [{"provider": "api_football", "kind": coaches["kind"], "endpoint": "coachs",
+                   "params": {"team": int(team_id)}, "label": f"{coaches['label']}: {label}",
+                   "priority": coaches["priority"], "status": "pending"} for team_id, label in teams]
+
     batch = cfg("collector.insert_batch")
-    for start in range(0, len(rows), batch):
-        statement = insert(CollectorTask).values(rows[start:start + batch])
-        statement = statement.on_conflict_do_update(
-            constraint="uq_collector_tasks_request",
-            set_={"priority": statement.excluded.priority},
-            where=(CollectorTask.status == "pending") & (CollectorTask.priority != statement.excluded.priority),
-        ).returning(literal_column("xmax = 0"))  # true = a new row, false = an existing one re-prioritised
-        for (inserted,) in (await session.execute(statement)).all():
-            counts["added" if inserted else "reprioritised"] += 1
-    if counts["reprioritised"]:
-        log.info("collector: re-prioritised %d pending API-Football follow-ups", counts["reprioritised"])
+    for key, all_rows in (("added", rows), ("coaches", coach_rows)):
+        for start in range(0, len(all_rows), batch):
+            statement = insert(CollectorTask).values(all_rows[start:start + batch]).on_conflict_do_nothing(
+                constraint="uq_collector_tasks_request").returning(CollectorTask.id)
+            counts[key] += len((await session.execute(statement)).all())
     return counts
 
 
@@ -219,6 +260,8 @@ async def expand_followups(session: AsyncSession) -> dict[str, int]:
 # ---------------------------------------------------------------------------
 
 def _items(payload: Any) -> int | None:
+    if isinstance(payload, dict) and isinstance(payload.get("csv"), str):  # CSV kept as text: rows below the header
+        return max(0, len(payload["csv"].strip().splitlines()) - 1)
     if isinstance(payload, list):
         return len(payload)
     if isinstance(payload, dict):
@@ -273,7 +316,8 @@ async def _store_raw(session: AsyncSession, provider: Provider, task: CollectorT
     session.add(RawProviderObservation(
         provider_name=provider.name, endpoint=task.endpoint, request_id=str(uuid4()), entity_type=task.kind,
         provider_entity_id=None, requested_at=requested_at, received_at=datetime.now(UTC),
-        request_parameters=task.params, response_headers=safe_headers, payload_format="json",
+        request_parameters=task.params, response_headers=safe_headers,
+        payload_format=provider.settings.get("payload_format", "json"),
         payload_hash=hashlib.sha256(body.encode()).hexdigest(), payload=payload, status="stored",
         http_status=response.status_code,
     ))
@@ -324,12 +368,22 @@ async def store_fixture_statistics(session: AsyncSession, fixture_id: int, paylo
 
 
 async def _after_store(session: AsyncSession, provider: Provider, task: CollectorTask, payload: Any) -> None:
-    """Parse what we can right away. API-Football fixture lists register teams/fixtures and
-    queue per-fixture player stats; everything else waits in the raw store for its parser."""
+    """Parse what we can right away. API-Football fixture lists register teams/fixtures (match details for
+    them are queued at the next plan); match details become team stats and player rows."""
     if provider.name == "api_football" and task.kind == "fixture_statistics":
         await store_fixture_statistics(session, int(task.params["fixture"]), payload)
         return
-    if provider.name == "api_football" and task.kind == "fixtures":
+    if provider.name == "api_football" and task.kind == cfg("collector.providers.api_football.details.kind"):
+        from backend.collector.af_details import store_details
+
+        await store_details(session, payload)
+        return
+    if provider.name == "clubelo" and task.kind == cfg("collector.providers.clubelo.snapshot.kind"):
+        from backend.collector.clubelo import queue_histories
+
+        await queue_histories(session, payload)
+        return
+    if provider.name == "api_football" and task.kind in ("fixtures", "current_fixtures"):
         from backend.core.leagues import LEAGUES_BY_API_FOOTBALL
         from backend.identity.team_resolver import (
             link_fixtures_to_matches,
@@ -343,7 +397,6 @@ async def _after_store(session: AsyncSession, provider: Provider, task: Collecto
             await resolve_unresolved_teams(session)
             await link_fixtures_to_matches(session)
         await session.flush()
-        await expand_followups(session)
 
 
 async def run_task(session: AsyncSession, provider: Provider, task: CollectorTask,
@@ -359,10 +412,13 @@ async def run_task(session: AsyncSession, provider: Provider, task: CollectorTas
         task.error = f"Network error: {type(exc).__name__}"
         task.status = "failed" if task.attempts >= cfg("collector.max_attempts") else "pending"
         return "retry"
-    try:
-        payload = response.json()
-    except ValueError:
-        payload = None
+    if provider.settings.get("payload_format") == "csv":
+        payload = {"csv": response.text}  # kept untouched as text (JSON can't hold CSV otherwise)
+    else:
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
     outcome, message = classify(provider.name, response.status_code, payload)
     await _count_usage(session, provider.name, outcome != "ok", _remaining(provider.name, response.headers))
 
@@ -390,9 +446,12 @@ def _next_utc_midnight() -> datetime:
     return datetime(now.year, now.month, now.day, tzinfo=UTC) + timedelta(days=1)
 
 
-async def next_task(session: AsyncSession, provider: str) -> CollectorTask | None:
-    """The provider's next pending request (lowest priority, then oldest), skipping kinds on hold."""
+async def next_task(session: AsyncSession, provider: str, only_kinds: list[str] | None = None) -> CollectorTask | None:
+    """The provider's next pending request (lowest priority, then oldest), skipping kinds on hold;
+    with `only_kinds`, only those kinds (the reserve kept for refreshes)."""
     query = select(CollectorTask).where(CollectorTask.provider == provider, CollectorTask.status == "pending")
+    if only_kinds is not None:
+        query = query.where(CollectorTask.kind.in_(only_kinds))
     held = held_kinds(provider)
     if held:
         query = query.where(CollectorTask.kind.not_in(held))
@@ -420,12 +479,17 @@ async def tick(client: httpx.AsyncClient) -> int:
             budget = int(settings["daily_budget"])
             if provider.plan_daily_limit is not None:
                 budget = min(budget, provider.plan_daily_limit)
-            if await used_today(session, name) >= budget:
+            used = await used_today(session, name)
+            if used >= budget:
                 runtime["paused_until"], runtime["reason"] = _next_utc_midnight(), "Daily budget used up"
                 continue
-            task = await next_task(session, name)
+            # The last backfill_reserve requests of the day are kept for refreshes (current season lists).
+            reserved = used >= budget - int(provider.settings.get("backfill_reserve") or 0)
+            task = await next_task(session, name, refresh_kinds(name) if reserved else None)
             if task is None:
-                runtime["reason"] = "Queue empty" + (" (the rest is on hold in settings)" if held_kinds(name) else "")
+                runtime["reason"] = ("Back-fill done for today (the rest of the budget is kept for refreshes)"
+                                     if reserved else "Queue empty"
+                                     + (" (the rest is on hold in settings)" if held_kinds(name) else ""))
                 continue
             outcome = await run_task(session, provider, task, client)
             await session.commit()
@@ -445,16 +509,18 @@ async def tick(client: httpx.AsyncClient) -> int:
 async def loop() -> None:
     load_dotenv(ENV_FILE)
     await asyncio.sleep(25)  # let the server finish starting
-    planned_on: date | None = None
+    planned_at: datetime | None = None
     async with httpx.AsyncClient(timeout=30, headers={"User-Agent": "SportsAnalyzer/0.1 (personal research)"}) as client:
         while True:
             try:
-                if planned_on != utc_today():  # re-plan daily: new season tasks, new fixtures
+                # Re-plan often: new seasons, refreshes that are due, match details for newly finished fixtures.
+                due = timedelta(minutes=float(cfg("collector.replan_minutes")))
+                if planned_at is None or datetime.now(UTC) - planned_at >= due:
                     async with AsyncSessionFactory() as session:
                         if (await get_state(session))["enabled"]:
                             await plan(session)
                             await session.commit()
-                            planned_on = utc_today()
+                            planned_at = datetime.now(UTC)
                 await tick(client)
             except Exception:
                 log.exception("collector tick failed")

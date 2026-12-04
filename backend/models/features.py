@@ -18,6 +18,12 @@ import pandas as pd
 from backend.core.settings import cfg
 from backend.models.data import OddsLeakError, assert_odds_free
 from backend.models.elo import pre_match_ratings
+from backend.models.extra_inputs import (
+    EXTRA_GROUPS,
+    EXTRA_MATCH_FEATURES,
+    EXTRA_SIDE_FEATURES,
+    extra_features,
+)
 from backend.models.players import NEWS_PLAYER_FEATURES, PLAYER_FEATURES, player_features
 
 # Per-team stats tracked over recent matches (for = scored by the team, against = conceded).
@@ -43,6 +49,8 @@ SIDE_FEATURES: tuple[str, ...] = (
     *(f"injured_{kind}" for kind in cfg("features.injury_types")),
     # European matches (football-data.org: Champions League): fixture congestion and cross-league form
     *EUROPE_FEATURES,
+    # API-Football player ratings, coach tenure, ClubElo (backend/models/extra_inputs.py)
+    *EXTRA_SIDE_FEATURES,
 )
 NEWS_FEATURES: tuple[str, ...] = ("news_n7", "news_sentiment7", "news_injury7")
 NEWS_GROUP_FEATURES: tuple[str, ...] = (*NEWS_FEATURES, *NEWS_PLAYER_FEATURES)
@@ -56,6 +64,7 @@ FEATURE_GROUPS: dict[str, tuple[str, ...]] = {
     "team_stats": tuple(f"{side}_{f}" for side in ("home", "away") for f in TEAM_STAT_FEATURES),
     "injuries": tuple(f"{side}_injured_{kind}" for side in ("home", "away") for kind in cfg("features.injury_types")),
     "europe": tuple(f"{side}_{f}" for side in ("home", "away") for f in EUROPE_FEATURES),
+    **EXTRA_GROUPS,
 }
 
 
@@ -182,6 +191,7 @@ MATCH_FEATURES: tuple[str, ...] = (
     "elo_diff", "tier", "season_progress", "month", "league_code",
     "rating_xg_home", "rating_xg_away", "rating_sot_home", "rating_sot_away",
     "h2h_n", "h2h_gd", "h2h_goals",
+    *EXTRA_MATCH_FEATURES,
 )
 FEATURE_COLUMNS: tuple[str, ...] = (
     *(f"home_{f}" for f in SIDE_FEATURES),
@@ -302,7 +312,8 @@ def _head_to_head(matches: pd.DataFrame) -> pd.DataFrame:
 def build_features(matches: pd.DataFrame, lineups: pd.DataFrame | None = None,
                    goal_events: pd.DataFrame | None = None, news: pd.DataFrame | None = None,
                    team_stats: pd.DataFrame | None = None, injuries: pd.DataFrame | None = None,
-                   news_players: pd.DataFrame | None = None, europe: pd.DataFrame | None = None) -> pd.DataFrame:
+                   news_players: pd.DataFrame | None = None, europe: pd.DataFrame | None = None,
+                   extra_inputs: dict[str, pd.DataFrame] | None = None) -> pd.DataFrame:
     """match_id + FEATURE_COLUMNS + targets (targets NaN for unplayed matches).
 
     `lineups`/`goal_events` come from backend.models.data.load_lineups; without them the player
@@ -360,6 +371,8 @@ def build_features(matches: pd.DataFrame, lineups: pd.DataFrame | None = None,
                 columns=[f"{side}_id"]), on="match_id", how="left")
     if europe is not None and not europe.empty:
         out = out.merge(_europe_features(matches, europe), on="match_id", how="left")
+    if extra_inputs:  # backend/models/extra_inputs.load_extra_inputs
+        out = out.merge(extra_features(matches, extra_inputs), on="match_id", how="left")
     optional = [c for group in FEATURE_GROUPS.values() for c in group]
     missing = [c for c in optional if c not in out]
     if missing:  # add all absent groups at once (one concat, not many inserts)

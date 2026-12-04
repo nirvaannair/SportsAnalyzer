@@ -74,15 +74,26 @@ class Provider:
 
 # --- planners: which requests each provider should get -------------------------------------------
 
+def api_football_seasons(today: date | None = None) -> list[int]:
+    """Seasons to collect, newest first: from first_season in settings up to the current one."""
+    first = int(cfg("collector.providers.api_football.first_season"))
+    return list(range(_season_start(today), first - 1, -1))
+
+
 def _api_football_tasks() -> list[TaskSpec]:
     tasks = []
-    for season in cfg("collector.providers.api_football.seasons"):
+    seasons = api_football_seasons()
+    for season in seasons:
+        current = season == seasons[0]
         for lg in cfg("leagues"):
             p = {"league": lg["api_football"], "season": season}
             label = f"{lg['name']} {_season_label(season)}"
-            tasks.append(TaskSpec("injuries", "injuries", p, f"Injuries {label}", 10))
-            tasks.append(TaskSpec("fixtures", "fixtures", p, f"Fixtures {label}", 20))
-    # Per-fixture player stats are added by expand_followups() once fixture lists are in.
+            # The current season changes every matchday: its own kinds, fetched again (refresh_days).
+            tasks.append(TaskSpec("current_injuries" if current else "injuries", "injuries", p,
+                                  f"Injuries {label}", 10))
+            tasks.append(TaskSpec("current_fixtures" if current else "fixtures", "fixtures", p,
+                                  f"Fixtures {label}", 20))
+    # Batched match details and coach histories are added by expand_followups() once fixture lists are in.
     return tasks
 
 
@@ -121,11 +132,21 @@ def _thesportsdb_tasks() -> list[TaskSpec]:
             for lg in cfg("leagues") if lg.get("thesportsdb")]
 
 
+def _clubelo_tasks() -> list[TaskSpec]:
+    """Today's ratings of every club (one request a day); club histories are queued after it is stored."""
+    from backend.collector.clubelo import snapshot_task_date
+
+    snapshot = cfg("collector.providers.clubelo.snapshot")
+    day = snapshot_task_date()
+    return [TaskSpec(snapshot["kind"], day, {}, f"{snapshot['label']} {day}", snapshot["priority"])]
+
+
 _PLANNERS: dict[str, Callable[[], list[TaskSpec]]] = {
     "api_football": _api_football_tasks,
     "football_data_org": _football_data_tasks,
     "openligadb": _openligadb_tasks,
     "thesportsdb": _thesportsdb_tasks,
+    "clubelo": _clubelo_tasks,
 }
 # Only providers that are configured in settings are used.
 PROVIDERS: dict[str, Provider] = {name: Provider(name, planner) for name, planner in _PLANNERS.items()
