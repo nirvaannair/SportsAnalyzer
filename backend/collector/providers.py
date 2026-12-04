@@ -96,7 +96,9 @@ def _football_data_tasks() -> list[TaskSpec]:
         tasks.append(TaskSpec("teams", f"v4/competitions/{code}/teams", {"season": current},
                               f"Squads {name} {_season_label(current)}", 10))
         for season in range(current, current - settings["seasons_back"], -1):
-            tasks.append(TaskSpec("matches", f"v4/competitions/{code}/matches", {"season": season},
+            # The current season changes every matchday (scores, kickoff times): its own kind, refreshed often.
+            kind = "current_matches" if season == current else "matches"
+            tasks.append(TaskSpec(kind, f"v4/competitions/{code}/matches", {"season": season},
                                   f"Matches {name} {_season_label(season)}", 20 if season == current else 30))
     return tasks
 

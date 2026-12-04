@@ -104,22 +104,30 @@ async def plan(session: AsyncSession) -> dict[str, int]:
             rows.append({"provider": name, "kind": spec.kind, "endpoint": spec.endpoint, "params": spec.params,
                          "label": spec.label, "priority": spec.priority, "status": "pending"})
         if rows:
-            result = await session.execute(insert(CollectorTask).values(rows).on_conflict_do_nothing()
-                                           .returning(CollectorTask.id))
-            added[name] = len(result.all())
+            # A request already queued keeps its status; its kind and label follow the planner (e.g. last
+            # season's match list stops being "current_matches" when a new season starts).
+            statement = insert(CollectorTask).values(rows)
+            result = await session.execute(
+                statement.on_conflict_do_update(
+                    constraint="uq_collector_tasks_request",
+                    set_={"kind": statement.excluded.kind, "label": statement.excluded.label},
+                    where=(CollectorTask.kind != statement.excluded.kind) | (CollectorTask.label != statement.excluded.label))
+                .returning(CollectorTask.id, literal_column("(xmax = 0)")))  # xmax = 0: a new row, not an update
+            added[name] = sum(1 for _id, inserted in result.all() if inserted)
     followups = await expand_followups(session)
     added["api_football_followups"] = followups["added"]
     added["api_football_reprioritised"] = followups["reprioritised"]
     # Kinds that go stale (e.g. squad lists) are fetched again every refresh_days; a copy older than that
     # in the raw store doesn't count as collected.
-    rules = [(name, kind, int(days)) for name, provider in PROVIDERS.items()
+    # Days may be fractional (0.25 = every 6 hours).
+    rules = [(name, kind, timedelta(days=float(days)).total_seconds()) for name, provider in PROVIDERS.items()
              for kind, days in (provider.settings.get("refresh_days") or {}).items()]
-    for name, kind, days in rules:
+    for name, kind, seconds in rules:
         result = await session.execute(text("""
             UPDATE collector_tasks SET status = 'pending', attempts = 0, error = NULL
             WHERE provider = :provider AND kind = :kind AND status = 'done'
-              AND done_at < now() - make_interval(days => :days)
-        """), {"provider": name, "kind": kind, "days": days})
+              AND done_at < now() - make_interval(secs => :seconds)
+        """), {"provider": name, "kind": kind, "seconds": seconds})
         added[f"{name}_{kind}_refresh"] = result.rowcount
     await session.execute(text("""
         UPDATE collector_tasks t SET status = 'done', done_at = now(), error = 'already collected earlier'
@@ -130,7 +138,7 @@ async def plan(session: AsyncSession) -> dict[str, int]:
               AND NOT EXISTS (
                   SELECT 1 FROM jsonb_array_elements(CAST(:rules AS jsonb)) rule
                   WHERE rule->>0 = t.provider AND rule->>1 = t.kind
-                    AND r.received_at < now() - make_interval(days => (rule->>2)::int)))
+                    AND r.received_at < now() - make_interval(secs => (rule->>2)::float)))
     """), {"rules": json.dumps(rules)})
     return added
 

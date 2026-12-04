@@ -437,6 +437,42 @@ export type AutopilotView = {
   next_cycle_at: string | null
 }
 
+export type LiveSelection = {
+  market: '1x2' | 'ou25' | 'btts'; selection: string; p_raw: number | null; p: number | null; price: number | null
+  implied: number | null; edge: number | null; verdict: 'value' | 'no value' | null; very_sure: boolean
+}
+export type LiveModel = {
+  model: string; default: boolean; p_home: number | null; p_draw: number | null; p_away: number | null
+  p_over25: number | null; p_btts: number | null; exp_home_goals: number | null; exp_away_goals: number | null
+}
+export type LiveMatch = {
+  id: number; kickoff: string | null; league: string; league_name: string; home: string; away: string; stake_name: string
+  models: LiveModel[]; selections: LiveSelection[]; best: LiveSelection | null
+  decisions: { strategy: string; mode: string; market: string; selection: string }[]
+}
+export type LiveSource = { key: string; label: string; source: string; count: number; unit: string; feeds: string }
+export type LiveView = {
+  at: string; default_model: string; value_edge: number
+  correction: { active: boolean; picks: number; pooled: { a: number; b: number; n: number } | null }
+  sure_mode: { wallet: number; above: number; min_chance: number; min_edge: number; blocked: string | null } | null
+  sources: LiveSource[]
+  models: {
+    default: string; scores: { model: string; logloss: number }[]; market_logloss: number | null
+    training_run: { id: number; finished_at: string | null; data: Record<string, unknown> | null } | null
+    groups: { name: string; label: string; on: boolean }[]
+  }
+  matches: LiveMatch[]
+}
+export type LiveInput = {
+  feature: string; label: string; side: 'home' | 'away' | null; kind: string; value: number | null
+  home: number; draw: number; away: number; over25: number; btts: number
+}
+export type LiveExplain = {
+  match_id: number; variant: 'global' | 'league'; groups_off: string[]; inputs_total: number; inputs_known: number
+  kinds: { kind: string; share: number; home_away: number; draw: number; goals: number; btts: number }[]
+  top_1x2: LiveInput[]; top_goals: LiveInput[]; top_btts: LiveInput[]
+}
+
 export const api = {
   health: () => request<Health>('/api/health'),
   providers: () => request<Provider[]>('/api/providers'),
@@ -514,6 +550,8 @@ export const api = {
   valueBets: (f: { model: string; market: string; league: string; source: string; min_edge: string }) =>
     request<ValueBets>(`/api/value?${new URLSearchParams(Object.entries(f).filter(([, v]) => v !== ''))}`),
   matchAnalysis: (id: number) => request<MatchAnalysis>(`/api/matches/${id}/analysis`),
+  live: () => request<LiveView>('/api/live'),
+  liveExplain: (id: number) => request<LiveExplain>(`/api/live/${id}/explain`),
   matchPlayers: (id: number) => request<{ home: TeamPlayers; away: TeamPlayers }>(`/api/matches/${id}/players`),
   matchNews: (id: number) => request<MatchNews>(`/api/matches/${id}/news`),
   ledger: (status = '') => request<LedgerBet[]>(`/api/strategies/bets?limit=200${status ? `&status=${status}` : ''}`),

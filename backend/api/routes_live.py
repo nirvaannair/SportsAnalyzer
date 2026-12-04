@@ -1,0 +1,375 @@
+"""Live analysis page: what the ML system is predicting right now for the matches the Stake helper sees,
+and how it gets there.
+
+  * GET /api/live: the data feeding the models (per source), the models and how they score, and every
+    upcoming match the helper has linked to Stake with each model's chances, the selected-pick
+    correction, Stake's price, the value and what the strategies decided;
+  * GET /api/live/{match_id}/explain: why the XGBoost model says what it says for one match: each input's
+    push towards home / draw / away, over 2.5 goals and both teams scoring (XGBoost's own SHAP
+    contributions, `pred_contribs`), grouped by kind of data.
+
+Read-only. Prices only enter after the models have spoken (value = chance x price - 1); nothing here
+feeds odds to a model.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import re
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from fastapi import APIRouter, HTTPException
+from sqlalchemy import func, select
+from sqlalchemy.orm import aliased
+
+from backend.api.routes_analysis import SELECTIONS, _p, live_features
+from backend.core.settings import cfg
+from backend.database.engine import AsyncSessionFactory
+from backend.database.models import (
+    AppSetting,
+    Competition,
+    Match,
+    ModelRun,
+    NewsArticle,
+    Prediction,
+    RawProviderObservation,
+    StakeFixture,
+    Team,
+    TeamMatchStats,
+    TrainingRun,
+)
+from backend.strategies.engine import stake_prices, sure_rule
+
+router = APIRouter(prefix="/api/live")
+
+# --------------------------------------------------------------------------- feature names in plain words
+
+_STAT_WORDS = {"gf": "goals scored", "ga": "goals conceded", "sf": "shots", "sa": "shots faced",
+               "stf": "shots on target", "sta": "shots on target faced", "cf": "corners", "ca": "corners faced",
+               "pts": "points"}
+_WORDS = {
+    "elo": "Elo rating", "att": "attack rating (goals)", "def": "defence rating (goals)",
+    "sot_att": "attack rating (shots on target)", "sot_def": "defence rating (shots on target)",
+    "finishing_l10": "finishing (goals per shot on target)", "rest_days": "days of rest",
+    "played_season": "matches played this season", "played_total": "matches in our history",
+    "xi_impact": "expected XI strength", "xi_minutes": "starters' recent minutes",
+    "regulars_out": "regulars not starting", "regulars_out_impact": "impact of missing regulars",
+    "news_n7": "news stories (7 days)", "news_sentiment7": "news mood (7 days)",
+    "news_injury7": "injury stories (7 days)", "news_out_n": "players reported out",
+    "news_out_impact": "impact of players reported out",
+    "eu_days_since": "days since last European game", "eu_days_until": "days until next European game",
+    "eu_n_recent": "European games in the last weeks", "eu_pts_recent": "European points per game",
+    "eu_gd_recent": "European goal difference per game",
+    "elo_diff": "Elo difference (home - away)", "tier": "division", "season_progress": "point of the season",
+    "month": "month", "league_code": "league", "rating_xg_home": "expected home goals (ratings)",
+    "rating_xg_away": "expected away goals (ratings)", "rating_sot_home": "expected home shots on target",
+    "rating_sot_away": "expected away shots on target", "h2h_n": "previous meetings",
+    "h2h_gd": "goal difference in previous meetings", "h2h_goals": "goals per previous meeting",
+}
+# Kind of data each input comes from (first match wins), for the "what it is based on" view.
+_KINDS: tuple[tuple[str, str], ...] = (
+    (r"^eu_", "European games"), (r"^news_", "News"), (r"^injured_", "Injuries"), (r"^ts_", "Team match stats"),
+    (r"^(xi_|regulars_)", "Players & lineups"), (r"^venue_", "Home / away form"),
+    (r"^(elo|att|def|sot_att|sot_def|rating_)", "Team strength"), (r"^h2h_", "Head to head"),
+    (r"^(rest_days|played_|season_progress|month)", "Schedule"), (r"^(tier|league_code)", "League"),
+    (r".", "Recent form"),
+)
+
+
+def _base(feature: str) -> tuple[str | None, str]:
+    for side in ("home", "away"):
+        if feature.startswith(f"{side}_"):
+            return side, feature[len(side) + 1:]
+    return None, feature
+
+
+def describe(feature: str) -> dict[str, Any]:
+    """{side, base, label, kind} for a model input name."""
+    side, base = _base(feature)
+    label = _WORDS.get(base)
+    if label is None:
+        if m := re.fullmatch(r"(\w+?)_l(\d+)", base):
+            stat, n = m.groups()
+            venue = stat.startswith("venue_")
+            word = _STAT_WORDS.get(stat.removeprefix("venue_"), stat)
+            label = f"{'home/away ' if venue else ''}{word} per game, last {n}"
+        elif m := re.fullmatch(r"(\w+?)_ewm", base):
+            label = f"{_STAT_WORDS.get(m.group(1), m.group(1))}, weighted recent form"
+        elif m := re.fullmatch(r"ts_(\w+)_(for|against)", base):
+            name = m.group(1).replace("af_expected_goals", "xG")
+            label = f"{name} ({'own' if m.group(2) == 'for' else 'allowed'}, recent)"
+        elif m := re.fullmatch(r"injured_(\w+)", base):
+            label = f"players {m.group(1)} (injury list)"
+        else:
+            label = base.replace("_", " ")
+    kind = next(k for pattern, k in _KINDS if re.match(pattern, base))
+    return {"side": side, "base": base, "label": label, "kind": kind}
+
+
+def _num(value: Any) -> float | None:
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if math.isnan(value) or math.isinf(value) else value
+
+
+# --------------------------------------------------------------------------- the data feeding the models
+
+async def _sources(session) -> list[dict[str, Any]]:
+    """Each kind of data and how much of it the models can draw on today."""
+    from backend.database.models import MatchPlayer
+
+    raw = dict((await session.execute(select(RawProviderObservation.provider_name, func.count())
+                                      .group_by(RawProviderObservation.provider_name))).all())
+    finished = (await session.execute(select(func.count()).select_from(Match).where(Match.status == "finished"))).scalar_one()
+    lineups = (await session.execute(select(func.count(func.distinct(MatchPlayer.match_id))))).scalar_one()
+    week = datetime.now(UTC) - timedelta(days=cfg("live.news_days"))
+    news = (await session.execute(select(func.count()).select_from(NewsArticle))).scalar_one()
+    news_week = (await session.execute(select(func.count()).select_from(NewsArticle)
+                                       .where(NewsArticle.published_at >= week))).scalar_one()
+    stats = (await session.execute(select(func.count()).select_from(TeamMatchStats))).scalar_one()
+    xg = (await session.execute(select(func.count()).select_from(TeamMatchStats).where(
+        TeamMatchStats.stats.has_key("af_expected_goals")))).scalar_one()
+    stake_linked = (await session.execute(select(func.count()).select_from(StakeFixture)
+                                          .where(StakeFixture.match_id.is_not(None)))).scalar_one()
+    return [
+        {"key": "results", "label": "Results & match stats", "source": "football-data.co.uk, ESPN, football-data.org",
+         "count": finished, "unit": "finished matches", "feeds": "Elo, attack/defence ratings, form, head to head"},
+        {"key": "lineups", "label": "Lineups", "source": "ESPN (Scrapy)", "count": lineups, "unit": "matches",
+         "feeds": "player impact, expected XI strength"},
+        {"key": "news", "label": "News", "source": "ESPN + RSS feeds (Scrapy)", "count": news,
+         "unit": f"articles ({news_week} in {cfg('live.news_days')} days)", "feeds": "news mood, players reported out"},
+        {"key": "team_stats", "label": "Team stats & xG", "source": "ESPN, API-Football", "count": stats,
+         "unit": f"team-matches ({xg} with xG)", "feeds": "possession, passing, xG for and against"},
+        {"key": "injuries", "label": "Injury lists", "source": "API-Football", "count": raw.get("api_football", 0),
+         "unit": "API responses", "feeds": "players ruled out / doubtful"},
+        {"key": "europe", "label": "Champions League & squads", "source": "football-data.org",
+         "count": raw.get("football_data_org", 0), "unit": "API responses",
+         "feeds": "European fixture congestion and form, current squads, fast final scores"},
+        {"key": "stake", "label": "Stake prices", "source": "Stake helper (your tab)", "count": stake_linked,
+         "unit": "fixtures linked", "feeds": "price only (never a model input): value = chance x price - 1"},
+    ]
+
+
+async def _models(session) -> dict[str, Any]:
+    runs = (await session.execute(select(ModelRun).where(ModelRun.kind == "backtest"))).scalars().all()
+    scores = {r.model: _num(((r.metrics or {}).get("1x2") or {}).get("logloss")) for r in runs}
+    market = next((_num((r.metrics or {}).get("market_reference_1x2", {}).get("logloss"))
+                   for r in runs if (r.metrics or {}).get("market_reference_1x2")), None)
+    run = (await session.execute(select(TrainingRun).where(TrainingRun.status == "finished")
+                                 .order_by(TrainingRun.id.desc()).limit(1))).scalar_one_or_none()
+    groups = dict((run.args or {}).get("feature_groups") or {}) if run else {}
+    labels = {name: g["label"] for name, g in cfg("training.feature_groups").items()}
+    return {
+        "default": cfg("strategies.default_model"),
+        "scores": [{"model": m, "logloss": s} for m, s in sorted(scores.items(), key=lambda kv: kv[1] or math.inf)
+                   if s is not None],
+        "market_logloss": market,
+        "training_run": None if run is None else {"id": run.id, "finished_at": run.finished_at,
+                                                  "data": (run.results or {}).get("data")},
+        "groups": [{"name": n, "label": labels.get(n, n), "on": bool(groups.get(n))} for n in labels],
+    }
+
+
+# --------------------------------------------------------------------------- matches
+
+async def _latest_live(session, match_ids: list[int]) -> dict[int, dict[str, Prediction]]:
+    rows = (await session.execute(
+        select(ModelRun.model, ModelRun.id, Prediction).join(Prediction, Prediction.run_id == ModelRun.id)
+        .where(ModelRun.kind == "live", Prediction.match_id.in_(match_ids)))).all()
+    out: dict[int, dict[str, tuple[int, Prediction]]] = {}
+    for model, run_id, p in rows:
+        current = out.setdefault(p.match_id, {}).get(model)
+        if current is None or run_id > current[0]:
+            out[p.match_id][model] = (run_id, p)
+    return {m: {model: p for model, (_rid, p) in by.items()} for m, by in out.items()}
+
+
+async def _decisions(session) -> dict[int, list[dict[str, Any]]]:
+    """What the latest strategy cycle decided per match (Autopilot log)."""
+    from backend.autopilot import LOG_KEY
+
+    row = await session.get(AppSetting, LOG_KEY)
+    log = list(row.value) if row and isinstance(row.value, list) else []
+    out: dict[int, list[dict[str, Any]]] = {}
+    if not log:
+        return out
+    for strategy in log[0].get("strategies") or []:
+        for decision in strategy.get("decisions") or []:
+            for leg in decision.get("legs") or [decision]:
+                match_id = leg.get("match_id")
+                if match_id is not None:
+                    out.setdefault(int(match_id), []).append({"strategy": strategy.get("name"),
+                                                              "mode": strategy.get("mode"),
+                                                              "market": leg.get("market"),
+                                                              "selection": leg.get("selection")})
+    return out
+
+
+@router.get("")
+async def overview() -> dict[str, Any]:
+    from backend.evaluation.picks import corrector, load_state
+
+    now = datetime.now(UTC)
+    home_t, away_t = aliased(Team), aliased(Team)
+    async with AsyncSessionFactory() as session:
+        rows = (await session.execute(
+            select(Match, home_t.name, away_t.name, Competition.code, Competition.name, StakeFixture)
+            .join(StakeFixture, StakeFixture.match_id == Match.id)
+            .join(home_t, home_t.id == Match.home_team_id).join(away_t, away_t.id == Match.away_team_id)
+            .join(Competition, Competition.id == Match.competition_id)
+            .where(Match.status == "scheduled", Match.match_date >= date.today(),
+                   Match.match_date <= date.today() + timedelta(days=cfg("live.lookahead_days")))
+            .order_by(Match.kickoff_at.nulls_last(), Match.match_date))).all()
+        seen: set[int] = set()
+        fixtures = []
+        for match, home, away, league, league_name, fixture in rows:
+            kickoff = match.kickoff_at or fixture.start_time
+            if match.id in seen or (kickoff and kickoff < now):
+                continue
+            seen.add(match.id)
+            fixtures.append((match, home, away, league, league_name, fixture, kickoff))
+        fixtures = fixtures[: cfg("live.max_matches")]
+        ids = [f[0].id for f in fixtures]
+        preds = await _latest_live(session, ids)
+        prices = await stake_prices(session, ids)
+        fix = await corrector(session)
+        picks_state = await load_state(session)
+        sure = await sure_rule(session)
+        decisions = await _decisions(session)
+        sources = await _sources(session)
+        models = await _models(session)
+
+    default = cfg("strategies.default_model")
+    value_edge = cfg("forward.value_min_edge")
+    matches = []
+    for match, home, away, league, league_name, fixture, kickoff in fixtures:
+        by_model = preds.get(match.id, {})
+        main = by_model.get(default)
+        selections = []
+        for market, selection, column in SELECTIONS:
+            p_raw = _p(main, column, market) if main else None
+            p = fix(default, market, league, float(p_raw)) if p_raw is not None else None
+            price = prices.get((match.id, market, selection), (None, None))[0]
+            edge = p * price - 1 if p is not None and price else None
+            very_sure = bool(sure and p is not None and edge is not None
+                             and p >= sure["min_chance"] and edge >= sure["min_edge"])
+            selections.append({
+                "market": market, "selection": selection, "p_raw": p_raw, "p": p, "price": price,
+                "implied": 1 / price if price else None, "edge": edge,
+                "verdict": None if edge is None else ("value" if edge >= value_edge else "no value"),
+                "very_sure": very_sure,
+            })
+        priced = [s for s in selections if s["edge"] is not None]
+        best = max(priced, key=lambda s: s["edge"]) if priced else None
+        matches.append({
+            "id": match.id, "kickoff": kickoff, "league": league, "league_name": league_name,
+            "home": home, "away": away, "stake_name": fixture.name,
+            "models": [{"model": name, "default": name == default, "p_home": p.p_home, "p_draw": p.p_draw,
+                        "p_away": p.p_away, "p_over25": p.p_over25, "p_btts": p.p_btts,
+                        "exp_home_goals": p.exp_home_goals, "exp_away_goals": p.exp_away_goals}
+                       for name, p in sorted(by_model.items())],
+            "selections": selections, "best": best, "decisions": decisions.get(match.id, []),
+        })
+    return {
+        "at": now, "default_model": default, "value_edge": value_edge,
+        "correction": {"active": bool(picks_state.get("active")) and bool(cfg("picks.apply_to_strategies")),
+                       "picks": picks_state.get("n_unique", 0), "pooled": picks_state.get("pooled")},
+        "sure_mode": sure, "sources": sources, "models": models, "matches": matches,
+    }
+
+
+# --------------------------------------------------------------------------- why: XGBoost contributions
+
+_xgb_cache: dict[str, Any] = {"mtime": None, "model": None, "groups": None, "choice": None}
+
+
+def _xgb():
+    from backend.models.ml import XGBMatchModel, load_feature_groups, load_league_choice
+    from backend.training import MODEL_DIR
+
+    folder = MODEL_DIR / "xgb"
+    meta = folder / "meta.json"
+    if not meta.exists():
+        return None
+    mtime = meta.stat().st_mtime
+    if _xgb_cache["mtime"] != mtime:
+        _xgb_cache.update(mtime=mtime, model=XGBMatchModel.load(folder), groups=load_feature_groups(folder),
+                          choice=load_league_choice(folder))
+    return _xgb_cache
+
+
+def explain_row(row: pd.DataFrame) -> dict[str, Any]:
+    """XGBoost's contribution of every input to this match's prediction (log-odds units)."""
+    import xgboost as xgb
+
+    from backend.models.features import apply_feature_groups
+    from backend.models.ml import _x
+
+    cache = _xgb()
+    if cache is None:
+        raise HTTPException(409, "No trained XGBoost model yet (train one on the Training page).")
+    model = cache["model"]
+    league = str(row["league"].iloc[0])
+    use_league = cache["choice"].get(league) == "league" and league in model.league_boosters
+    boosters = model.league_boosters[league] if use_league else model.boosters
+    rows = apply_feature_groups(row, cache["groups"])  # exactly what the live model saw
+    matrix = xgb.DMatrix(_x(rows, model.features), missing=np.nan)
+    contrib = {task: np.asarray(boosters[task].predict(matrix, pred_contribs=True))[0]
+               for task in ("1x2", "over25", "btts")}
+    out = []
+    one = rows.iloc[0]
+    for i, feature in enumerate(model.features):
+        c1 = contrib["1x2"][:, i] if contrib["1x2"].ndim == 2 else np.zeros(3)
+        entry = {"feature": feature, **describe(feature), "value": _num(one.get(feature)),
+                 "home": float(c1[0]), "draw": float(c1[1]), "away": float(c1[2]),
+                 "over25": float(contrib["over25"][i]), "btts": float(contrib["btts"][i])}
+        entry["weight"] = abs(entry["home"] - entry["away"]) + abs(entry["draw"]) + abs(entry["over25"]) + abs(entry["btts"])
+        out.append(entry)
+    blanked = [g for g, on in cache["groups"].items() if not on]
+    return {"variant": "league" if use_league else "global", "inputs": out, "groups_off": blanked,
+            "bias": {"home": float(contrib["1x2"][0, -1]) if contrib["1x2"].ndim == 2 else None,
+                     "over25": float(contrib["over25"][-1]), "btts": float(contrib["btts"][-1])}}
+
+
+@router.get("/{match_id}/explain")
+async def explain(match_id: int) -> dict[str, Any]:
+    frame = live_features()
+    if frame is None:
+        raise HTTPException(409, "No saved model inputs yet (they are saved at each prediction refresh).")
+    hit = frame[frame["match_id"] == match_id]
+    if hit.empty:
+        raise HTTPException(404, "This match has no saved model inputs (not in the last prediction refresh).")
+    result = await asyncio.to_thread(explain_row, hit.reset_index(drop=True))
+    inputs = result["inputs"]
+    top_n = cfg("live.top_inputs")
+    kinds: dict[str, dict[str, float]] = {}
+    for e in inputs:
+        k = kinds.setdefault(e["kind"], {"home_away": 0.0, "draw": 0.0, "goals": 0.0, "btts": 0.0, "weight": 0.0})
+        k["home_away"] += e["home"] - e["away"]
+        k["draw"] += e["draw"]
+        k["goals"] += e["over25"]
+        k["btts"] += e["btts"]
+        k["weight"] += e["weight"]
+    total = sum(k["weight"] for k in kinds.values()) or 1.0
+    used = [e for e in inputs if e["value"] is not None]
+
+    def top(key) -> list[dict[str, Any]]:
+        ranked = sorted(inputs, key=key, reverse=True)[:top_n]
+        return [{k: e[k] for k in ("feature", "label", "side", "kind", "value", "home", "draw", "away",
+                                    "over25", "btts")} for e in ranked]
+
+    return {
+        "match_id": match_id, "variant": result["variant"], "groups_off": result["groups_off"],
+        "inputs_total": len(inputs), "inputs_known": len(used), "bias": result["bias"],
+        "kinds": sorted(({"kind": k, "share": v["weight"] / total, **v} for k, v in kinds.items()),
+                        key=lambda r: -r["share"]),
+        "top_1x2": top(lambda e: abs(e["home"] - e["away"]) + abs(e["draw"])),
+        "top_goals": top(lambda e: abs(e["over25"])),
+        "top_btts": top(lambda e: abs(e["btts"])),
+    }

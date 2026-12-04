@@ -14,7 +14,8 @@ user_agent = "SportsAnalyzer/0.1 (personal research tool)"
 data_sources = [
   { name = "fdcuk", label = "football-data.co.uk", key_env = "" },
   { name = "api_football", label = "API-Football", key_env = "API_FOOTBALL_API_KEY" },
-  { name = "football_data", label = "football-data.org", key_env = "FOOTBALL_DATA_API_KEY" },
+  { name = "football_data_org", label = "football-data.org", key_env = "FOOTBALL_DATA_API_KEY" },
+  { name = "openligadb", label = "OpenLigaDB", key_env = "" },
   { name = "thesportsdb", label = "TheSportsDB", key_env = "THESPORTSDB_API_KEY" },
   { name = "odds_api", label = "The Odds API", key_env = "ODDS_API_KEY" },
   { name = "stake", label = "Stake", key_env = "STAKE_ACCESS_TOKEN" },
@@ -186,6 +187,8 @@ stake_every_minutes = 10        # how often the helper is handed a batch of scor
 stake_batch = 10                # fixtures per batch
 stake_final_match_statuses = ["ended", "aet", "ap", "PostMatch"]   # seen from Stake: "PostMatch" with fixture status "ended"
 stake_final_fixture_statuses = ["ended", "closed"]
+fdorg_final_statuses = ["FINISHED"]   # football-data.org match status words that mean a final score
+fdorg_date_tolerance_days = 1   # a football-data.org match counts as ours within this many days (UTC vs local dates)
 
 # ---------------------------------------------------------------------------------------------
 # ESPN scraper (Scrapy)
@@ -1256,13 +1259,15 @@ base_url = "https://api.football-data.org"
 plan = "Free: 10 requests/minute, 12 competitions incl. Champions League"
 seasons_back = 3                # current season and the N-1 before it
 extra_competitions = { CL = "Champions League", EC = "European Championship" }
-refresh_days = { teams = 7 }    # fetch squad lists again weekly (transfers, loans; Players page current clubs)
+# Fetch again after this many days: squad lists weekly (transfers, loans; Players page current clubs),
+# the current season's match lists every 6 hours (final scores for settling, Champions League dates).
+refresh_days = { teams = 7, current_matches = 0.25 }
 min_interval_seconds = 7.0
 default_daily_budget = 500
 key_env = "FOOTBALL_DATA_API_KEY"
 key_header = "X-Auth-Token"
 signup_url = "https://www.football-data.org/client/register"
-collects = "Squads and matches for the top divisions plus the Champions League and Euros, which link teams across leagues."
+collects = "Squads, matches and final scores for the top divisions plus Champions League fixtures (midweek congestion and cross-league form for the models)."
 
 [collector.providers.openligadb]
 label = "OpenLigaDB"
@@ -1318,6 +1323,11 @@ default = false
 label = "Injuries"
 about = "How many players each team has ruled out or doubtful for the match (API-Football injury lists)."
 
+[training.feature_groups.europe]
+default = false
+label = "European matches"
+about = "Champions League games around each match (days since and until, games in the last weeks) and recent European form, from football-data.org."
+
 [training.feature_groups.team_stats]
 default = false
 label = "Team match stats"
@@ -1364,6 +1374,9 @@ rating_start_shots_on_target = 4.2
 rating_home_advantage_start = 0.2
 head_to_head_meetings = 6
 team_stats_window = 5           # matches averaged for the team-stats features
+# European matches (football-data.org): "days since/until" stop at days_cap (= no European game near);
+# recent_days counts games in that window; form averages points and goal difference over form_matches.
+europe = { days_cap = 10, recent_days = 30, form_matches = 6 }
 # API-Football injury list types -> our two injury features
 injury_types = { missing = ["Missing Fixture"], doubtful = ["Questionable"] }
 # Per-team match stats used as features (ESPN names, and af_* from API-Football; af_expected_goals = xG)
@@ -1603,6 +1616,15 @@ fdcuk_request_gap_seconds = 1.5
 # Each metric is a model input saved for upcoming matches when predictions are refreshed.
 # better = "higher" or "lower" (which value is good for a team); digits = decimals shown.
 # ---------------------------------------------------------------------------------------------
+# Live analysis page (Betting -> Live analysis): the matches the Stake helper has linked, analysed now.
+[live]
+lookahead_days = 7              # upcoming matches shown this far ahead
+max_matches = 40                # at most this many matches
+top_inputs = 10                 # inputs shown per market in "why the model says this"
+news_days = 7                   # "articles in the last N days" on the data card
+refresh_seconds = 60            # how often the page reloads its data
+stage_seconds = 2.5             # the animated walk-through: seconds per step (5 steps per match)
+
 [analysis]
 live_features_file = "data/live_features.pkl"
 form_matches = 6                # recent results shown per team
@@ -1785,6 +1807,30 @@ feature = "news_out_impact"
 label = "Impact lost to absences"
 about = "With/without impact the team loses from players reported out (doubtful count half; players rated below zero do not count). Higher = more is missing."
 better = "lower"
+digits = 2
+
+[[analysis.metrics]]
+group = "Europe"
+feature = "eu_days_since"
+label = "Days since last European game"
+about = "Champions League games (football-data.org). 10 = none in the last 10 days."
+better = "higher"
+digits = 0
+
+[[analysis.metrics]]
+group = "Europe"
+feature = "eu_days_until"
+label = "Days until next European game"
+about = "A big midweek game soon can mean a rotated team. 10 = none in the next 10 days."
+better = "higher"
+digits = 0
+
+[[analysis.metrics]]
+group = "Europe"
+feature = "eu_pts_recent"
+label = "European points per game"
+about = "Points per Champions League game recently: how the club does against other leagues' clubs."
+better = "higher"
 digits = 2
 
 [[analysis.metrics]]

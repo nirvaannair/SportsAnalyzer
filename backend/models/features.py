@@ -22,6 +22,8 @@ from backend.models.players import NEWS_PLAYER_FEATURES, PLAYER_FEATURES, player
 
 # Per-team stats tracked over recent matches (for = scored by the team, against = conceded).
 _TEAM_STATS = ("gf", "ga", "sf", "sa", "stf", "sta", "cf", "ca", "pts")
+# European matches (football-data.org: Champions League): fixture congestion and cross-league form
+EUROPE_FEATURES: tuple[str, ...] = ("eu_days_since", "eu_days_until", "eu_n_recent", "eu_pts_recent", "eu_gd_recent")
 SIDE_FEATURES: tuple[str, ...] = (
     *(f"{stat}_l{w}" for w in cfg("features.form_windows") for stat in _TEAM_STATS),
     *(f"{stat}_ewm" for stat in ("gf", "ga", "stf", "sta", "pts")),
@@ -39,6 +41,8 @@ SIDE_FEATURES: tuple[str, ...] = (
     *(f"ts_{name}_{side}" for name in cfg("features.team_stats") for side in ("for", "against")),
     # players ruled out / doubtful for this match (API-Football injury lists)
     *(f"injured_{kind}" for kind in cfg("features.injury_types")),
+    # European matches (football-data.org: Champions League): fixture congestion and cross-league form
+    *EUROPE_FEATURES,
 )
 NEWS_FEATURES: tuple[str, ...] = ("news_n7", "news_sentiment7", "news_injury7")
 NEWS_GROUP_FEATURES: tuple[str, ...] = (*NEWS_FEATURES, *NEWS_PLAYER_FEATURES)
@@ -51,6 +55,7 @@ FEATURE_GROUPS: dict[str, tuple[str, ...]] = {
     "news": tuple(f"{side}_{f}" for side in ("home", "away") for f in NEWS_GROUP_FEATURES),
     "team_stats": tuple(f"{side}_{f}" for side in ("home", "away") for f in TEAM_STAT_FEATURES),
     "injuries": tuple(f"{side}_injured_{kind}" for side in ("home", "away") for kind in cfg("features.injury_types")),
+    "europe": tuple(f"{side}_{f}" for side in ("home", "away") for f in EUROPE_FEATURES),
 }
 
 
@@ -89,6 +94,52 @@ def _team_stat_features(matches: pd.DataFrame, team_stats: pd.DataFrame) -> pd.D
         part = feats.rename(columns={"team": f"{side}_id", **{f: f"{side}_{f}" for f in TEAM_STAT_FEATURES}})
         out = out.merge(part, on=["match_id", f"{side}_id"], how="left")
     return out.drop(columns=["home_id", "away_id"]).reindex(columns=columns)
+
+
+def _europe_features(matches: pd.DataFrame, europe: pd.DataFrame) -> pd.DataFrame:
+    """Per side: days since the club's last European match and until its next one (both capped), European
+    matches in the recent window, and points / goal difference per European match recently.
+
+    Only dates inside the period the European data covers get values (elsewhere NaN: unknown, not zero).
+    "Since", "recent" and form use strictly earlier dates. "Until" looks at the next scheduled European
+    match: fixture dates are published weeks ahead, and the cap keeps it to the coming days, which are
+    known on match day.
+    """
+    columns = ["match_id", *(f"{side}_{f}" for side in ("home", "away") for f in EUROPE_FEATURES)]
+    if europe is None or europe.empty:
+        return pd.DataFrame(columns=columns)
+    settings = cfg("features.europe")
+    cap, window, last = settings["days_cap"], settings["recent_days"], settings["form_matches"]
+    europe = europe.sort_values("date")
+    lo, hi = europe["date"].min(), europe["date"].max()
+    by_team: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+    for team, g in europe.groupby("team_id"):
+        done = g[g["status"] == "finished"]
+        pts = np.where(done["gf"] > done["ga"], 3.0, np.where(done["gf"] == done["ga"], 1.0, 0.0))
+        by_team[int(team)] = (g["date"].to_numpy(dtype="datetime64[D]"), done["date"].to_numpy(dtype="datetime64[D]"),
+                              pts, (done["gf"] - done["ga"]).to_numpy(dtype=float))
+    day = matches["date"].to_numpy(dtype="datetime64[D]")
+    covered = (matches["date"] >= lo) & (matches["date"] <= hi)
+    out: dict[str, np.ndarray] = {"match_id": matches["match_id"].to_numpy()}
+    for side in ("home", "away"):
+        cols = {f: np.full(len(matches), np.nan) for f in EUROPE_FEATURES}
+        for i, team in enumerate(matches[f"{side}_id"].to_numpy()):
+            if not covered.iloc[i]:
+                continue
+            dates, done_dates, pts, gd = by_team.get(int(team), (np.array([], dtype="datetime64[D]"),) * 2
+                                                     + (np.array([]),) * 2)
+            before = np.searchsorted(dates, day[i])  # matches strictly before match day
+            after = np.searchsorted(dates, day[i], side="right")  # first one strictly after
+            cols["eu_days_since"][i] = min(float((day[i] - dates[before - 1]).astype(int)), cap) if before else cap
+            cols["eu_days_until"][i] = min(float((dates[after] - day[i]).astype(int)), cap) if after < len(dates) else cap
+            cols["eu_n_recent"][i] = float(before - np.searchsorted(dates, day[i] - np.timedelta64(window, "D")))
+            k = np.searchsorted(done_dates, day[i])
+            if k:
+                cols["eu_pts_recent"][i] = float(pts[max(0, k - last):k].mean())
+                cols["eu_gd_recent"][i] = float(gd[max(0, k - last):k].mean())
+        for f, values in cols.items():
+            out[f"{side}_{f}"] = values
+    return pd.DataFrame(out).reindex(columns=columns)
 
 
 def _news_features(matches: pd.DataFrame, news: pd.DataFrame, days: int | None = None) -> pd.DataFrame:
@@ -251,7 +302,7 @@ def _head_to_head(matches: pd.DataFrame) -> pd.DataFrame:
 def build_features(matches: pd.DataFrame, lineups: pd.DataFrame | None = None,
                    goal_events: pd.DataFrame | None = None, news: pd.DataFrame | None = None,
                    team_stats: pd.DataFrame | None = None, injuries: pd.DataFrame | None = None,
-                   news_players: pd.DataFrame | None = None) -> pd.DataFrame:
+                   news_players: pd.DataFrame | None = None, europe: pd.DataFrame | None = None) -> pd.DataFrame:
     """match_id + FEATURE_COLUMNS + targets (targets NaN for unplayed matches).
 
     `lineups`/`goal_events` come from backend.models.data.load_lineups; without them the player
@@ -307,6 +358,8 @@ def build_features(matches: pd.DataFrame, lineups: pd.DataFrame | None = None,
                                             **{k: f"{side}_injured_{k}" for k in cfg("features.injury_types")}})
             out = out.merge(matches[["match_id", f"{side}_id"]].merge(part, on=["match_id", f"{side}_id"]).drop(
                 columns=[f"{side}_id"]), on="match_id", how="left")
+    if europe is not None and not europe.empty:
+        out = out.merge(_europe_features(matches, europe), on="match_id", how="left")
     optional = [c for group in FEATURE_GROUPS.values() for c in group]
     missing = [c for c in optional if c not in out]
     if missing:  # add all absent groups at once (one concat, not many inserts)

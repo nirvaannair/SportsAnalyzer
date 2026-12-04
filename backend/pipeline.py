@@ -102,8 +102,11 @@ async def predict_and_store(session: AsyncSession, as_of: date) -> dict[str, int
         news_players = await load_news_players(session)
         team_stats = await load_team_stats(session)
         injuries = await load_injuries(session)
+        from backend.collector.fdorg_matches import load_europe
+
+        europe = await load_europe(session)
         ml = await ml_live_predictions(matches, as_of, lineups, goal_events, news, team_stats, injuries,
-                                       news_players)
+                                       news_players, europe)
     except ImportError:  # xgboost / torch not installed
         ml = {}
     for model, preds in ml.items():
