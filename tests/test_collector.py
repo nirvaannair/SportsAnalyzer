@@ -1,4 +1,4 @@
-"""Free-plan collector: stays within plan limits, never asks for odds, reads provider errors correctly."""
+"""API collector: stays within plan limits, never asks for odds, reads provider errors correctly."""
 
 import pytest
 
@@ -8,13 +8,15 @@ from backend.core.settings import cfg
 
 
 @pytest.mark.parametrize("name", list(PROVIDERS))
-def test_budgets_and_pacing_stay_inside_free_plans(name) -> None:
+def test_budgets_and_pacing_stay_inside_plans(name) -> None:
     p = PROVIDERS[name]
     if p.plan_daily_limit is not None:
         assert p.default_daily_budget < p.plan_daily_limit  # headroom for manual use
-    assert p.min_interval_s >= 3.0
-    if name in ("api_football", "football_data_org"):  # both allow 10 requests per minute
-        assert 60 / p.min_interval_s < 10
+    per_minute = p.settings.get("plan_per_minute")
+    if per_minute:
+        assert 60 / p.min_interval_s < per_minute
+    else:  # no published limit: stay gentle
+        assert p.min_interval_s >= 3.0
 
 
 @pytest.mark.parametrize("name", list(PROVIDERS))
@@ -32,9 +34,23 @@ def test_odds_endpoints_are_refused() -> None:
             check_endpoint(endpoint)
 
 
-def test_api_football_only_asks_for_free_plan_seasons() -> None:
-    seasons = {t.params["season"] for t in PROVIDERS["api_football"].planner()}
-    assert seasons <= {2022, 2023, 2024}
+def test_api_football_asks_for_every_season_since_first_season(monkeypatch) -> None:
+    from backend.collector import providers
+
+    monkeypatch.setattr(providers, "_season_start", lambda today=None: 2026)
+    tasks = providers._api_football_tasks()
+    first = cfg("collector.providers.api_football.first_season")
+    assert {t.params["season"] for t in tasks} == set(range(first, 2027))
+    current = {t.kind for t in tasks if t.params["season"] == 2026}
+    older = {t.kind for t in tasks if t.params["season"] < 2026}
+    assert current == {"current_fixtures", "current_injuries"} and older == {"fixtures", "injuries"}
+    refresh = cfg("collector.providers.api_football.refresh_days")
+    assert set(current) <= set(refresh) and not set(older) & set(refresh)  # finished seasons aren't re-fetched
+
+
+def test_predictions_endpoint_is_refused() -> None:
+    with pytest.raises(ValueError):  # API-Football's own predictions may lean on bookmaker prices
+        check_endpoint("predictions")
 
 
 @pytest.mark.parametrize(("provider", "status", "payload", "expected"), [
@@ -60,36 +76,30 @@ def test_finished_fixture_ids() -> None:
     assert finished_fixture_ids(payload) == [("1", 2023), ("3", 2023)]
 
 
-# --- follow-up order and hold (2026-12-03: player stats ran ahead of every xG request) ---
+# --- batched match details (Pro plan, 2026-12-04) ---
 
-def test_xg_runs_before_player_stats_and_player_stats_are_held() -> None:
-    from backend.collector.engine import followup_settings, held_kinds
+def test_detail_chunks_are_per_season_newest_first_and_skip_covered() -> None:
+    from backend.collector.engine import detail_chunks
 
-    offsets = {f["kind"]: f["priority_offset"] for f in followup_settings("api_football")}
-    assert offsets["fixture_statistics"] < offsets["fixture_players"]
-    assert held_kinds("api_football") == ["fixture_players"]  # no parser reads fixtures/players yet
-    assert held_kinds("openligadb") == []
-
-
-def test_every_xg_season_runs_before_any_player_stats() -> None:
-    from backend.collector.engine import followup_priority, followup_settings
-
-    follows = {f["kind"]: f for f in followup_settings("api_football")}
-    seasons = cfg("collector.providers.api_football.seasons")
-    newest = max(seasons)
-    worst_xg = max(followup_priority(follows["fixture_statistics"], s, newest) for s in seasons)
-    best_players = min(followup_priority(follows["fixture_players"], s, newest) for s in seasons)
-    assert worst_xg < best_players
+    fixtures = [(str(i), 2026 if i < 5 else 2025, f"2026-0{1 + i % 9}-01") for i in range(12)]
+    chunks = detail_chunks(fixtures, covered={"0", "1"}, batch=2)
+    assert [season for season, _ in chunks] == [2026, 2026, 2025, 2025, 2025, 2025][:len(chunks)]
+    assert all(len(ids) <= 2 for _, ids in chunks)
+    flat = [i for _, ids in chunks for i in ids]
+    assert sorted(flat, key=int) == [str(i) for i in range(2, 12)] and len(set(flat)) == len(flat)
 
 
-async def _fixture_list(session, fixture_ids, season):
+async def _fixture_list(session, fixture_ids, season, statuses=None):
     from datetime import UTC, datetime
     from uuid import uuid4
 
     from backend.database.models import RawProviderObservation
 
-    payload = {"parameters": {"season": str(season)},
-               "response": [{"fixture": {"id": f, "status": {"short": "FT"}}} for f in fixture_ids]}
+    statuses = statuses or ["FT"] * len(fixture_ids)
+    payload = {"parameters": {"league": "39", "season": str(season)},
+               "response": [{"fixture": {"id": f, "date": f"{season + 1}-01-0{1 + n % 9}T15:00:00+00:00",
+                                         "status": {"short": st}}}
+                            for n, (f, st) in enumerate(zip(fixture_ids, statuses, strict=True))]}
     now = datetime.now(UTC)
     session.add(RawProviderObservation(
         provider_name="api_football", endpoint="fixtures", request_id=str(uuid4()), entity_type="fixtures",
@@ -107,47 +117,94 @@ def _task(kind, fixture, priority, status="pending"):
                          label=f"{kind} {fixture}", priority=priority, status=status)
 
 
-async def test_stale_pending_followups_are_reprioritised(db_session) -> None:
+async def test_finished_fixtures_get_batched_details_and_old_tasks_are_superseded(db_session, settings_override) -> None:
     from sqlalchemy import select
 
-    from backend.collector.engine import expand_followups, followup_priority, followup_settings
+    from backend.collector.engine import expand_followups
+    from backend.collector.providers import api_football_seasons
     from backend.database.models import CollectorTask
 
-    newest = max(cfg("collector.providers.api_football.seasons"))
-    stale = cfg("collector.followup_priority")  # what player stats got before xG existed
-    db_session.add_all([_task("fixture_players", 1, stale), _task("fixture_players", 2, stale, status="done")])
+    details = cfg("collector.providers.api_football.details")
+    settings_override({"collector": {"providers": {"api_football": {"details": dict(details, fixture_batch=2)}}}})
+    newest = api_football_seasons()[0]
+    db_session.add_all([_task("fixture_players", 1, 60), _task("fixture_statistics", 2, 50, status="done")])
     await db_session.flush()
-    await _fixture_list(db_session, [1, 2], newest)
+    await _fixture_list(db_session, [1, 2, 3, 4], newest, ["FT", "AET", "NS", "PEN"])
+    await _fixture_list(db_session, [10], newest - 1)
 
     counts = await expand_followups(db_session)
-    assert counts == {"added": 2, "reprioritised": 1}  # xG for both fixtures; the pending player task fixed
-    follows = {f["kind"]: f for f in followup_settings("api_football")}
-    rows = {(t.kind, t.params["fixture"]): t for t in (await db_session.execute(select(CollectorTask))).scalars()}
-    assert rows[("fixture_players", 1)].priority == followup_priority(follows["fixture_players"], newest, newest)
-    assert rows[("fixture_players", 2)].priority == stale  # finished tasks are left as they were
-    assert rows[("fixture_statistics", 1)].priority < rows[("fixture_players", 1)].priority
-    assert await expand_followups(db_session) == {"added": 0, "reprioritised": 0}  # nothing left to change
+    assert counts["added"] == 3 and counts["superseded"] == 1  # (4, 2) (1) for the newest season, (10) the one before
+    rows = (await db_session.execute(select(CollectorTask))).scalars().all()
+    tasks = [t for t in rows if t.kind == details["kind"]]
+    asked = sorted(i for t in tasks for i in t.params["ids"].split("-"))
+    assert asked == ["1", "10", "2", "4"]  # the not-started fixture (3) waits until it is finished
+    assert all(t.endpoint == "fixtures" for t in tasks)
+    by_ids = {t.params["ids"]: t for t in tasks}
+    assert by_ids["10"].priority > max(t.priority for t in tasks if t.params["ids"] != "10")  # newest season first
+    old = {(t.kind, t.params.get("fixture")): t.status for t in rows if t.kind != details["kind"]}
+    assert old == {("fixture_players", 1): "superseded", ("fixture_statistics", 2): "done"}
+    assert (await expand_followups(db_session))["added"] == 0  # nothing new to ask for
 
 
-async def test_next_task_skips_held_kinds(db_session, settings_override) -> None:
-    from backend.collector.engine import next_task
+async def test_reserve_keeps_the_last_requests_for_refreshes(db_session) -> None:
+    from backend.collector.engine import next_task, refresh_kinds
+    from backend.database.models import CollectorTask
 
-    base = cfg("collector.followup_priority")
-    db_session.add_all([_task("fixture_players", 7, base - 1), _task("fixture_statistics", 7, base)])
+    db_session.add_all([
+        CollectorTask(provider="api_football", kind="fixture_details", endpoint="fixtures", params={"ids": "1-2"},
+                      label="details", priority=50, status="pending"),
+        CollectorTask(provider="api_football", kind="current_fixtures", endpoint="fixtures",
+                      params={"league": 39, "season": 2099}, label="current", priority=90, status="pending")])
     await db_session.flush()
-    assert (await next_task(db_session, "api_football")).kind == "fixture_statistics"
-
-    follows = [dict(f, hold=False) for f in cfg("collector.providers.api_football.followups")]
-    settings_override({"collector": {"providers": {"api_football": {"followups": follows}}}})
-    assert (await next_task(db_session, "api_football")).kind == "fixture_players"  # released: lowest priority
+    assert (await next_task(db_session, "api_football")).kind == "fixture_details"
+    assert (await next_task(db_session, "api_football", refresh_kinds("api_football"))).kind == "current_fixtures"
 
 
-async def test_overview_counts_held_tasks(db_session) -> None:
-    from backend.collector.engine import overview
+DETAILS = {"parameters": {"ids": "77"}, "response": [{
+    "fixture": {"id": 77, "date": "2025-03-01T15:00:00+00:00", "status": {"short": "FT"}},
+    "goals": {"home": 2, "away": 1},
+    "lineups": [{"team": {"id": 5}, "startXI": [{"player": {"id": 100}}]}],
+    "statistics": [{"team": {"id": 5}, "statistics": [{"type": "expected_goals", "value": "1.73"},
+                                                      {"type": "Ball Possession", "value": "61%"}]}],
+    "players": [{"team": {"id": 5}, "players": [
+        {"player": {"id": 100, "name": "A. Keeper"}, "statistics": [{
+            "games": {"minutes": 90, "position": "G", "rating": "7.4", "substitute": False},
+            "goals": {"total": None, "conceded": 1, "saves": 4}, "passes": {"total": 30, "accuracy": "80"},
+            "cards": {"yellow": 0, "red": 0}}]},
+        {"player": {"id": 101, "name": "B. Bench"}, "statistics": [{
+            "games": {"minutes": None, "position": "M", "rating": None, "substitute": True}}]},
+    ]}],
+}]}
 
-    db_session.add_all([_task("fixture_players", 8, 60), _task("fixture_players", 9, 60),
-                        _task("fixture_statistics", 9, 50)])
-    await db_session.flush()
-    af = next(p for p in (await overview(db_session))["providers"] if p["name"] == "api_football")
-    assert af["on_hold"] == [{"kind": "fixture_players", "label": "Player stats", "pending": 2}]
-    assert af["queue"]["pending"] == 3
+
+def test_player_rows_from_match_details() -> None:
+    from backend.collector.af_details import player_rows
+
+    rows = {r["af_player_id"]: r for r in player_rows(DETAILS["response"][0])}
+    keeper, bench = rows[100], rows[101]
+    assert keeper["started"] and keeper["minutes"] == 90 and keeper["rating"] == 7.4
+    assert keeper["stats"]["goals_saves"] == 4 and keeper["stats"]["passes_accuracy"] == 80
+    assert "goals_total" not in keeper["stats"]  # missing numbers are left out, not zero
+    assert not bench["started"] and bench["minutes"] is None and bench["rating"] is None
+    assert str(keeper["match_date"]) == "2025-03-01"
+    assert not any("odd" in key for key in keeper["stats"])
+
+
+async def test_store_details_writes_players(db_session) -> None:
+    from sqlalchemy import select
+
+    from backend.collector.af_details import store_details
+    from backend.database.models import AfPlayerMatch
+
+    counts = await store_details(db_session, DETAILS)
+    assert counts["matches"] == 1 and counts["players"] == 2  # team stats need a linked match (none here)
+    await store_details(db_session, DETAILS)  # again: updated, not duplicated
+    rows = (await db_session.execute(select(AfPlayerMatch).where(AfPlayerMatch.af_fixture_id == 77))).scalars().all()
+    assert len(rows) == 2
+
+
+def test_csv_answers_are_kept_as_text_and_counted() -> None:
+    from backend.collector.engine import _items
+
+    assert _items({"csv": "Rank,Club\n1,A\n2,B\n"}) == 2
+    assert _items({"csv": ""}) == 0

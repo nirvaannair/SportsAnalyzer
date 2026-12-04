@@ -37,7 +37,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-04, pattern finder: the models learn from their own mistakes)
+## Project handover (last updated 2026-12-04, API-Football Pro used in full, ClubElo collector, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -110,12 +110,14 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **Every leg's result** (ours from scores, Stake's from your bet lists, mismatches flagged), Results page, selected-pick correction used by strategies | ✅ (2026-12-03) | `backend/bet_results.py`, `backend/evaluation/picks.py`, Results page |
 | **Live analysis page**: animated walk-through of every Stake-linked upcoming match (data → reasons → models → correction vs Stake price → decision) | ✅ (2026-12-04) | `backend/api/routes_live.py`, `frontend/src/pages/LiveAnalysis.tsx` |
 | football-data.org match lists: fast final scores + Champions League "European games" input group | ✅ (2026-12-04) | `backend/collector/fdorg_matches.py` |
+| **API-Football Pro** (until 2027-01-04): every season since 2015/16, batched match details (xG, player ratings and stats, lineups), coach histories, hourly current fixtures, final scores | ✅ collecting (2026-12-04); new input groups "Player ratings" and "Coach" | `backend/collector/af_details.py`, `backend/models/extra_inputs.py` |
+| ClubElo ratings (collector + "ClubElo ratings" input group) | ⏳ built, but api.clubelo.com didn't answer on 2026-12-04, and the input stays blank until its method is checked odds-free | `backend/collector/clubelo.py` |
 | **Pattern finder + corrector**: segments where the betting model is wrong, confirmed out of time, corrector adopted per market only when it wins on held-out seasons; Patterns page | ✅ (2026-12-04; BTTS corrected, 0 patterns confirmed yet) | `backend/models/patterns.py`, `backend/patterns.py`, Patterns page |
 
 ### Known issues / gaps
 - Models are honest and calibrated but **weaker than the market**; the player layer and injuries are the plan to close the gap. Don't enable auto mode for real money until paper trading shows a calibrated, positive edge.
 - Pinnacle closing odds stop partway through 2025/26; market-average closing odds are the comparison from then on.
-- API-Football's free plan can't fetch several fixtures per request and has no current season, so per-match player data comes from ESPN via Scrapy.
+- API-Football is on the **Pro plan until 2027-01-04** (7,500 requests/day). After that the free plan can't fetch several fixtures per request and has no current season: lower `default_daily_budget`, `plan_daily_limit` and `plan_per_minute` again, raise `min_interval_seconds`, and lower the budget on the Data sources page. Everything already collected stays in the raw store.
 - ESPN's robots.txt returns 403 to automated tools (Scrapy treats that as "no rules"). Requests stay polite: one per 2 s, cached.
 - Stake GraphQL requests carry no `operationName`; names are parsed from the query text. The learned bet mutation is `BetSlipFooter_SportBet`.
 - 35 ESPN teams (mostly Spain) stay unmatched until the backfill provides evidence; they show on Identity review.
@@ -159,7 +161,7 @@ Every response is stored untouched in `raw_provider_observations` first. Odds en
 
 | Provider | Free plan | Collects | Status |
 |---|---|---|---|
-| API-Football | 100/day, 10/min, seasons 2022–2024 | injuries per league-season, fixture lists, then **team stats + xG per fixture** (11,580 queued, 2022/23 to 2024/25); player stats per fixture queued but **on hold** | **on since 2026-11-26** (budget 90/day): injuries first, then xG (`fixtures/statistics`); see "xG before player stats" below |
+| API-Football | **Pro until 2027-01-04**: 7,500/day, 300/min, every season | fixture lists and injury lists 2015/16 to now, coach histories, then **match details in batches of 20** (team stats + xG, player ratings/stats, lineups); current season fixtures hourly, injuries every 6 h | **on**, budget 7,300/day (since 2026-12-04; was 90/day on the free plan). See "API-Football Pro" below |
 | football-data.org | 10/min, 12 competitions incl. Champions League | squads (Players page), match lists 2024/25 to now for the 6 top divisions + CL; current season re-fetched every 6 h | **on since 2026-11-26** (key in `.env` as `FOOTBALL_DATA_API_KEY`; budget 450/day, 10/min). Since 2026-12-04 its match lists are used (final scores, "European games" inputs); see "Live analysis" below. Euros 2026/27 returns 404 (no tournament), marked unavailable |
 | OpenLigaDB | free, no key | Bundesliga + 2. Bundesliga 2015 to now with goal minutes | on |
 | TheSportsDB | test key, ~30/min | team metadata | on |
@@ -669,6 +671,57 @@ collects alongside the main one.
 Tests: `tests/test_europe_and_live.py` (parsing ignores odds, Europe features point-in-time and capped, group switch,
 collector kinds/refresh, provider names, plain-words labels for every input).
 
+### API-Football Pro used in full, and ClubElo (2026-12-04)
+The owner bought API-Football **Pro for one month** (until 2027-01-04: 7,500 requests/day, 300/minute, every season)
+and asked to exploit it fully, and to add ClubElo.
+
+**Collection** (`backend/collector/`, settings `[collector.providers.api_football]`):
+- Seasons come from `first_season = 2015` up to the current one (no fixed list). For each of the 10 leagues and
+  each season the planner asks for the fixture list and the injury list. The current season has its own kinds
+  (`current_fixtures`, `current_injuries`), re-fetched about hourly and every 6 h (`refresh_days`).
+- **Match details in batches**: one `fixtures?ids=a-b-…` request returns up to 20 finished matches with team stats
+  (incl. xG), every player's stats and rating, lineups and events. `expand_followups` queues a `fixture_details`
+  task for every finished fixture not yet asked for, newest season first. About 2,000 requests cover all
+  ~40,000 matches since 2015, so the whole back-fill takes about a day of budget.
+- The free plan's per-fixture tasks (11,490 xG + 11,270 player stats still pending) are marked `superseded`.
+- **Coach histories** (`coachs?team=`) for every club we track, weekly.
+- The queue is re-planned every `collector.replan_minutes` (20), not daily. The last `backfill_reserve` (400)
+  requests of the day are kept for the refresh kinds, so the hourly current-season lists always run.
+- `predictions` joined the forbidden endpoint words: API-Football's own predictions may lean on bookmaker prices.
+- The daily budget was raised to 7,300 on the Data sources page (DB state; settings default is the same).
+
+**Parsing** (`backend/collector/af_details.py`): details become team stats on our matches (`team_match_stats`,
+`af_*`, the same as before) and one row per player per match in the new table **`af_player_matches`** (minutes,
+rating, started, position, all numeric stats as JSON; API-Football ids, mapped to ours when features are built).
+`reparse_stored()` rebuilds both from the raw store. It was run once for the 400 answers collected on the free
+plan (12,390 player rows). The current fixture lists are also a **results source** ("api-football", in
+`backend/results.py`), so second divisions settle within the hour too.
+
+**New input groups** (`backend/models/extra_inputs.py`, settings `features.af_players`, `features.coach`,
+`features.clubelo`; Training page switches; point-in-time, never odds; all off by default until auto-selection
+tests them):
+- **Player ratings** (`af_players`): the team's minutes-weighted player rating over its last 5 matches; the
+  regulars' strength (11 players with most minutes over the last 10 matches, each rated by his last 10 ratings,
+  shrunk toward the average rating); the same with the players on API-Football's injury list for that fixture
+  replaced by the next regulars; and the share of the regulars' minutes that are missing. Player data older than
+  120 days counts as unknown.
+- **Coach** (`coach`): days the current coach has been in charge (capped at 1,000) and coach starts in the past year.
+- **ClubElo ratings** (`clubelo`): each club's ClubElo rating the day before the match, and the difference.
+
+**ClubElo** (`backend/collector/clubelo.py`, provider `clubelo`, CSV answers kept as text): a daily snapshot of every
+club, then the full history of each club in our five countries (two divisions), weekly. Clubs are matched by name
+inside their country (settings `aliases` for leftovers; `unmatched_clubs()` lists them). **Two open points:**
+api.clubelo.com timed out all day on 2026-12-04 (DNS fine, no answer on port 80; the site itself is behind
+Cloudflare), so nothing is collected yet. Its method page couldn't be read either, so whether the ratings use
+bookmaker odds is unchecked. Until someone confirms it uses match results only, `verified_odds_free = false`
+keeps the input blank (and so never auto-selected).
+
+**Database:** migration `a3c5e7f9b1d2` (af_player_matches) branches from `e7a3c5b9d1f4`, in parallel with the
+pattern-finder migration `f9b1d3e5a7c2` (PR #48). `start.ps1` runs `alembic upgrade heads`, so both apply.
+
+Tests: `tests/test_collector.py` (seasons and kinds, batching, superseding, reserve, details parsing, CSV),
+`tests/test_extra_inputs.py` (point in time, missing players, shrinkage, coach, ClubElo lag and gate).
+
 ### Pattern finder: the models learning from their own mistakes (2026-12-04)
 Owner's request: "make the ML models self improve over time by making a model which goes through all the matches and
 finds patterns". Built end to end; **Patterns** page (Analysis section) and a new step on Live analysis.
@@ -732,8 +785,14 @@ when proposed).
    `C:\Users\Nirvaan\Desktop\SportsAnalyzer\extension`) and keep a logged-in Stake tab open. Until then, Stake
    prices and Stake scores don't refresh and no real bet can go out. Real bets also need a strategy in Auto/Approve
    mode switched on (strategy 6 is ready but still off/paper; that switch is the owner's).
-1. Nothing to do by hand: the weekly retrain re-tests players, injuries, team stats and (new) European games as
-   their data grows (lineups now 27k matches).
+1. Nothing to do by hand: the weekly retrain re-tests players, injuries, team stats, European games and (new)
+   player ratings and coach as their data grows (lineups now 27k matches). **Once the API-Football back-fill is done (about a day), start a
+   training run with auto-selection** so the new groups and the full xG history are tested straight away.
+1. **Before 2027-01-04** (Pro ends): decide whether to renew. If not, set the API-Football settings back to the
+   free plan (see Known issues). Optional while Pro lasts: fetch **confirmed lineups** about 50 minutes before
+   kickoff (`fixtures?ids=` for upcoming matches) and re-predict with the real XI.
+1. **ClubElo:** retry api.clubelo.com; once it answers, check its method page for odds. If it uses results only,
+   set `collector.providers.clubelo.verified_odds_free = true`, check `unmatched_clubs()`, and A/B test the group.
 1. **Patterns page:** check after each weekly retrain whether anything gets confirmed and whether Over/Under 2.5
    crosses the adoption bar. Optional next upgrades: hyper-parameter search (Optuna) inside the weekly retrain, and
    per-league corrector intercepts. The pattern runs only see `ml_ensemble`; set `patterns.model` to check another.
@@ -753,9 +812,7 @@ when proposed).
    attack and defence); lineup-adjusted team strength; **best-XI search** over the current squad; **transfer
    what-if** (add a player's impact rating to the expected XI and re-predict); player vs opponent style; then the
    **3D style maps**.
-5. **Parsers for the collected API data** (API-Football player stats and injuries, OpenLigaDB, football-data.org) and
-   (once the `fixtures/players` parser exists, set `hold = false` on `fixture_players` in settings so they are fetched;
-   once xG has collected for a few thousand matches, re-test the team-stats group)
+5. **Parsers for the collected API data** (OpenLigaDB goal minutes; API-Football's are done) and
    **injury/news spiders** (Scrapy) feeding availability features; then retrain from the Training page.
 6. Retrain, backtest, paper-trade; compare with the market; only then consider Auto mode with real money.
 
@@ -789,7 +846,7 @@ Every time (one terminal each for the API and the dashboard):
 
 ```powershell
 docker compose up -d --wait db                                    # Postgres 17 on localhost:5433
-.\.venv\Scripts\alembic.exe upgrade heads                         # apply database migrations
+.\.venv\Scripts\alembic.exe upgrade heads                         # apply database migrations (all branches)
 .\.venv\Scripts\uvicorn.exe backend.api.main:app --reload --port 8000   # API on :8000
 npm --prefix frontend run dev                                     # dashboard on http://localhost:5173
 ```

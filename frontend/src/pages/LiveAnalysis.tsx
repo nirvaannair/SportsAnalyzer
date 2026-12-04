@@ -373,7 +373,7 @@ function DecisionStep({ match, view, replay }: { match: LiveMatch; view: LiveVie
 
 function SourcesStrip({ view, step }: { view: LiveView; step: number }) {
   return (
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-10">
       {view.sources.map((s, i) => (
         <motion.div key={s.key} title={`${s.source}\nFeeds: ${s.feeds}`}
           animate={step === 0 ? { borderColor: ['rgba(16,185,129,0)', 'rgba(16,185,129,0.7)', 'rgba(16,185,129,0)'] } : {}}

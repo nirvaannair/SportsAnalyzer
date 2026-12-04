@@ -30,6 +30,7 @@ from backend.api.routes_analysis import SELECTIONS, _p, live_features
 from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
 from backend.database.models import (
+    AfPlayerMatch,
     AppSetting,
     Competition,
     Match,
@@ -64,6 +65,10 @@ _WORDS = {
     "eu_days_since": "days since last European game", "eu_days_until": "days until next European game",
     "eu_n_recent": "European games in the last weeks", "eu_pts_recent": "European points per game",
     "eu_gd_recent": "European goal difference per game",
+    "afp_rating_l5": "player ratings, last 5 games", "afp_squad_rating": "regulars' rating",
+    "afp_avail_rating": "rating of the regulars available", "afp_missing_share": "share of regulars' minutes missing",
+    "coach_days": "days the coach has been in charge", "coach_changes_year": "coaches in the past year",
+    "ce_elo": "ClubElo rating", "ce_elo_diff": "ClubElo difference (home - away)",
     "elo_diff": "Elo difference (home - away)", "tier": "division", "season_progress": "point of the season",
     "month": "month", "league_code": "league", "rating_xg_home": "expected home goals (ratings)",
     "rating_xg_away": "expected away goals (ratings)", "rating_sot_home": "expected home shots on target",
@@ -74,7 +79,7 @@ _WORDS = {
 }
 # Kind of data each input comes from (first match wins), for the "what it is based on" view.
 _KINDS: tuple[tuple[str, str], ...] = (
-    (r"^eu_", "European games"), (r"^news_", "News"), (r"^injured_", "Injuries"), (r"^ts_", "Team match stats"),
+    (r"^eu_", "European games"), (r"^afp_", "Player ratings"), (r"^coach_", "Coach"), (r"^ce_", "ClubElo"), (r"^news_", "News"), (r"^injured_", "Injuries"), (r"^ts_", "Team match stats"),
     (r"^(xi_|regulars_)", "Players & lineups"), (r"^venue_", "Home / away form"),
     (r"^(elo|att|def|sot_att|sot_def|rating_)", "Team strength"), (r"^h2h_", "Head to head"),
     (r"^(rest_days|played_|season_progress|month)", "Schedule"), (r"^(tier|league_code)", "League"),
@@ -138,6 +143,9 @@ async def _sources(session) -> list[dict[str, Any]]:
     stats = (await session.execute(select(func.count()).select_from(TeamMatchStats))).scalar_one()
     xg = (await session.execute(select(func.count()).select_from(TeamMatchStats).where(
         TeamMatchStats.stats.has_key("af_expected_goals")))).scalar_one()
+    af_players = (await session.execute(select(func.count()).select_from(AfPlayerMatch))).scalar_one()
+    coaches = (await session.execute(select(func.count()).select_from(RawProviderObservation).where(
+        RawProviderObservation.provider_name == "api_football", RawProviderObservation.endpoint == "coachs"))).scalar_one()
     stake_linked = (await session.execute(select(func.count()).select_from(StakeFixture)
                                           .where(StakeFixture.match_id.is_not(None)))).scalar_one()
     return [
@@ -151,6 +159,12 @@ async def _sources(session) -> list[dict[str, Any]]:
          "unit": f"team-matches ({xg} with xG)", "feeds": "possession, passing, xG for and against"},
         {"key": "injuries", "label": "Injury lists", "source": "API-Football", "count": raw.get("api_football", 0),
          "unit": "API responses", "feeds": "players ruled out / doubtful"},
+        {"key": "af_players", "label": "Player ratings", "source": "API-Football (Pro)", "count": af_players,
+         "unit": "player-matches", "feeds": "team rating, regulars' strength, missing regulars"},
+        {"key": "coaches", "label": "Coach histories", "source": "API-Football (Pro)", "count": coaches,
+         "unit": "clubs", "feeds": "days the coach has been in charge, recent coach changes"},
+        {"key": "clubelo", "label": "ClubElo ratings", "source": "ClubElo", "count": raw.get("clubelo", 0),
+         "unit": "API responses", "feeds": "cross-league club strength (off until its method is checked)"},
         {"key": "europe", "label": "Champions League & squads", "source": "football-data.org",
          "count": raw.get("football_data_org", 0), "unit": "API responses",
          "feeds": "European fixture congestion and form, current squads, fast final scores"},

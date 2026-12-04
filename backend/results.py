@@ -7,6 +7,8 @@ and shown on the dashboard, never silently overwritten):
     of every completed fixture; matches are linked through the ESPN match mapping.
   * football-data.org: the API collector re-fetches the current season's match lists every few
     hours (`refresh_days.current_matches`); backend/collector/fdorg_matches.py reads the scores.
+  * API-Football: the collector re-fetches the current season's fixture lists about every hour
+    (`refresh_days.current_fixtures`, Pro plan); backend/collector/af_details.py reads the scores.
   * Stake: the helper re-sends Stake's own fixture-page request (learned in Learn mode) from
     the owner's logged-in tab for linked fixtures that kicked off a while ago, and posts the
     answer back. Read-only; it never bets.
@@ -205,7 +207,7 @@ async def apply_stake_answer(session: AsyncSession, fixture_id: str, data: Any) 
 # ---------------------------------------------------------------------------
 
 async def cycle(session_factory) -> dict[str, Any]:
-    """ESPN and football-data.org results every cycle; football-data.co.uk's current season when due."""
+    """ESPN, football-data.org and API-Football results every cycle; football-data.co.uk's current season when due."""
     report: dict[str, Any] = {}
     async with session_factory() as session:
         espn = await apply_espn_results(session)
@@ -224,6 +226,16 @@ async def cycle(session_factory) -> dict[str, Any]:
         await _save_state(session, state)
         await session.commit()
     report["football_data_org"] = fdorg
+
+    from backend.collector.af_details import apply_results as apply_af_results
+
+    async with session_factory() as session:
+        af = await apply_af_results(session)
+        state = await _state(session)
+        state["af_last"] = {"at": datetime.now(UTC).isoformat(), **af}
+        await _save_state(session, state)
+        await session.commit()
+    report["api_football"] = af
 
     async with session_factory() as session:
         state = await _state(session)
