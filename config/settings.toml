@@ -1614,7 +1614,10 @@ history_cycles = 96             # cycles kept (96 x 15 min = one day)
 orders_shown = 40               # latest real orders listed
 
 [strategies.real]
-price_max_age_minutes = 45      # the Stake price must have been refreshed this recently (helper: every 20 min)
+# How recently a Stake price must have been refreshed for real money; 0 = no age limit (owner, 2026-12-04: Stake
+# only lists some matches at a time and most are days away, so an age limit blocked every slip). The bet request
+# carries no price: Stake places it at its current price, and refuses a closed or suspended market itself.
+price_max_age_minutes = 0
 kickoff_tolerance_minutes = 180 # Stake's kick-off must be this close to ours (when we know ours)
 team_scope = "tracked"          # both teams must play in these divisions this season ([teams.scopes])
 

@@ -49,7 +49,7 @@ function Checks({ view }: { view: SlipsView }) {
     { label: "Leagues we don't model", value: group('untracked') + group('other_sport'), unit: `excluded (${group('other_sport')} other sports)`, tone: 'plain' },
     { label: 'Not linked to our match', value: group('unlinked'), unit: 'excluded: never bet', tone: group('unlinked') ? 'warn' : 'ok' },
     { label: 'Real matches, linked', value: stake.linked_matches, unit: 'in our 10 leagues', tone: 'ok' },
-    { label: 'Fresh Stake prices', value: p.fresh_real, unit: `of ${p.outcomes} under ${p.real_limit_minutes} min old`, tone: p.fresh_real ? 'ok' : 'bad', title: `Newest ${age(p.newest_minutes)}, median ${age(p.median_minutes)}, oldest ${age(p.oldest_minutes)}` },
+    { label: p.real_limit_minutes ? 'Fresh Stake prices' : 'Stake prices', value: p.fresh_real, unit: p.real_limit_minutes ? `of ${p.outcomes} under ${p.real_limit_minutes} min old` : `newest ${age(p.newest_minutes)} old (no age limit)`, tone: p.fresh_real ? 'ok' : 'bad', title: `Newest ${age(p.newest_minutes)}, median ${age(p.median_minutes)}, oldest ${age(p.oldest_minutes)}` },
   ]
   const tones = { ok: 'text-emerald-600 dark:text-emerald-400', warn: 'text-amber-600 dark:text-amber-400', bad: 'text-rose-500', plain: 'text-zinc-500' }
   return (
