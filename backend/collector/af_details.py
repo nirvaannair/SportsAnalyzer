@@ -45,7 +45,10 @@ def _number(value: Any) -> float | None:
 
 
 def player_rows(item: dict[str, Any]) -> list[dict[str, Any]]:
-    """af_player_matches rows for one match of a details answer (players who were in the squad)."""
+    """af_player_matches rows for one match of a details answer (players who were in the squad).
+
+    API-Football sometimes lists a player twice in one match (e.g. Serie B, 2026-11-24): one row per player is
+    kept, the one with the most minutes, since one insert can't write the same (match, player) twice."""
     fixture = item.get("fixture") or {}
     fixture_id, kickoff = fixture.get("id"), str(fixture.get("date") or "")
     try:
@@ -54,7 +57,7 @@ def player_rows(item: dict[str, Any]) -> list[dict[str, Any]]:
         return []
     starters = {int(p["player"]["id"]) for lineup in item.get("lineups") or []
                 for p in lineup.get("startXI") or [] if (p.get("player") or {}).get("id")}
-    rows = []
+    rows: dict[int, dict[str, Any]] = {}
     for block in item.get("players") or []:
         team_id = (block.get("team") or {}).get("id")
         for entry in block.get("players") or []:
@@ -73,14 +76,17 @@ def player_rows(item: dict[str, Any]) -> list[dict[str, Any]]:
                         flat[f"{group}_{key}"] = number
             minutes = _number(games.get("minutes"))
             started = int(player["id"]) in starters if starters else games.get("substitute") is False
-            rows.append({
+            row = {
                 "af_fixture_id": int(fixture_id), "af_team_id": int(team_id), "af_player_id": int(player["id"]),
                 "player_name": str(player.get("name") or "")[:120], "match_date": day,
                 "position": (games.get("position") or None), "started": bool(started),
                 "minutes": int(minutes) if minutes is not None else None,
                 "rating": _number(games.get("rating")), "stats": flat,
-            })
-    return rows
+            }
+            seen = rows.get(row["af_player_id"])
+            if seen is None or (row["minutes"] or 0) > (seen["minutes"] or 0):
+                rows[row["af_player_id"]] = row
+    return list(rows.values())
 
 
 async def store_players(session: AsyncSession, rows: list[dict[str, Any]]) -> int:
