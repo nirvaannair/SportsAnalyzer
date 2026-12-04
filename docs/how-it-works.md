@@ -1,0 +1,260 @@
+# How SportsAnalyzer works, end to end
+
+Written on 2026-12-04. This follows a match from the first piece of data to a settled bet. The README's
+"Project handover" lists what is built and what isn't; this page explains how the pieces fit together.
+Every number that controls behaviour lives in `config/settings.toml`. Secrets and money caps live in `.env`.
+
+```mermaid
+flowchart LR
+  subgraph Sources
+    FDCUK[football-data.co.uk<br/>results + closing odds]
+    ESPN[ESPN scraper<br/>lineups, events, stats, fixtures]
+    API[API collector<br/>API-Football Pro, football-data.org,<br/>OpenLigaDB, TheSportsDB, ClubElo]
+    NEWS[News: ESPN + ~80 RSS feeds]
+    STAKE[Stake helper in your Chrome tab<br/>prices, balance, your bets, scores]
+  end
+  RAW[(raw_provider_observations<br/>raw answers, untouched)]
+  DB[(Postgres: matches, teams,<br/>players, news, stake_fixtures...)]
+  ID[Identity resolution<br/>one team / match / player id]
+  FEAT[Point-in-time features<br/>football data only]
+  MODELS[Models: Elo, Dixon-Coles, blend,<br/>XGBoost, neural net, ML ensemble]
+  CORR[Calibration + pattern corrector<br/>+ selected-pick correction]
+  LIVE[Live analysis page]
+  STRAT[Strategies<br/>paper / approve / auto]
+  EXEC[Bettable checks + .env caps]
+  BET[Stake bet from your tab]
+  SETTLE[Results, settlement,<br/>forward test, retraining]
+
+  FDCUK --> DB
+  ESPN --> DB
+  API --> RAW --> DB
+  NEWS --> DB
+  STAKE -->|prices only| DB
+  DB --> ID --> FEAT --> MODELS --> CORR
+  CORR --> LIVE
+  CORR --> STRAT
+  DB -->|Stake price = payout only| STRAT
+  STRAT --> EXEC --> BET
+  BET --> SETTLE
+  SETTLE -->|real results| CORR
+  SETTLE -->|new matches| MODELS
+```
+
+## 0. The one rule everything is built around
+
+**Models never learn from bookmaker odds.** Prices (Stake's, or the market average) are used in three places
+only: to compare with the model's chance (value = chance × price − 1), as the payout of a bet, and in
+evaluation (backtests, the edge reality check). `assert_features_odds_free` and the tests enforce this. If the
+model learned from prices, it would copy the bookmaker and could never find a price the bookmaker got wrong.
+
+## 1. Where the data comes from
+
+| Source | How it arrives | What it gives | Used for |
+|---|---|---|---|
+| **football-data.co.uk** CSVs | `import-fdcuk`; current season re-imported every few hours | Every result since 2015/16 in our 10 leagues, shots, corners, cards, **closing odds** | Training targets and features (results); odds go only to evaluation |
+| **ESPN** (Scrapy spiders, `backend/scraping/`) | Always-on crawl, newest first; every 6 h the last 10 days and next 14 | Fixtures weeks ahead, lineups, substitution minutes, events, team stats, final scores, ESPN news | Fixtures, player layer, fast scores |
+| **API-Football Pro** (until 2027-01-04) | Collector queue (`backend/collector/`), 7,500 requests a day | Fixtures for every season, batched match details (xG, player ratings, lineups, events), coaches, squads, transfers, injuries, hourly current fixtures | "Player ratings" and "Coach" input groups, xG, fast scores |
+| **football-data.org** | Collector | Match lists, squads, Champions League games | Fast scores, current clubs, "European games" input |
+| **OpenLigaDB**, **TheSportsDB** | Collector | German matches and goal minutes; team metadata | Raw store (parsers partly done) |
+| **ClubElo** | Collector | Club Elo histories | Built but blank: the site isn't answering, and it stays off until its method is checked odds-free |
+| **News** (ESPN + about 80 RSS/Atom feeds in 5 languages) | News spiders | Headlines naming players as out, doubtful or back; mood; manager and transfer talk | Every match analysis, and the `news_out_n` / `news_out_impact` inputs |
+| **Stake** (your Chrome tab, through the helper extension) | Helper ↔ local API on 127.0.0.1:8000 | Prices for our leagues, your balance, your open and settled bets, Stake's final scores | Prices (payout and value only), execution, settling real bets |
+
+Paid APIs keep their answers in `raw_provider_observations` first, exactly as received, and are parsed from
+there. A parser can be fixed and re-run without spending another request.
+
+### How the API collector spends its requests
+`backend/collector/engine.py` keeps a queue (`collector_tasks`). Every 20 minutes it re-plans the queue from
+settings: which provider, endpoint, parameters and priority. Then it works through the queue:
+
+1. The provider must be switched on (Data sources page), have a key, and have daily budget left. The last part
+   of the budget is reserved for "refresh" kinds (current fixtures, scores).
+2. Requests are spaced by the plan's own rate limit (read from the `x-ratelimit-*` headers × `rate_share`).
+3. Order for API-Football: season 2026 first, then 2025, then 2024 (`season_priority`), and older seasons
+   only after those. Only our 10 leagues are fetched. Cups and European competitions are skipped.
+4. A league's coverage (`leagues?id=`) is checked first. Endpoints the plan or league doesn't cover are marked
+   `skipped` and cost nothing.
+5. A stored fixture list queues follow-ups: match details in batches of 20 ids, per-club coaches, squads,
+   transfers and injuries (`expand_followups`).
+6. Once the newest seasons' details are all in, a retrain starts by itself (`training.retrain_after_new_details`).
+
+## 2. Identity: one team, one match, one player
+
+Each provider has its own ids and spellings ("Man Utd", "Manchester United", "Manchester United FC").
+`backend/identity/` maps every provider's team to one canonical team. It uses **shared results**: two teams
+that played the same fixtures on the same dates with the same scores are the same team. Names alone are not
+trusted. A mapping is accepted automatically above `identity.auto_accept` with a clear margin over the runner-up.
+Unsure ones appear on the Identity review page. Matches are then keyed by (league, date, home, away), and
+players by club, name and shirt data.
+
+## 3. How Stake matches are "scanned"
+
+Stake lists 700+ football matches, most of them in leagues we don't model (plus simulated "SRL" games and
+e-sports). The app never reads that whole list. This is how a Stake match reaches the analysis:
+
+1. **Learn mode, once.** On the Stake page you switch on Learn mode and browse Stake normally. The helper copies
+   the *body* of Stake's own requests (operation name, query, variables), never the headers that hold your login.
+   One request it learns is `TournamentIndex`: the page for one tournament.
+2. **Price refresh, every 20 minutes** (`stake.price_refresh_minutes`). The app builds one `TournamentIndex`
+   request per league from each league's `stake_slug` (e.g. `england/premier-league`). These are our 10
+   leagues only, for the market groups in `stake.price_refresh_groups` (now `["winner"]`, i.e. home/draw/away).
+   The helper sends them from your logged-in tab, like Stake's own page would, and posts the answers to
+   `/api/stake/helper/prices`. This is read-only: it never bets.
+3. **Parsing** (`backend/execution/stake_parse.py`). Each answer becomes `stake_fixtures` (teams, league,
+   start time) and `stake_outcomes` (market, selection, price, active, when refreshed).
+4. **Linking** (`backend/execution/stake_link.py`). Each Stake fixture is matched to *our* match in the same
+   league within ±1 day, by home-to-home and away-to-away name similarity. It needs
+   `stake.min_team_similarity` (0.45) and a clear margin over the next candidate (0.15). Unsure links stay unlinked,
+   with the reason saved. Today: 287 Stake fixtures stored, 147 linked; 40 are upcoming.
+5. Only **linked, upcoming** fixtures go further. That is the list of about 40 on the Live analysis page,
+   instead of 700.
+
+## 4. How a match is analysed
+
+### 4.1 Features (`backend/models/features.py`, `extra_inputs.py`)
+For every match, features are computed only from matches played **before** it. Histories are shifted by one
+match, so nothing from the match itself or later can leak in. The groups are:
+
+- Form: rolling goals, xG, shots and points.
+- Strength: Elo and Dixon-Coles ratings.
+- Rest days and schedule.
+- Home and away splits.
+- Head to head.
+- Team stats.
+- Lineups and the player layer: player impact from with/without minutes, missing regulars.
+- News availability: out and doubtful players weighted by impact.
+- European games.
+- API-Football player ratings: squad, available XI, share of missing minutes.
+- Coach: days in the job, changes this year.
+
+Each group can be switched on or off. The weekly training's auto-selection keeps a group only if it improves
+held-out seasons.
+
+### 4.2 Models
+| Model | What it is |
+|---|---|
+| Elo | One rating per team across divisions, with home advantage and goal-difference scaling |
+| Dixon-Coles | Attack and defence strengths per team, fitted per country over both divisions, older matches weighted less. Gives the full score grid, so 1X2, O/U 2.5 and BTTS all come from it |
+| Blend | Elo and Dixon-Coles combined |
+| XGBoost (GPU) global / per league / auto | Trained on all features. "Global" learns from all leagues on one scale; "per league" is fine-tuned on one league; "auto" picks whichever did better on earlier seasons |
+| Neural net (GPU) global / per league / auto | The same three variants as XGBoost |
+| **ML ensemble** (default) | Average of XGBoost auto and neural net auto. Lowest backtest log loss on all three markets |
+
+Validation is **walk-forward by season**: to predict season S, a model is trained only on seasons before S.
+Those out-of-sample predictions (about 32,000 matches) are the backtest that every model is judged on.
+
+### 4.3 From raw chance to the chance the strategies use
+1. **Forward-test calibration** (`backend/forward.py`). Every model's live prediction for every upcoming match
+   is locked at kickoff and scored afterwards. Once a model has enough settled matches, a temperature is fitted.
+   It softens an over-confident model and sharpens a timid one.
+2. **Pattern corrector** (`backend/patterns.py`). This looks for segments where the betting model was wrong
+   (e.g. a league or a feature range). A segment counts only if it was found on earlier
+   seasons and confirmed on later ones. The corrector is adopted per market only if it beats the raw model on
+   held-out seasons (today: BTTS only).
+3. **Selected-pick correction** (`backend/evaluation/picks.py`). The picks a strategy chooses are, by
+   construction, the ones where the model is most above the price. That is often where the model is too
+   optimistic (the winner's curse). A logistic map `logit(p') = a + b·logit(p) + league offset` is fitted on
+   every settled pick (147 so far) and pulls those chances down. It is applied **per selection**, so after
+   correction home/draw/away no longer add up to 100%. That is expected.
+
+### 4.4 Value, and what a claimed edge is really worth
+`value = corrected chance × Stake price − 1`. A strategy bets when value ≥ its `min_edge`.
+
+**The edge reality check** (`backend/evaluation/edge_reality.py`, added 2026-12-04) asks how bets with each
+claimed edge actually did in the backtest, at closing prices between 1.3 and 6.0. It uses the ML ensemble:
+
+| Claimed edge | Bets | Model said | Won | Return |
+|---|---|---|---|---|
+| 0–5% | 19,239 | 42.7% | 39.7% | −4.7% |
+| 5–10% | 12,442 | 42.2% | 36.3% | −7.9% |
+| 10–15% | 7,113 | 41.7% | 34.0% | −8.7% |
+| 15–20% | 4,270 | 41.1% | 32.9% | −6.3% |
+| 20–30% | 4,030 | 39.9% | 28.9% | −10.3% |
+| 30–50% | 2,117 | 38.7% | 24.8% | −13.0% |
+| over 50% | 523 | 39.1% | 21.0% | −9.3% |
+
+**No edge level has made money yet, and bigger claimed edges lost more.** A large edge mostly means the model is
+wrong about that match, not that the bookmaker is. These are raw-model numbers: the pick correction above exists
+to shrink exactly these edges. The Live page now shows this table and, next to every price, the line for its
+own band.
+
+## 5. The Live analysis page
+`/api/live` (`backend/api/routes_live.py`) builds, for each linked upcoming Stake fixture, the six steps the page
+animates:
+
+1. **Data**: what's known about this match.
+2. **Reasons**: the strongest feature differences.
+3. **Every model's chances.**
+4. **Patterns**: which past-mistake patterns apply.
+5. **Chance vs Stake's price**: raw → corrected chance, Stake price, value, and the backtest line for that edge.
+6. **Decision**: would a strategy bet it, and why not if not.
+
+"No Stake price" on O/U and BTTS rows is because the price refresh only fetches the `winner` group (see §8).
+
+## 6. Strategies and auto-betting
+
+`backend/automation.py` runs inside the API server. Every 15 minutes it:
+
+1. Loads final scores (ESPN, football-data.org, API-Football, Stake, and football-data.co.uk every few hours).
+   The first source to report sets the score; later ones are compared and disagreements flagged.
+2. Settles open bets and every leg (`backend/bet_results.py`). Real legs are checked against Stake's own result.
+3. Pauses strategies past their drawdown stop.
+4. Runs each **enabled** strategy (`backend/strategies/engine.py`):
+   - Gather candidates: upcoming matches within `strategies.lookahead_days`, the strategy's model, corrected
+     chances, and Stake prices (for paper, the market average when Stake has none).
+   - Singles: the best-value picks above `min_edge`. Multis: a search for the slip closest to the target odds
+     (e.g. 15.0 for Compounder) where the whole slip still has `min_edge` value, legs from different matches.
+   - Stake size: flat, Kelly or compounding from the strategy's pot (`reinvest_pct` of each win goes back in).
+   - Mode decides what happens next. **Paper** only records it. **Approve** creates a Stake order that waits for
+     your click. **Auto** creates an already-approved order.
+   - Above a ₹5,000 wallet, only "very sure" picks are allowed (`strategies.sure_mode`).
+5. Retrains when due, runs the forward test, refits the pick correction, re-mines patterns, refreshes the edge
+   reality check, and keeps the ESPN scraper going.
+6. Every 6 hours it refreshes fixtures and re-predicts every upcoming match.
+
+## 7. How a real bet goes out (and what stops it)
+
+A real order is only sent if all of these hold:
+
+- **Execution is ON** on the Stake page. It is the master switch.
+- **Your Stake tab** is open with the helper connected. The helper polls the app for the next approved order and
+  places it with Stake's own learned bet request (`BetSlipFooter_SportBet`), from your session. The app never
+  holds your password or token.
+- **Bettable checks** (`backend/execution/bettable.py`) pass when the slip is built and again just before sending:
+  - the outcome is active and its price was refreshed within 45 minutes;
+  - Stake's kickoff is at least 10 minutes away and within 3 hours of ours;
+  - it is the same league, with home-to-home and away-to-away names matching;
+  - both teams are in a tracked division.
+- **`.env` caps**: `STAKE_MAX_BET` (₹1), `STAKE_TEST_BUDGET` (₹20 total), `STAKE_MAX_BETS_PER_DAY` (10), and approval
+  needed above `STAKE_APPROVAL_ABOVE`.
+
+Results come back through the helper reading your **Settled** bets list every 10 minutes. Each leg is then
+compared with our own score.
+
+## 8. Things that looked odd on the Live page, explained
+
+| What you saw | Why | Status |
+|---|---|---|
+| Home/draw/away corrected chances don't add to 100% | The pick correction is applied to each selection on its own, the same way the strategies use it | Expected; the page says so |
+| Big "value" such as Bayern draw +12.9% | The raw model gives 15.8% against an implied 10.9%. The backtest says such edges have lost money | Reality check now shown next to every price |
+| O/U and BTTS rows say "no Stake price" | The price refresh asks Stake only for the `winner` group | Next step: learn Stake's group name for totals/BTTS and add it to `stake.price_refresh_groups` |
+| Montpellier–Nantes: Stake 00:30, ours 18:30 | Our kickoff time (from a fixture source) disagrees with Stake's by 18 hours. The link is by date ±1 day, so it still linked | A real bet is blocked by the 3-hour kickoff check; the time source should be fixed |
+| Sources: "Coach histories 0", "ClubElo 0" | Coaches are queued behind the 2026/25 match details; ClubElo's site isn't answering | Filling as the collector works through the queue |
+| 700 matches on Stake, ~40 analysed | Only our 10 leagues are fetched and only linked upcoming ones are shown | By design |
+| No simulated SRL games appear | SRL fixtures are in other tournaments and are never fetched | Checked: all linked fixtures are real league matches |
+
+## 9. Where to look in the code
+
+| Step | Code | Page |
+|---|---|---|
+| Collector | `backend/collector/engine.py`, `providers.py`, `af_details.py` | Data sources |
+| Scraping | `backend/scraping/` | Scraper, Team news |
+| Identity | `backend/identity/` | Identity review |
+| Features and models | `backend/models/` | Models, Training |
+| Training | `backend/training.py` | Training |
+| Forward test, calibration | `backend/forward.py` | Forward test |
+| Patterns | `backend/patterns.py`, `backend/models/patterns.py` | Patterns |
+| Pick correction, edge reality | `backend/evaluation/picks.py`, `edge_reality.py` | Results, Live analysis |
+| Strategies | `backend/strategies/` | Overview, Autopilot, Bet ledger |
+| Stake | `backend/execution/`, `backend/api/routes_stake.py`, `extension/` | Stake |
+| Automation loop | `backend/automation.py` | Overview → System |

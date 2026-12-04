@@ -203,6 +203,15 @@ async def loop() -> None:
             except Exception as exc:
                 log.exception("pattern cycle failed")
                 state["last_cycle"]["patterns"] = f"error: {type(exc).__name__}: {exc}"
+            try:  # what bets with each claimed edge really did in the backtest (Live analysis page)
+                from backend.evaluation.edge_reality import refresh as refresh_edge_reality
+
+                async with AsyncSessionFactory() as session:
+                    state["last_cycle"].update(await refresh_edge_reality(session))
+                    await session.commit()
+            except Exception as exc:
+                log.exception("edge reality check failed")
+                state["last_cycle"]["edge_reality"] = f"error: {type(exc).__name__}: {exc}"
             try:
                 state["last_cycle"].update(await scraper_cycle())
             except Exception as exc:  # the scraper must never stop betting automation

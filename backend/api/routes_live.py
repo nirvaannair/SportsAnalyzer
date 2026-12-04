@@ -257,6 +257,9 @@ async def overview() -> dict[str, Any]:
         prices = await stake_prices(session, ids)
         fix = await corrector(session)
         picks_state = await load_state(session)
+        from backend.evaluation import edge_reality
+
+        reality = await edge_reality.load(session)
         sure = await sure_rule(session)
         decisions = await _decisions(session)
         sources = await _sources(session)
@@ -279,11 +282,14 @@ async def overview() -> dict[str, Any]:
             edge = p * price - 1 if p is not None and price else None
             very_sure = bool(sure and p is not None and edge is not None
                              and p >= sure["min_chance"] and edge >= sure["min_edge"])
+            # What bets with the model's own edge at this level did in the backtest (closing prices).
+            raw_edge = p_raw * price - 1 if p_raw is not None and price else None
             selections.append({
                 "market": market, "selection": selection, "p_raw": p_raw, "p": p, "price": price,
                 "implied": 1 / price if price else None, "edge": edge,
                 "verdict": None if edge is None else ("value" if edge >= value_edge else "no value"),
-                "very_sure": very_sure,
+                "very_sure": very_sure, "raw_edge": raw_edge,
+                "history": edge_reality.lookup(reality, market, raw_edge),
             })
         priced = [s for s in selections if s["edge"] is not None]
         best = max(priced, key=lambda s: s["edge"]) if priced else None
@@ -302,6 +308,9 @@ async def overview() -> dict[str, Any]:
         "correction": {"active": bool(picks_state.get("active")) and bool(cfg("picks.apply_to_strategies")),
                        "picks": picks_state.get("n_unique", 0), "pooled": picks_state.get("pooled")},
         "sure_mode": sure, "sources": sources, "models": models, "matches": matches,
+        "edge_reality": {"model": reality.get("model"), "bands": reality.get("bands") or [],
+                         "n_matches": reality.get("n_matches", 0), "computed_at": reality.get("computed_at"),
+                         "any_profitable": edge_reality.any_profitable(reality)} if reality else None,
         "patterns": {"run_id": pattern_live.get("run_id"), "adopted": pattern_live.get("adopted", []),
                      "at": pattern_live.get("at"), "model": pattern_live.get("model")},
     }

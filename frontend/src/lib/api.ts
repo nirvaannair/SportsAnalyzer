@@ -440,7 +440,9 @@ export type AutopilotView = {
 export type LiveSelection = {
   market: '1x2' | 'ou25' | 'btts'; selection: string; p_raw: number | null; p: number | null; price: number | null
   implied: number | null; edge: number | null; verdict: 'value' | 'no value' | null; very_sure: boolean
+  raw_edge?: number | null; history?: EdgeBand | null
 }
+export type EdgeBand = { lo: number; hi: number; n: number; mean_p: number | null; hit: number | null; roi: number | null }
 export type LiveModel = {
   model: string; default: boolean; p_home: number | null; p_draw: number | null; p_away: number | null
   p_over25: number | null; p_btts: number | null; exp_home_goals: number | null; exp_away_goals: number | null
@@ -506,6 +508,7 @@ export type LiveView = {
     groups: { name: string; label: string; on: boolean }[]
   }
   matches: LiveMatch[]
+  edge_reality?: { model: string; bands: EdgeBand[]; n_matches: number; computed_at: string | null; any_profitable: boolean } | null
 }
 export type LiveInput = {
   feature: string; label: string; side: 'home' | 'away' | null; kind: string; value: number | null
