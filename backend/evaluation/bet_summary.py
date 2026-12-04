@@ -5,7 +5,11 @@ won, hit rate against the model's average chance (and the chance after the selec
 correction), how surprising the gap is (z = (won - expected) / sd), and the profit each leg would
 have made as a 1-unit single at its price. Slips: real ₹ profit per strategy and mode.
 
-Prices are used here only as payouts and for the price ranges (reporting), never as model inputs.
+Closing-line value (CLV): each leg's price against the market's last price before kickoff (The Odds API,
+backend/evaluation/reference_prices.py): beating the closing line over many picks is the quickest honest sign
+of an edge, long before the win/loss record can show it.
+
+Prices are used here only as payouts, for the price ranges and for CLV (reporting), never as model inputs.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.core.settings import cfg
 from backend.database.models import BetLeg, Strategy, StrategyBet
 from backend.evaluation.picks import corrected, load_picks, load_state
+from backend.evaluation.reference_prices import closing_values
 
 SOURCES = ("bets", "real", "paper", "forward", "picks")
 GROUPS = ("model", "strategy", "market", "league", "price_band", "prob_band", "mode")
@@ -52,6 +57,13 @@ def group_stats(frame: pd.DataFrame, by: str) -> list[dict[str, Any]]:
                "z": round((float(y.sum()) - expected) / math.sqrt(var), 2) if var > 0 else None,
                "unit_profit": round(float(unit[priced].sum()), 2) if priced.any() else None,
                "roi": round(float(unit[priced].mean()), 4) if priced.any() else None}
+        clv = part["clv"].dropna() if "clv" in part else pd.Series(dtype=float)
+        if len(clv):
+            row["clv_n"] = int(len(clv))
+            row["mean_clv"] = round(float(clv.mean()), 4)
+            row["beat_close"] = round(float((clv > 0).mean()), 4)
+            fair = part["clv_fair"].dropna()
+            row["mean_clv_fair"] = round(float(fair.mean()), 4) if len(fair) else None
         if "p_corrected" in part:
             row["mean_p_corrected"] = round(float(part["p_corrected"].mean()), 4)
         if "p_used" in part and part["p_used"].notna().any():
@@ -122,8 +134,20 @@ async def summary(session: AsyncSession, source: str = "bets") -> dict[str, Any]
         if not with_p.empty else []
     with_p["price_band"] = with_p["price"].map(lambda v: band(v, cfg("bets.price_bands")))
     with_p["prob_band"] = with_p["p"].map(lambda v: band(v, cfg("bets.prob_bands")))
+    if not with_p.empty:
+        values = await closing_values(session, [(None if pd.isna(r.match_id) else int(r.match_id), r.market,
+                                                 r.selection, None if pd.isna(r.price) else float(r.price))
+                                                for r in with_p.itertuples()])
+        with_p["clv"] = [v["clv"] for v in values]
+        with_p["clv_fair"] = [v["clv_fair"] for v in values]
+    clv = with_p["clv"].dropna() if "clv" in with_p else pd.Series(dtype=float)
+    fair = with_p["clv_fair"].dropna() if "clv_fair" in with_p else pd.Series(dtype=float)
     y = decided["won"].to_numpy(dtype=float) if not decided.empty else np.array([])
     return {
+        "clv": {"n": int(len(clv)), "mean": round(float(clv.mean()), 4) if len(clv) else None,
+                "beat_close": round(float((clv > 0).mean()), 4) if len(clv) else None,
+                "mean_fair": round(float(fair.mean()), 4) if len(fair) else None,
+                "reference": list(cfg("clv.reference_bookmakers"))},
         "source": source,
         "totals": {"decided": int(len(decided)), "won": int(y.sum()), "lost": int(len(y) - y.sum()),
                    "open": open_legs, "mismatches": mismatches,

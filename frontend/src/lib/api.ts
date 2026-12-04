@@ -244,13 +244,17 @@ export type BetLegRow = {
   p_used: number | null; price: number | null; status: LegStatus; our_result: string | null
   stake_result: string | null; stake_status: string | null; mismatch: boolean; slip_status: string | null
   score: string | null; kickoff_at: string | null; decided_at: string | null
+  close_price?: number | null; clv?: number | null
 }
 export type ResultGroup = {
   key: string; n: number; won: number; hit_rate: number; mean_p: number; expected: number; gap: number
   z: number | null; unit_profit: number | null; roi: number | null; mean_p_corrected?: number; mean_p_used?: number
+  clv_n?: number; mean_clv?: number; beat_close?: number; mean_clv_fair?: number | null
 }
+export type ClvTotals = { n: number; mean: number | null; beat_close: number | null; mean_fair: number | null; reference: string[] }
 export type ResultsSummary = {
   source: string
+  clv?: ClvTotals
   totals: { decided: number; won: number; lost: number; open: number; mismatches: number; with_model_chance: number
     hit_rate: number | null; mean_p: number | null; mean_p_corrected: number | null }
   groups: Partial<Record<'model' | 'strategy' | 'market' | 'league' | 'price_band' | 'prob_band' | 'mode', ResultGroup[]>>
@@ -292,6 +296,7 @@ export type CollectorProvider = {
   name: string; label: string; plan: string; collects: string; signup_url: string | null
   needs_key: boolean; key_env: string | null; configured: boolean; plan_daily_limit: number | null
   enabled: boolean; daily_budget: number; used_today: number; errors_today: number; remaining_reported: number | null
+  counts_credits?: boolean; allowance_today?: number | null
   queue: Partial<Record<'pending' | 'done' | 'failed' | 'unavailable', number>>
   on_hold: { kind: string; label: string; pending: number }[]
   paused_until: string | null; reason: string | null; last_at: string | null; last_task: string | null
@@ -443,6 +448,8 @@ export type LiveSelection = {
   market: '1x2' | 'ou25' | 'btts'; selection: string; p_raw: number | null; p: number | null; price: number | null
   implied: number | null; edge: number | null; verdict: 'value' | 'no value' | null; very_sure: boolean
   raw_edge?: number | null; history?: EdgeBand | null
+  price_source?: 'stake' | 'market_avg' | null; sharp?: number | null; fair?: number | null
+  market_avg?: number | null; best?: number | null; ref_at?: string | null
 }
 export type EdgeBand = { lo: number; hi: number; n: number; mean_p: number | null; hit: number | null; roi: number | null }
 export type LiveModel = {

@@ -1583,6 +1583,7 @@ min_name_overlap = 0.5          # a club name that isn't an exact known name mus
 # Evaluation, strategies, Stake matching
 # ---------------------------------------------------------------------------------------------
 [evaluation]
+backtest_price_source = "fdcuk"  # backtests and the edge reality check use only football-data.co.uk prices
 edge_thresholds = [0.03, 0.05, 0.10]
 calibration_bins = 10
 calibration_min_count = 20
@@ -1592,6 +1593,11 @@ min_stake = 1.0                 # ₹, Stake's smallest INR bet we use
 min_minutes_before_kickoff = 10
 lookahead_days = 4
 stake_price_max_age_hours = 6    # paper trading and the Value bets page
+# Paper bets without a Stake price are paid at the market average: these sources in order of preference
+# ("odds_api" = The Odds API, refreshed towards kickoff, all three markets; "fdcuk" = football-data.co.uk's
+# fixtures file). An Odds API price older than reference_price_max_age_hours isn't used.
+paper_price_sources = ["odds_api", "fdcuk"]
+reference_price_max_age_hours = 30
 # Real money: a Stake price is only bet if it passes every check in backend/execution/bettable.py, when the
 # slip is built and again right before the helper sends it.
 # The model new strategies bet with and the Matches / Value bets / Forward test pages show first. ML ensemble
@@ -2104,6 +2110,11 @@ min_bets_for_roi = 200          # below this many priced mock bets the page mark
 # ---------------------------------------------------------------------------------------------
 # Every leg of every bet, with its own result (backend/bet_results.py, table bet_legs)
 # ---------------------------------------------------------------------------------------------
+# Closing-line value (Results page): each pick's price against the market's last price before kickoff
+# (The Odds API). The first of these bookmakers with a closing price is the line (pinnacle = the sharp book).
+[clv]
+reference_bookmakers = ["pinnacle", "avg"]
+
 [bets]
 # Stake's words for one leg's result in your bet lists (case ignored); anything else = still pending.
 stake_leg_won = ["won", "win"]

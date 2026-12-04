@@ -36,6 +36,7 @@ from backend.database.models import (
     Match,
     ModelRun,
     NewsArticle,
+    OddsQuote,
     Prediction,
     RawProviderObservation,
     StakeFixture,
@@ -43,7 +44,7 @@ from backend.database.models import (
     TeamMatchStats,
     TrainingRun,
 )
-from backend.strategies.engine import stake_prices, sure_rule
+from backend.strategies.engine import market_prices, stake_prices, sure_rule
 
 router = APIRouter(prefix="/api/live")
 
@@ -148,6 +149,8 @@ async def _sources(session) -> list[dict[str, Any]]:
         RawProviderObservation.provider_name == "api_football", RawProviderObservation.endpoint == "coachs"))).scalar_one()
     stake_linked = (await session.execute(select(func.count()).select_from(StakeFixture)
                                           .where(StakeFixture.match_id.is_not(None)))).scalar_one()
+    priced = (await session.execute(select(func.count(func.distinct(OddsQuote.match_id))).where(
+        OddsQuote.source == "odds_api"))).scalar_one()
     return [
         {"key": "results", "label": "Results & match stats", "source": "football-data.co.uk, ESPN, football-data.org",
          "count": finished, "unit": "finished matches", "feeds": "Elo, attack/defence ratings, form, head to head"},
@@ -170,6 +173,8 @@ async def _sources(session) -> list[dict[str, Any]]:
          "feeds": "European fixture congestion and form, current squads, fast final scores"},
         {"key": "stake", "label": "Stake prices", "source": "Stake helper (your tab)", "count": stake_linked,
          "unit": "fixtures linked", "feeds": "price only (never a model input): value = chance x price - 1"},
+        {"key": "odds_api", "label": "Market prices", "source": "The Odds API", "count": priced,
+         "unit": "matches priced", "feeds": "price only (never a model input): sharp price, O/U and BTTS prices, closing line"},
     ]
 
 
@@ -255,6 +260,10 @@ async def overview() -> dict[str, Any]:
         ids = [f[0].id for f in fixtures]
         preds = await _latest_live(session, ids)
         prices = await stake_prices(session, ids)
+        from backend.evaluation.reference_prices import reference
+
+        refs = await reference(session, ids)  # The Odds API: sharp / average / best price (price only)
+        paper_px = await market_prices(session, ids)  # what paper bets are paid at when Stake has no price
         fix = await corrector(session)
         picks_state = await load_state(session)
         from backend.evaluation import edge_reality
@@ -278,7 +287,12 @@ async def overview() -> dict[str, Any]:
         for market, selection, column in SELECTIONS:
             p_raw = _p(main, column, market) if main else None
             p = fix(default, market, league, float(p_raw)) if p_raw is not None else None
-            price = prices.get((match.id, market, selection), (None, None))[0]
+            key = (match.id, market, selection)
+            price = prices.get(key, (None, None))[0]
+            price_source = "stake" if price else None
+            if not price and paper_px.get(key):
+                price, price_source = paper_px[key], "market_avg"
+            ref = refs.get(key) or {}
             edge = p * price - 1 if p is not None and price else None
             very_sure = bool(sure and p is not None and edge is not None
                              and p >= sure["min_chance"] and edge >= sure["min_edge"])
@@ -286,6 +300,8 @@ async def overview() -> dict[str, Any]:
             raw_edge = p_raw * price - 1 if p_raw is not None and price else None
             selections.append({
                 "market": market, "selection": selection, "p_raw": p_raw, "p": p, "price": price,
+                "price_source": price_source, "sharp": ref.get("sharp"), "fair": ref.get("fair"),
+                "market_avg": ref.get("avg"), "best": ref.get("max"), "ref_at": ref.get("at"),
                 "implied": 1 / price if price else None, "edge": edge,
                 "verdict": None if edge is None else ("value" if edge >= value_edge else "no value"),
                 "very_sure": very_sure, "raw_edge": raw_edge,

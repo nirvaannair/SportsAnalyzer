@@ -79,11 +79,13 @@ async def used_today(session: AsyncSession, provider: str) -> int:
     return row.requests if row else 0
 
 
-async def _count_usage(session: AsyncSession, provider: str, error: bool, remaining: int | None) -> None:
-    values = {"provider": provider, "day": utc_today(), "requests": 1, "errors": 1 if error else 0,
+async def _count_usage(session: AsyncSession, provider: str, error: bool, remaining: int | None,
+                       cost: int = 1) -> None:
+    """Count one request; providers that charge credits (settings `cost_header`) count its cost instead."""
+    values = {"provider": provider, "day": utc_today(), "requests": cost, "errors": 1 if error else 0,
               "remaining_reported": remaining}
     statement = insert(ProviderUsage).values(**values)
-    set_ = {"requests": ProviderUsage.requests + 1, "errors": ProviderUsage.errors + (1 if error else 0)}
+    set_ = {"requests": ProviderUsage.requests + cost, "errors": ProviderUsage.errors + (1 if error else 0)}
     if remaining is not None:
         set_["remaining_reported"] = remaining
     await session.execute(statement.on_conflict_do_update(index_elements=["provider", "day"], set_=set_))
@@ -100,7 +102,7 @@ async def plan(session: AsyncSession) -> dict[str, int]:
     for name, provider in PROVIDERS.items():
         rows = []
         for spec in provider.planner():
-            check_endpoint(spec.endpoint)
+            check_endpoint(spec.endpoint, name)
             rows.append({"provider": name, "kind": spec.kind, "endpoint": spec.endpoint, "params": spec.params,
                          "label": spec.label, "priority": spec.priority, "status": "pending"})
         if rows:
@@ -133,9 +135,15 @@ async def plan(session: AsyncSession) -> dict[str, int]:
               AND done_at < now() - make_interval(secs => :seconds)
         """), {"provider": name, "kind": kind, "seconds": seconds})
         added[f"{name}_{kind}_refresh"] = result.rowcount
+    # Requests queued by kickoff (The Odds API's prices) are never marked done here: odds_api.plan_due decides.
+    by_kickoff = [[name, kind] for name in PROVIDERS if name == "odds_api"
+                  for kind in (PROVIDERS[name].settings["odds"]["kind"], PROVIDERS[name].settings["btts"]["kind"])]
     await session.execute(text("""
         UPDATE collector_tasks t SET status = 'done', done_at = now(), error = 'already collected earlier'
-        WHERE t.status = 'pending' AND EXISTS (
+        WHERE t.status = 'pending'
+          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(CAST(:by_kickoff AS jsonb)) k
+                          WHERE k->>0 = t.provider AND k->>1 = t.kind)
+          AND EXISTS (
             SELECT 1 FROM raw_provider_observations r
             WHERE r.provider_name = t.provider AND r.endpoint = t.endpoint
               AND r.request_parameters = t.params AND r.status IN ('stored', 'success')
@@ -143,7 +151,12 @@ async def plan(session: AsyncSession) -> dict[str, int]:
                   SELECT 1 FROM jsonb_array_elements(CAST(:rules AS jsonb)) rule
                   WHERE rule->>0 = t.provider AND rule->>1 = t.kind
                     AND r.received_at < now() - make_interval(secs => (rule->>2)::float)))
-    """), {"rules": json.dumps(rules)})
+    """), {"rules": json.dumps(rules), "by_kickoff": json.dumps(by_kickoff)})
+    if "odds_api" in PROVIDERS:
+        from backend.collector import odds_api
+
+        added.update({f"odds_api_{k}": v for k, v in (await odds_api.plan_due(session)).items()})
+        added["odds_api_closing"] = await odds_api.finalise_closing(session)
     return added
 
 
@@ -393,8 +406,17 @@ def _items(payload: Any) -> int | None:
     return None
 
 
+def _header_int(headers: httpx.Headers, name: str | None) -> int | None:
+    value = headers.get(name) if name else None
+    try:
+        return int(float(value)) if value is not None else None
+    except ValueError:
+        return None
+
+
 def _remaining(provider: str, headers: httpx.Headers) -> int | None:
-    name = {"api_football": "x-ratelimit-requests-remaining"}.get(provider)
+    name = {"api_football": "x-ratelimit-requests-remaining"}.get(provider) \
+        or cfg(f"collector.providers.{provider}", {}).get("remaining_header")
     value = headers.get(name) if name else None
     try:
         return int(value) if value is not None else None
@@ -404,6 +426,12 @@ def _remaining(provider: str, headers: httpx.Headers) -> int | None:
 
 def classify(provider: str, status_code: int, payload: Any) -> tuple[str, str | None]:
     """-> (outcome, message). outcome: ok | unavailable | quota | auth | retry | failed."""
+    if provider == "odds_api":
+        from backend.collector.odds_api import classify as odds_api_classify
+
+        own = odds_api_classify(status_code, payload)
+        if own is not None:
+            return own
     if provider == "api_football" and status_code == 200 and isinstance(payload, dict):
         errors = payload.get("errors")
         if errors:
@@ -489,7 +517,14 @@ async def store_fixture_statistics(session: AsyncSession, fixture_id: int, paylo
 
 async def _after_store(session: AsyncSession, provider: Provider, task: CollectorTask, payload: Any) -> None:
     """Parse what we can right away. API-Football fixture lists register teams/fixtures (match details for
-    them are queued at the next plan); match details become team stats and player rows."""
+    them are queued at the next plan); match details become team stats and player rows; The Odds API's
+    answers become prices (odds_quotes, source odds_api: payouts and reference prices only)."""
+    if provider.name == "odds_api":
+        from backend.collector.odds_api import store_payload
+
+        await session.flush()
+        await store_payload(session, task.kind, task.endpoint, payload)
+        return
     if provider.name == "api_football" and task.kind == "fixture_statistics":
         await store_fixture_statistics(session, int(task.params["fixture"]), payload)
         return
@@ -526,12 +561,16 @@ async def _after_store(session: AsyncSession, provider: Provider, task: Collecto
 
 async def run_task(session: AsyncSession, provider: Provider, task: CollectorTask,
                    client: httpx.AsyncClient) -> str:
-    check_endpoint(task.endpoint)
+    check_endpoint(task.endpoint, provider.name)
     url = f"{provider.base_url.rstrip('/')}/{task.endpoint.lstrip('/')}"
     requested_at = datetime.now(UTC)
     task.attempts += 1
+    params = dict(task.params or {})
+    key_param = provider.settings.get("key_param")
+    if key_param and provider.key():  # sent, never stored: raw request_parameters keep task.params only
+        params[key_param] = provider.key()
     try:
-        response = await client.get(url, params=task.params, headers=provider.headers())
+        response = await client.get(url, params=params, headers=provider.headers())
     except httpx.HTTPError as exc:
         await _count_usage(session, provider.name, True, None)
         task.error = f"Network error: {type(exc).__name__}"
@@ -545,7 +584,12 @@ async def run_task(session: AsyncSession, provider: Provider, task: CollectorTas
         except ValueError:
             payload = None
     outcome, message = classify(provider.name, response.status_code, payload)
-    await _count_usage(session, provider.name, outcome != "ok", _remaining(provider.name, response.headers))
+    remaining = _remaining(provider.name, response.headers)
+    cost_header = provider.settings.get("cost_header")
+    cost = _header_int(response.headers, cost_header) if cost_header else 1
+    await _count_usage(session, provider.name, outcome != "ok", remaining, 1 if cost is None else cost)
+    if remaining is not None:
+        RUNTIME[provider.name]["remaining"] = remaining
     per_minute = response.headers.get("x-ratelimit-limit")
     if per_minute and per_minute.isdigit():
         RUNTIME[provider.name]["per_minute"] = int(per_minute)
@@ -606,12 +650,21 @@ async def tick(client: httpx.AsyncClient) -> int:
                 continue
             budget = min(int(settings["daily_budget"]), daily_limit(name))
             used = await used_today(session, name)
-            if used >= budget:
+            if provider.settings.get("monthly_quota"):
+                budget = min(budget, await credit_allowance(session, name, used))
+            free = list(provider.settings.get("free_kinds") or [])
+            if used >= budget and not free:
                 runtime["paused_until"], runtime["reason"] = _next_utc_midnight(), "Daily budget used up"
                 continue
             # The last backfill_reserve requests of the day are kept for refreshes (current season lists).
             reserved = used >= budget - int(provider.settings.get("backfill_reserve") or 0)
-            task = await next_task(session, name, refresh_kinds(name) if reserved else None)
+            task = await next_task(session, name, free if used >= budget else refresh_kinds(name) if reserved else None)
+            if task is not None and free and used + task_cost(name, task.kind) > budget:
+                # Not enough credits left today for this one: only requests that cost nothing still run.
+                task = await next_task(session, name, free)
+                if task is None:
+                    runtime["reason"] = "Today's credits are used up (the rest waits for tomorrow)"
+                    continue
             if task is None:
                 runtime["reason"] = ("Back-fill done for today (the rest of the budget is kept for refreshes)"
                                      if reserved else "Queue empty"
@@ -630,6 +683,30 @@ async def tick(client: httpx.AsyncClient) -> int:
             elif outcome == "retry":
                 runtime["next_at"] = datetime.now(UTC) + timedelta(seconds=cfg("collector.retry_after_seconds"))
     return ran
+
+
+def task_cost(name: str, kind: str) -> int:
+    """Credits one request of this kind costs (providers that charge credits); 1 otherwise."""
+    if name == "odds_api":
+        from backend.collector.odds_api import task_cost as odds_api_cost
+
+        return odds_api_cost(kind)
+    return 1
+
+
+async def credit_allowance(session: AsyncSession, name: str, used: int) -> int:
+    """Credits a monthly-quota provider may use today, from the credits it last said were left."""
+    from backend.collector.odds_api import monthly_allowance
+
+    remaining = RUNTIME[name].get("remaining")
+    if remaining is None:
+        remaining = (await session.execute(
+            select(ProviderUsage.remaining_reported).where(ProviderUsage.provider == name,
+                                                           ProviderUsage.remaining_reported.is_not(None))
+            .order_by(ProviderUsage.day.desc()).limit(1))).scalar_one_or_none()
+        if remaining is not None:
+            RUNTIME[name]["remaining"] = remaining
+    return monthly_allowance(remaining, used, utc_today())
 
 
 def daily_limit(name: str) -> int:
@@ -737,6 +814,9 @@ async def overview(session: AsyncSession) -> dict[str, Any]:
             runtime.get("plan_status") else None, **state["providers"][name],
             "used_today": u.requests if u else 0, "errors_today": u.errors if u else 0,
             "remaining_reported": u.remaining_reported if u else None,
+            "counts_credits": bool(p.settings.get("cost_header")),
+            "allowance_today": await credit_allowance(session, name, u.requests if u else 0)
+            if p.settings.get("monthly_quota") else None,
             "queue": by_provider.get(name, {}), "on_hold": on_hold.get(name, []),
             "paused_until": runtime.get("paused_until"), "reason": runtime.get("reason"),
             "last_at": runtime.get("last_at"), "last_task": runtime.get("last_task"),

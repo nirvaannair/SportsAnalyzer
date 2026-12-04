@@ -58,6 +58,7 @@ model learned from prices, it would copy the bookmaker and could never find a pr
 | **OpenLigaDB**, **TheSportsDB** | Collector | German matches and goal minutes; team metadata | Raw store (parsers partly done) |
 | **ClubElo** | Collector | Club Elo histories | Built but blank: the site isn't answering, and it stays off until its method is checked odds-free |
 | **News** (ESPN + about 80 RSS/Atom feeds in 5 languages) | News spiders | Headlines naming players as out, doubtful or back; mood; manager and transfer talk | Every match analysis, and the `news_out_n` / `news_out_impact` inputs |
+| **The Odds API** (free plan: 500 credits a month) | Collector, planned by kickoff (`backend/collector/odds_api.py`) | 1X2 and Over/Under 2.5 prices from ~20 bookmakers incl. **Pinnacle** for our 10 leagues; BTTS for Stake-linked matches near kickoff; the last price before kickoff | **Prices only**: sharp reference on the Live page, paper payouts where Stake has none, closing-line value on Results |
 | **Stake** (your Chrome tab, through the helper extension) | Helper ↔ local API on 127.0.0.1:8000 | Prices for our leagues, your balance, your open and settled bets, Stake's final scores | Prices (payout and value only), execution, settling real bets |
 
 Paid APIs keep their answers in `raw_provider_observations` first, exactly as received, and are parsed from
@@ -77,6 +78,12 @@ settings: which provider, endpoint, parameters and priority. Then it works throu
 5. A stored fixture list queues follow-ups: match details in batches of 20 ids, per-club coaches, squads,
    transfers and injuries (`expand_followups`).
 6. Once the newest seasons' details are all in, a retrain starts by itself (`training.retrain_after_new_details`).
+7. **The Odds API counts credits, not requests** (markets × regions per price request; match lists are free).
+   Each league's match list is fetched every 6 h for free; its prices are queued only when its next kickoff is
+   close (`odds_refresh`: within 2 h every hour, within a day every 6 h, within 3 days daily), soonest first. Today's
+   allowance = credits left (from the `x-requests-remaining` header) minus a reserve, spread over the days until the
+   monthly reset. Prices are only written for matches not yet started, so the last row before kickoff is the
+   closing price.
 
 ## 2. Identity: one team, one match, one player
 
@@ -189,7 +196,10 @@ animates:
 5. **Chance vs Stake's price**: raw → corrected chance, Stake price, value, and the backtest line for that edge.
 6. **Decision**: would a strategy bet it, and why not if not.
 
-"No Stake price" on O/U and BTTS rows is because the price refresh only fetches the `winner` group (see §8).
+Stake prices exist for 1X2 only (the price refresh fetches the `winner` group, see §8). Where Stake has no price,
+the row shows The Odds API's market average marked "paper only": paper bets may use it, real bets never do
+(`backend/execution/bettable.py`). Each row also shows the sharp price (Pinnacle) and its fair chance with the
+margin removed (blue line on the bar), the best price and the market average.
 
 ## 6. Strategies and auto-betting
 
@@ -243,7 +253,7 @@ compared with our own score.
 |---|---|---|
 | Home/draw/away corrected chances don't add to 100% | The pick correction is applied to each selection on its own, the same way the strategies use it | Expected; the page says so |
 | Big "value" such as Bayern draw +12.9% | The raw model gives 15.8% against an implied 10.9%. The backtest says such edges have lost money | Reality check now shown next to every price |
-| O/U and BTTS rows say "no Stake price" | The price refresh asks Stake only for the `winner` group | Next step: learn Stake's group name for totals/BTTS and add it to `stake.price_refresh_groups` |
+| O/U and BTTS rows say "no Stake price" | The price refresh asks Stake only for the `winner` group | The Odds API's market price is shown instead (paper only). For real bets: learn Stake's group name for totals/BTTS and add it to `stake.price_refresh_groups` |
 | Montpellier–Nantes: Stake 00:30, ours 18:30 | Our kickoff time (from a fixture source) disagrees with Stake's by 18 hours. The link is by date ±1 day, so it still linked | A real bet is blocked by the 3-hour kickoff check; the time source should be fixed |
 | Sources: "Coach histories 0", "ClubElo 0" | Coaches are queued behind the 2026/25 match details; ClubElo's site isn't answering | Filling as the collector works through the queue |
 | 700 matches on Stake, ~40 analysed | Only our 10 leagues are fetched and only linked upcoming ones are shown | By design |
