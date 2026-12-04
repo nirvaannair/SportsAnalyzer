@@ -3,7 +3,9 @@
 Everything about a provider (address, free-plan limits, budgets, seasons, league IDs, key
 names) comes from config/settings.toml under [collector.providers.*] and [[leagues]];
 this module only knows HOW to turn those settings into a queue of requests.
-Odds endpoints are never requested: the models must not learn from bookmaker odds.
+Odds endpoints are never requested for data: the models must not learn from bookmaker odds. The one
+exception is a provider marked `price_source` in settings (The Odds API): its prices go to odds_quotes as
+payouts and reference prices only, never into a model (backend/collector/odds_api.py).
 """
 
 from __future__ import annotations
@@ -156,20 +158,38 @@ def _clubelo_tasks() -> list[TaskSpec]:
     return [TaskSpec(snapshot["kind"], day, {}, f"{snapshot['label']} {day}", snapshot["priority"])]
 
 
+def _odds_api_tasks() -> list[TaskSpec]:
+    """Each league's upcoming matches (free). Price requests are queued by odds_api.plan_due, by kickoff."""
+    from backend.collector import odds_api
+
+    events = odds_api.settings()["events"]
+    names = {lg["code"]: lg["name"] for lg in cfg("leagues")}
+    return [TaskSpec(events["kind"], odds_api.events_endpoint(sport), {}, f"{events['label']}: {names[code]}",
+                     events["priority"]) for code, sport in odds_api.sport_keys().items()]
+
+
 _PLANNERS: dict[str, Callable[[], list[TaskSpec]]] = {
     "api_football": _api_football_tasks,
     "football_data_org": _football_data_tasks,
     "openligadb": _openligadb_tasks,
     "thesportsdb": _thesportsdb_tasks,
     "clubelo": _clubelo_tasks,
+    "odds_api": _odds_api_tasks,
 }
 # Only providers that are configured in settings are used.
 PROVIDERS: dict[str, Provider] = {name: Provider(name, planner) for name, planner in _PLANNERS.items()
                                   if name in cfg("collector.providers")}
 
 
-def check_endpoint(endpoint: str) -> None:
-    """The collector never asks for odds."""
+def is_price_source(provider: str | None) -> bool:
+    """Providers whose whole job is prices (settings `price_source`): stored as prices, never model inputs."""
+    return bool(provider and cfg(f"collector.providers.{provider}", {}).get("price_source"))
+
+
+def check_endpoint(endpoint: str, provider: str | None = None) -> None:
+    """The collector never asks a data provider for odds (only a price-source provider may)."""
     lowered = endpoint.lower()
+    if is_price_source(provider):
+        return
     if any(word in lowered for word in cfg("collector.forbidden_endpoint_words")):
         raise ValueError(f"Collector refuses odds endpoint {endpoint!r}")
