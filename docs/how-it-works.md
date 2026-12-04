@@ -237,7 +237,8 @@ A real order is only sent if all of these hold:
   places it with Stake's own learned bet request (`BetSlipFooter_SportBet`), from your session. The app never
   holds your password or token.
 - **Bettable checks** (`backend/execution/bettable.py`) pass when the slip is built and again just before sending:
-  - the outcome is active and its price was refreshed within 45 minutes;
+  - the outcome is open on Stake at its last refresh (no price-age limit since 2026-12-04: Stake bets at its own
+    current price);
   - Stake's kickoff is at least 10 minutes away and within 3 hours of ours;
   - it is the same league, with home-to-home and away-to-away names matching;
   - both teams are in a tracked division.
