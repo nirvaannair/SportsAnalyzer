@@ -18,7 +18,7 @@ data_sources = [
   { name = "openligadb", label = "OpenLigaDB", key_env = "" },
   { name = "clubelo", label = "ClubElo", key_env = "" },
   { name = "thesportsdb", label = "TheSportsDB", key_env = "THESPORTSDB_API_KEY" },
-  { name = "odds_api", label = "The Odds API", key_env = "ODDS_API_KEY" },
+  { name = "odds_api", label = "The Odds API", key_env = "THE_ODDS_API_KEY" },
   { name = "stake", label = "Stake", key_env = "STAKE_ACCESS_TOKEN" },
 ]
 
@@ -2052,6 +2052,17 @@ league_sd = 0.2                 # league offsets: where picks do better or worse
 p_clip = [0.01, 0.99]           # chances are kept inside this range on the logit scale
 cv_folds = 5                    # cross-validated check: matches split into this many groups
 cv_seed = 7
+
+# ---------------------------------------------------------------------------------------------
+# Edge reality check (backend/evaluation/edge_reality.py, Live analysis page)
+# ---------------------------------------------------------------------------------------------
+# What bets with a given claimed edge (model chance x price - 1) really did in the backtest, at closing
+# prices, for the strategies' default model. Shown next to every price on the Live analysis page.
+[edge_reality]
+bands = [-1.0, 0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5, 5.0]   # edge band edges
+price_range = [1.3, 6.0]        # only prices strategies can bet on (their usual min_price / max_price)
+min_bets = 100                  # a band needs this many backtest bets to be shown
+refresh_hours = 24              # recomputed by the automation cycle this often (and after a new backtest)
 
 # ---------------------------------------------------------------------------------------------
 # Pattern finder and corrector (backend/models/patterns.py, backend/patterns.py, Patterns page)

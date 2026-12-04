@@ -3,7 +3,7 @@ import {
   Activity, Brain, ChevronLeft, ChevronRight, Database, Gavel, Layers, Maximize2, Pause, Play, Scale, ScanSearch, Wallet,
 } from 'lucide-react'
 import { AnimatePresence, animate, motion } from 'motion/react'
-import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react'
 import { Guide } from '../components/Guide'
 import MatchAnalysisDialog from '../components/MatchAnalysis'
 import { Badge, Card, EmptyState, PageHeader } from '../components/ui'
@@ -291,7 +291,47 @@ function PriceRow({ s, match, i }: { s: LiveSelection; match: LiveMatch; i: numb
             animate={{ left: `${s.implied * 100}%`, opacity: 1 }} transition={{ delay: i * 0.1 + 0.3, duration: 0.6 }} title="Stake's implied chance" />
         )}
       </div>
+      {s.history && s.raw_edge != null && s.history.hit != null && s.history.mean_p != null && s.history.roi != null && (
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: i * 0.1 + 0.9 }}
+          className={`mt-0.5 text-[10px] ${s.history.roi >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+          Backtest: {s.history.n.toLocaleString()} bets where the model saw {s.raw_edge >= 0 ? '+' : ''}{pct(s.raw_edge, 0)} like here
+          ({pct(s.history.lo, 0)} to {pct(s.history.hi, 0)}) said {pct(s.history.mean_p, 0)}, won {pct(s.history.hit, 0)},
+          returned {s.history.roi >= 0 ? '+' : ''}{pct(s.history.roi, 1)}
+        </motion.div>
+      )}
     </motion.div>
+  )
+}
+
+function EdgeReality({ reality }: { reality: NonNullable<LiveView['edge_reality']> }) {
+  const shown = reality.bands.filter((b) => b.lo >= 0 && b.roi != null && b.n > 0)
+  return (
+    <div className="rounded-md border border-zinc-200 p-2 text-[11px] dark:border-zinc-800">
+      <div className="mb-1 font-medium">
+        Reality check: what bets at each claimed edge did in the backtest ({reality.n_matches.toLocaleString()} matches, closing prices)
+      </div>
+      <div className="grid grid-cols-[5.5rem_1fr_3.5rem] items-center gap-x-2 gap-y-0.5">
+        {shown.map((b, i) => (
+          <Fragment key={b.lo}>
+            <span className="tabular text-zinc-500">edge {pct(b.lo, 0)}–{b.hi >= 1 ? '+' : pct(b.hi, 0)}</span>
+            <div className="relative h-2 rounded-full bg-zinc-100 dark:bg-zinc-800">
+              <motion.div className={`absolute inset-y-0 rounded-full ${(b.roi ?? 0) >= 0 ? 'left-1/2 bg-emerald-500' : 'right-1/2 bg-rose-500'}`}
+                initial={{ width: 0 }} animate={{ width: `${Math.min(50, Math.abs(b.roi ?? 0) * 250)}%` }}
+                transition={{ delay: 0.2 + i * 0.08, duration: 0.5 }} />
+              <div className="absolute inset-y-0 left-1/2 w-px bg-zinc-400" />
+            </div>
+            <span className={`tabular text-right ${(b.roi ?? 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+              {(b.roi ?? 0) >= 0 ? '+' : ''}{pct(b.roi, 1)}
+            </span>
+          </Fragment>
+        ))}
+      </div>
+      <p className="mt-1 text-zinc-500">
+        {reality.any_profitable
+          ? 'At least one edge level made money in the backtest.'
+          : 'No edge level made money in the backtest: a bigger "edge" mostly meant the model was wrong, not the price. Treat "value" verdicts with care.'}
+      </p>
+    </div>
   )
 }
 
@@ -304,6 +344,7 @@ function PriceStep({ match, view }: { match: LiveMatch; view: LiveView }) {
         <span><i className="mr-1 inline-block h-2 w-0.5 bg-amber-500" />Stake's price as a chance</span>
       </div>
       {match.selections.map((s, i) => <PriceRow key={`${s.market}${s.selection}`} s={s} match={match} i={i} />)}
+      {view.edge_reality && view.edge_reality.bands.length > 0 && <EdgeReality reality={view.edge_reality} />}
       <p className="text-[11px] text-zinc-500">
         {view.correction.active
           ? `The correction learned from ${view.correction.picks} settled picks that the models' picks win less often than they say, so chances are pulled down before comparing with Stake. It is applied to each selection on its own, exactly as the strategies use it, so home / draw / away no longer add up to 100%.`
