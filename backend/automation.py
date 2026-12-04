@@ -8,6 +8,8 @@ sooner once training.retrain_after_new_results matches have finished since it (n
 Every cycle: forward test (mock bets on upcoming matches, settle finished ones, re-learn calibration),
 then refit the selected-pick correction from every settled pick and bet leg (backend/evaluation/picks.py).
 Every 15 minutes: keep the ESPN scraper going (backend/scraping/auto.py), if its switch is on.
+Every cycle: re-mine patterns in the betting model's mistakes when due (backend/patterns.py, own process);
+when a pattern run finishes, live predictions are refreshed so an adopted corrector is used at once.
 
 Nothing here can send a real bet by itself: real orders only go out through the Stake
 helper while Execution is ON on the Stake page, and within the .env caps.
@@ -124,6 +126,12 @@ async def forward_cycle() -> dict[str, Any]:
     return report
 
 
+async def patterns_cycle() -> dict[str, Any]:
+    from backend.patterns import cycle
+
+    return await cycle()
+
+
 async def scraper_cycle() -> dict[str, Any]:
     from backend.scraping.auto import cycle
 
@@ -140,6 +148,13 @@ async def loop() -> None:
     while True:
         now = datetime.now(UTC)
         try:
+            try:  # a finished pattern run may have changed the corrector: predict again with it
+                from backend.patterns import finished_since
+
+                if await finished_since(last_refresh):
+                    last_refresh = None
+            except Exception:
+                log.exception("pattern run check failed")
             if last_refresh is None or now - last_refresh >= timedelta(hours=cfg("automation.refresh_hours")):
                 state["last_refresh"] = {"at": now.isoformat(), **(await refresh_fixtures_and_predictions())}
                 last_refresh = now
@@ -160,6 +175,11 @@ async def loop() -> None:
             except Exception as exc:
                 log.exception("forward test cycle failed")
                 state["last_cycle"]["forward"] = f"error: {type(exc).__name__}: {exc}"
+            try:
+                state["last_cycle"].update(await patterns_cycle())
+            except Exception as exc:
+                log.exception("pattern cycle failed")
+                state["last_cycle"]["patterns"] = f"error: {type(exc).__name__}: {exc}"
             try:
                 state["last_cycle"].update(await scraper_cycle())
             except Exception as exc:  # the scraper must never stop betting automation

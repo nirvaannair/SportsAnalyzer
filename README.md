@@ -37,7 +37,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-04, Live analysis page and football-data.org put to use)
+## Project handover (last updated 2026-12-04, pattern finder: the models learn from their own mistakes)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -110,6 +110,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **Every leg's result** (ours from scores, Stake's from your bet lists, mismatches flagged), Results page, selected-pick correction used by strategies | ✅ (2026-12-03) | `backend/bet_results.py`, `backend/evaluation/picks.py`, Results page |
 | **Live analysis page**: animated walk-through of every Stake-linked upcoming match (data → reasons → models → correction vs Stake price → decision) | ✅ (2026-12-04) | `backend/api/routes_live.py`, `frontend/src/pages/LiveAnalysis.tsx` |
 | football-data.org match lists: fast final scores + Champions League "European games" input group | ✅ (2026-12-04) | `backend/collector/fdorg_matches.py` |
+| **Pattern finder + corrector**: segments where the betting model is wrong, confirmed out of time, corrector adopted per market only when it wins on held-out seasons; Patterns page | ✅ (2026-12-04; BTTS corrected, 0 patterns confirmed yet) | `backend/models/patterns.py`, `backend/patterns.py`, Patterns page |
 
 ### Known issues / gaps
 - Models are honest and calibrated but **weaker than the market**; the player layer and injuries are the plan to close the gap. Don't enable auto mode for real money until paper trading shows a calibrated, positive edge.
@@ -668,6 +669,64 @@ collects alongside the main one.
 Tests: `tests/test_europe_and_live.py` (parsing ignores odds, Europe features point-in-time and capped, group switch,
 collector kinds/refresh, provider names, plain-words labels for every input).
 
+### Pattern finder: the models learning from their own mistakes (2026-12-04)
+Owner's request: "make the ML models self improve over time by making a model which goes through all the matches and
+finds patterns". Built end to end; **Patterns** page (Analysis section) and a new step on Live analysis.
+
+**What it does** (`backend/models/patterns.py` = maths, no DB and no odds; `backend/patterns.py` = runs, storage, live):
+1. *Data:* every finished match the betting model (`ml_ensemble`, `patterns.model` empty = `strategies.default_model`)
+   predicted out of sample: its walk-forward backtest (each season predicted by models trained only on earlier
+   seasons) plus its locked forward-test predictions, joined to the point-in-time features. Never odds.
+2. *Segments:* 27 "facets" in `[[patterns.facets]]` (league, division, season stage, month, Elo gap, the model's own
+   favourite and confidence, rest and rest difference, Champions League games just before/after, promoted / relegated
+   sides, form, head to head, news mood, missing regulars, expected scoring, league scoring this season), each bin
+   alone and every pair of bins from two facets.
+3. *Tests:* per segment and selection (home / draw / away, over 2.5, both score): gap = happened − said, and
+   z = (Σy − Σp)/√Σp(1−p). **Benjamini–Hochberg** keeps the false discovery rate at `patterns.fdr` (5%) over all
+   tests; gaps under `min_gap` (2 points) are ignored; a pair must be `pair_min_extra` further off than each half.
+4. *Out of time:* found on the earlier seasons, a pattern is only **confirmed** if it still holds on the latest
+   `confirm_seasons` (2): same direction, BH at `confirm_fdr` among the found ones, and the shift learned on the earlier
+   seasons must lower log loss on the later ones.
+5. *Remembered:* tables `pattern_runs` (each run: counts, walk-forward test, decision with numbers, live corrector),
+   `patterns` (one row per pattern: first found / first confirmed, times found / confirmed, status confirmed →
+   candidate → faded / dropped, acted on), `pattern_findings` (each run's numbers per pattern). Migration
+   `f9b1d3e5a7c2`.
+6. *Corrector:* a small regularised softmax on the model's own log chances, η_k = s·log p_k + c_k + Σ w_j·[pattern j],
+   with priors s≈1, c≈0, w≈0 (`patterns.corrector`), so with no evidence it changes nothing. **Tested walk-forward**
+   on the latest `eval_seasons` (3): for each season, patterns mined and corrector fitted on earlier seasons only,
+   then scored on that season. **Adopted per market** only if held-out log loss drops by `adopt.min_gain` (0.0003),
+   calibration error gets no worse and it is better in at least 2 of the 3 seasons. Every decision is stored with
+   its numbers (Patterns page "Does the corrector beat the model as it is?" and run history).
+7. *Live:* `apply_live` (called by `ml_live_predictions` and at the end of training) changes the betting model's
+   live chances **only in adopted markets** and records, per upcoming match, the raw and corrected chances and the
+   patterns that apply with their effect in points (`app_settings.pattern_live`). The forward test keeps the
+   pre-corrector chance (`raw.pattern_raw`) so later runs learn from the model itself.
+8. *Feature search:* when a confirmed pattern rests on an input group the live models don't use, it is proposed
+   (`app_settings.pattern_proposals`) and the next training's auto-selection tests it. New candidate group
+   **`context`** ("Season context": `home/away_promoted`, `home/away_relegated`, `league_goals_season`; built in
+   `features._season_context`, point-in-time) is only tested when proposed (`patterns.proposal_groups`).
+9. *Runs by itself:* at the end of every training run (inside it, `training._patterns`), and from the automation
+   loop at least daily or after `remine_after_new_results` (50) newly settled forward matches
+   (`python -m backend.patterns --run-id N`, log in `data/patterns/`); when a run finishes the loop refreshes live
+   predictions at once. Patterns page "Run now" starts one by hand (about 5 min: the feature build takes ~4).
+
+**First real run (#1, 2026-12-04, 32,008 matches 2018/19–2026/27):** 9,430 segment tests on 2018/19–2024/25,
+**33 patterns found, 0 confirmed** on 2025/26–2026/27. The strongest found ones were Over 2.5 under-rated late in the
+season and in May (said 48%, happened 53%), promoted home sides over-rated early in the season, 2. Bundesliga goals
+under-rated; none held up on the later seasons (the "fix" learned earlier hurt log loss there), so the ensemble already
+handles them or they were chance. **Walk-forward corrector test** (8,886 held-out matches, 3 seasons):
+- 1X2: 1.01651 → 1.01664 (worse), better in 1 of 3 seasons → **not adopted**;
+- Over/Under 2.5: 0.68346 → 0.68321 (−0.00025, bar 0.0003), calibration error 2.2% → 1.6% → **not adopted** (close);
+- BTTS: 0.68699 → 0.68654 (−0.00045), calibration error 2.1% → 1.5%, better in 3 of 3 → **adopted**.
+
+With no confirmed pattern, the adopted BTTS correction is the corrector's overall recalibration (the ensemble's BTTS
+chances were slightly too flat), not a segment effect. Small, honest gain; it does not close the gap to the market.
+
+Tests: `tests/test_patterns.py` (BH, planted pattern found and confirmed / not confirmed when it disappears, pairs
+must beat halves, corrector ≈ identity on a calibrated model and learns a planted shift, walk-forward only uses
+earlier seasons, adoption rules, prices refused, season-context features point-in-time, context group only tested
+when proposed).
+
 ### Next steps (in order)
 0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.6**, loaded from
    `C:\Users\Nirvaan\Desktop\SportsAnalyzer\extension`) and keep a logged-in Stake tab open. Until then, Stake
@@ -675,6 +734,9 @@ collector kinds/refresh, provider names, plain-words labels for every input).
    mode switched on (strategy 6 is ready but still off/paper; that switch is the owner's).
 1. Nothing to do by hand: the weekly retrain re-tests players, injuries, team stats and (new) European games as
    their data grows (lineups now 27k matches).
+1. **Patterns page:** check after each weekly retrain whether anything gets confirmed and whether Over/Under 2.5
+   crosses the adoption bar. Optional next upgrades: hyper-parameter search (Optuna) inside the weekly retrain, and
+   per-league corrector intercepts. The pattern runs only see `ml_ensemble`; set `patterns.model` to check another.
 1. **Stake prices for Over/Under 2.5 and BTTS:** the helper only refreshes the `winner` group, so 4 of the 7
    selections almost never have a Stake price. Find Stake's group name for totals / both teams to score (Learn mode on
    a match page; `FixturePage_SlugFixture` uses `main`) and add it to `stake.price_refresh_groups`. Watch the Forward test page: calibration kicks in after 200 settled matches per model.
@@ -708,7 +770,7 @@ Python 3.12 (`.venv`), FastAPI + uvicorn, SQLAlchemy 2 (async with asyncpg; psyc
 4. For Stake: Chrome with the **SportsAnalyzer Stake Helper** extension loaded from `extension/` and a logged-in stake.com tab.
 
 ### Dashboard pages
-Live analysis (animated walk-through of the analysis of every Stake-linked match) · Players (impact ratings, squads, best XI) · Team news (7-day mood, scored headlines, injuries) · Training (start/stop runs, live loss curve per season fold, global-vs-league table, backtest scores) · Data sources (collector switches, budgets, quota meters, queue) · Overview (top row: live Stake balance, money on Stake now with payout if all win, bets sent by the system today versus caps, strategies on; System card: helper, execution, learned requests, automation, predictions, scraper; In-play payout card; strategy controls: on/off, paper/approve/auto, reinvest %, settings incl. confidence band and multi legs) · Bet ledger (each leg's result) · Results (legs won/lost by model, strategy, market, league, price; the selected-pick correction) · Matches (model probabilities vs prices) · Stake (helper, balance, switches, learned requests, approvals, Your Stake bets + cash-out, outcomes) · Models (backtest metrics, calibration, simulated bets) · Data sources · Scraper (runs, live log, items) · Identity review. Pages marked P2–P4 in the sidebar are not built yet.
+Live analysis (animated walk-through of the analysis of every Stake-linked match, incl. the patterns that apply) · Patterns (what the pattern finder found, confirmed and adopted, with the held-out numbers) · Players (impact ratings, squads, best XI) · Team news (7-day mood, scored headlines, injuries) · Training (start/stop runs, live loss curve per season fold, global-vs-league table, backtest scores) · Data sources (collector switches, budgets, quota meters, queue) · Overview (top row: live Stake balance, money on Stake now with payout if all win, bets sent by the system today versus caps, strategies on; System card: helper, execution, learned requests, automation, predictions, scraper; In-play payout card; strategy controls: on/off, paper/approve/auto, reinvest %, settings incl. confidence band and multi legs) · Bet ledger (each leg's result) · Results (legs won/lost by model, strategy, market, league, price; the selected-pick correction) · Matches (model probabilities vs prices) · Stake (helper, balance, switches, learned requests, approvals, Your Stake bets + cash-out, outcomes) · Models (backtest metrics, calibration, simulated bets) · Data sources · Scraper (runs, live log, items) · Identity review. Pages marked P2–P4 in the sidebar are not built yet.
 
 ---
 
@@ -727,7 +789,7 @@ Every time (one terminal each for the API and the dashboard):
 
 ```powershell
 docker compose up -d --wait db                                    # Postgres 17 on localhost:5433
-.\.venv\Scripts\alembic.exe upgrade head                          # apply database migrations
+.\.venv\Scripts\alembic.exe upgrade heads                         # apply database migrations
 .\.venv\Scripts\uvicorn.exe backend.api.main:app --reload --port 8000   # API on :8000
 npm --prefix frontend run dev                                     # dashboard on http://localhost:5173
 ```

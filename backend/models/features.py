@@ -24,6 +24,9 @@ from backend.models.players import NEWS_PLAYER_FEATURES, PLAYER_FEATURES, player
 _TEAM_STATS = ("gf", "ga", "sf", "sa", "stf", "sta", "cf", "ca", "pts")
 # European matches (football-data.org: Champions League): fixture congestion and cross-league form
 EUROPE_FEATURES: tuple[str, ...] = ("eu_days_since", "eu_days_until", "eu_n_recent", "eu_pts_recent", "eu_gd_recent")
+# Season context (candidate inputs proposed by the pattern finder, backend/models/patterns.py): whether the
+# team came up or went down at the end of last season. Known before the season starts.
+CONTEXT_SIDE_FEATURES: tuple[str, ...] = ("promoted", "relegated")
 SIDE_FEATURES: tuple[str, ...] = (
     *(f"{stat}_l{w}" for w in cfg("features.form_windows") for stat in _TEAM_STATS),
     *(f"{stat}_ewm" for stat in ("gf", "ga", "stf", "sta", "pts")),
@@ -43,6 +46,8 @@ SIDE_FEATURES: tuple[str, ...] = (
     *(f"injured_{kind}" for kind in cfg("features.injury_types")),
     # European matches (football-data.org: Champions League): fixture congestion and cross-league form
     *EUROPE_FEATURES,
+    # season context: promoted / relegated last summer
+    *CONTEXT_SIDE_FEATURES,
 )
 NEWS_FEATURES: tuple[str, ...] = ("news_n7", "news_sentiment7", "news_injury7")
 NEWS_GROUP_FEATURES: tuple[str, ...] = (*NEWS_FEATURES, *NEWS_PLAYER_FEATURES)
@@ -56,6 +61,7 @@ FEATURE_GROUPS: dict[str, tuple[str, ...]] = {
     "team_stats": tuple(f"{side}_{f}" for side in ("home", "away") for f in TEAM_STAT_FEATURES),
     "injuries": tuple(f"{side}_injured_{kind}" for side in ("home", "away") for kind in cfg("features.injury_types")),
     "europe": tuple(f"{side}_{f}" for side in ("home", "away") for f in EUROPE_FEATURES),
+    "context": (*(f"{side}_{f}" for side in ("home", "away") for f in CONTEXT_SIDE_FEATURES), "league_goals_season"),
 }
 
 
@@ -142,6 +148,40 @@ def _europe_features(matches: pd.DataFrame, europe: pd.DataFrame) -> pd.DataFram
     return pd.DataFrame(out).reindex(columns=columns)
 
 
+def _season_context(matches: pd.DataFrame) -> pd.DataFrame:
+    """Per side: promoted / relegated at the end of last season (1/0), and the league's goals per game so
+    far this season (matches on earlier days only; NaN until features.league_goals_min_matches are in).
+
+    A team's division in a season is the tier it played most matches in. A team without a previous season
+    in our data (but not in our first season) came up from a division we don't track: promoted.
+    """
+    teams = pd.concat([matches[["season", "tier", "home_id"]].rename(columns={"home_id": "team"}),
+                       matches[["season", "tier", "away_id"]].rename(columns={"away_id": "team"})])
+    tier = teams.groupby(["team", "season"])["tier"].agg(lambda t: t.mode().iloc[0]).astype(float)
+    first = matches["season"].min()
+    out = matches[["match_id"]].copy()
+    for side in ("home", "away"):
+        key = pd.MultiIndex.from_arrays([matches[f"{side}_id"], matches["season"]])
+        prev = pd.MultiIndex.from_arrays([matches[f"{side}_id"], matches["season"] - 1])
+        now, before = tier.reindex(key).to_numpy(), tier.reindex(prev).to_numpy()
+        known = (matches["season"] > first).to_numpy()
+        out[f"{side}_promoted"] = np.where(known, np.where(np.isnan(before), 1.0, (before > now).astype(float)), np.nan)
+        out[f"{side}_relegated"] = np.where(known, np.where(np.isnan(before), 0.0, (before < now).astype(float)), np.nan)
+    # League scoring level this season, from matches played on earlier days only.
+    done = matches[(matches["status"] == "finished") & matches["home_goals"].notna() & matches["away_goals"].notna()]
+    daily = (done.assign(goals=done["home_goals"].astype(float) + done["away_goals"].astype(float))
+             .groupby(["league", "season", "date"])["goals"].agg(["sum", "count"]).reset_index()
+             .sort_values(["league", "season", "date"]))
+    grouped = daily.groupby(["league", "season"])
+    daily["goals"], daily["n"] = grouped["sum"].cumsum(), grouped["count"].cumsum()  # up to and including that day
+    lookup = matches[["match_id", "league", "season", "date"]].sort_values("date")
+    merged = pd.merge_asof(lookup, daily[["league", "season", "date", "goals", "n"]].sort_values("date"),
+                           on="date", by=["league", "season"], allow_exact_matches=False)  # strictly earlier days
+    rate = (merged["goals"] / merged["n"]).where(merged["n"] >= cfg("features.league_goals_min_matches"))
+    return out.merge(pd.DataFrame({"match_id": merged["match_id"].to_numpy(), "league_goals_season": rate.to_numpy()}),
+                     on="match_id", how="left")
+
+
 def _news_features(matches: pd.DataFrame, news: pd.DataFrame, days: int | None = None) -> pd.DataFrame:
     """Per team, news published in the `days` before the match day (strictly before it): volume, mood and
     injury stories. The mood is balanced across sources (backend/scraping/news_mood.py), the same way the
@@ -182,6 +222,7 @@ MATCH_FEATURES: tuple[str, ...] = (
     "elo_diff", "tier", "season_progress", "month", "league_code",
     "rating_xg_home", "rating_xg_away", "rating_sot_home", "rating_sot_away",
     "h2h_n", "h2h_gd", "h2h_goals",
+    "league_goals_season",  # season context group: the league's goals per game so far this season
 )
 FEATURE_COLUMNS: tuple[str, ...] = (
     *(f"home_{f}" for f in SIDE_FEATURES),
@@ -360,6 +401,7 @@ def build_features(matches: pd.DataFrame, lineups: pd.DataFrame | None = None,
                 columns=[f"{side}_id"]), on="match_id", how="left")
     if europe is not None and not europe.empty:
         out = out.merge(_europe_features(matches, europe), on="match_id", how="left")
+    out = out.merge(_season_context(matches), on="match_id", how="left")
     optional = [c for group in FEATURE_GROUPS.values() for c in group]
     missing = [c for c in optional if c not in out]
     if missing:  # add all absent groups at once (one concat, not many inserts)

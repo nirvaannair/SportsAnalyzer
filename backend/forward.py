@@ -164,6 +164,9 @@ async def snapshot(session: AsyncSession, now: datetime | None = None) -> dict[s
     now = now or datetime.now(UTC)
     wanted = set(cfg("forward.models"))
     calib = await calibrations(session)
+    from backend.patterns import live_record
+
+    corrected = await live_record(session)  # the pattern corrector's input (the model's own chances), per match
     rows = (await session.execute(
         select(ModelRun.model, Prediction, Match)
         .join(ModelRun, ModelRun.id == Prediction.run_id)
@@ -197,6 +200,9 @@ async def snapshot(session: AsyncSession, now: datetime | None = None) -> dict[s
         values = {"p_home": pred.p_home, "p_draw": pred.p_draw, "p_away": pred.p_away,
                   "p_over25": pred.p_over25, "p_btts": pred.p_btts, "kickoff_at": kickoff, "updated_at": now,
                   "raw": {"p_home": float(raw[0]), "p_draw": float(raw[1]), "p_away": float(raw[2]), "temperature": t}}
+        before = (corrected.get("matches") or {}).get(str(match.id)) if model == corrected.get("model") else None
+        if before and corrected.get("adopted"):
+            values["raw"]["pattern_raw"] = before["raw"]  # what the model said before the pattern corrector
         if current:
             for k, v in values.items():
                 setattr(current, k, v)

@@ -1,21 +1,22 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Activity, Brain, ChevronLeft, ChevronRight, Database, Gavel, Layers, Maximize2, Pause, Play, Scale, Wallet,
+  Activity, Brain, ChevronLeft, ChevronRight, Database, Gavel, Layers, Maximize2, Pause, Play, Scale, ScanSearch, Wallet,
 } from 'lucide-react'
 import { AnimatePresence, animate, motion } from 'motion/react'
 import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react'
 import { Guide } from '../components/Guide'
 import MatchAnalysisDialog from '../components/MatchAnalysis'
 import { Badge, Card, EmptyState, PageHeader } from '../components/ui'
-import { api, type LiveExplain, type LiveInput, type LiveMatch, type LiveSelection, type LiveView } from '../lib/api'
+import { api, type LiveExplain, type LiveInput, type LiveMatch, type LiveSelection, type LiveView, type PatternProbs } from '../lib/api'
 import { modelLabel } from '../lib/models'
 import { setting } from '../lib/settings'
 
-// The five steps of the walk-through, in the order the system works.
+// The six steps of the walk-through, in the order the system works.
 const STEPS: { title: string; icon: ComponentType<{ className?: string }>; blurb: string }[] = [
   { title: 'Data', icon: Database, blurb: 'What the inputs are made of' },
   { title: 'Reasons', icon: Layers, blurb: 'Strongest inputs for this match' },
   { title: 'Models', icon: Brain, blurb: 'Every model\'s chances' },
+  { title: 'Patterns', icon: ScanSearch, blurb: 'What past mistakes say' },
   { title: 'Price', icon: Scale, blurb: 'Corrected chance vs Stake' },
   { title: 'Decision', icon: Gavel, blurb: 'Value, and what the strategies did' },
 ]
@@ -210,7 +211,60 @@ function ModelsStep({ match, defaultModel }: { match: LiveMatch; defaultModel: s
   )
 }
 
-// --------------------------------------------------------------------------- step 4: chance vs price
+// --------------------------------------------------------------------------- step 4: patterns in past mistakes
+
+const PATTERN_ROWS: { key: keyof PatternProbs; market: '1x2' | 'ou25' | 'btts'; label: (m: LiveMatch) => string }[] = [
+  { key: 'p_home', market: '1x2', label: (m) => `${m.home} to win` }, { key: 'p_draw', market: '1x2', label: () => 'Draw' },
+  { key: 'p_away', market: '1x2', label: (m) => `${m.away} to win` }, { key: 'p_over25', market: 'ou25', label: () => 'Over 2.5 goals' },
+  { key: 'p_btts', market: 'btts', label: () => 'Both teams score' },
+]
+
+function PatternsStep({ match }: { match: LiveMatch }) {
+  const info = match.patterns
+  if (!info) return <div className="text-xs text-zinc-500">No pattern run covers this match yet (they run after each training run and daily; see the Patterns page).</div>
+  const adopted = new Set(info.adopted)
+  return (
+    <div className="space-y-2.5">
+      <div className="space-y-1">
+        {PATTERN_ROWS.map((r, i) => {
+          const before = info.raw[r.key]
+          const after = info.corrected[r.key]
+          const used = adopted.has(r.market)
+          const moved = Math.abs(after - before) >= 0.0005
+          return (
+            <motion.div key={r.key} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: i * 0.07 }}
+              className="grid grid-cols-[1fr_auto] items-center gap-2 text-xs">
+              <span className="truncate">{r.label(match)}</span>
+              <span className={`tabular ${used ? '' : 'text-zinc-500'}`}>
+                {pct(before)}{moved && <> → <b className={after > before ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}>{pct(after)}</b></>}
+                <span className="ml-1.5 text-[10px] text-zinc-500">{moved ? (used ? 'applied' : 'would be (not adopted)') : 'unchanged'}</span>
+              </span>
+            </motion.div>
+          )
+        })}
+      </div>
+      {info.items.length > 0 ? (
+        <ul className="space-y-1.5 border-t border-zinc-100 pt-2 dark:border-zinc-800">
+          {info.items.slice(0, 4).map((p, i) => (
+            <motion.li key={p.key} initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.4 + i * 0.1 }} className="text-[11px]">
+              <span className={`tabular mr-1 font-semibold ${p.effect >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+                {p.effect >= 0 ? '+' : '−'}{Math.abs(p.effect * 100).toFixed(1)} pts
+              </span>
+              <span className="text-zinc-600 dark:text-zinc-300">{p.text}</span>
+              {!p.applied && <span className="text-zinc-400"> (not applied)</span>}
+            </motion.li>
+          ))}
+        </ul>
+      ) : (
+        <p className="border-t border-zinc-100 pt-2 text-[11px] text-zinc-500 dark:border-zinc-800">
+          No confirmed pattern applies to this match. Any change above is the corrector's overall calibration, learned on earlier seasons.
+        </p>
+      )}
+    </div>
+  )
+}
+
+// --------------------------------------------------------------------------- step 5: chance vs price
 
 function PriceRow({ s, match, i }: { s: LiveSelection; match: LiveMatch; i: number }) {
   return (
@@ -259,7 +313,7 @@ function PriceStep({ match, view }: { match: LiveMatch; view: LiveView }) {
   )
 }
 
-// --------------------------------------------------------------------------- step 5: decision
+// --------------------------------------------------------------------------- step 6: decision
 
 function DecisionStep({ match, view, replay }: { match: LiveMatch; view: LiveView; replay: unknown }) {
   const priced = match.selections.filter((s) => s.edge != null).sort((a, b) => (b.edge ?? 0) - (a.edge ?? 0))
@@ -415,8 +469,9 @@ export default function LiveAnalysis() {
     { title: '1. Data', body: 'How much of the XGBoost model\'s reasoning for this match comes from each kind of data (form, strength ratings, news, European games...). Computed with XGBoost\'s own feature contributions (SHAP values), not guessed.' },
     { title: '2. Reasons', body: 'The single inputs that moved this prediction most. A blue bar pushes towards a home win, a purple bar towards an away win. The number on the right is the input\'s value.' },
     { title: '3. Models', body: 'Every model\'s home / draw / away chances. ★ is the model the strategies bet with (ML ensemble = average of XGBoost auto and neural net auto). None of them ever sees bookmaker odds.' },
-    { title: '4. Price', body: 'The light bar is the model\'s own chance; the solid bar is the chance after the selected-pick correction (learned from settled picks); the amber line is Stake\'s price turned into a chance. Value only exists where the solid bar ends right of the amber line.' },
-    { title: '5. Decision', body: 'Value = chance × price − 1. A pick needs at least the value bar to count; each strategy then applies its own limits (markets, odds range, stake, open bets, only-very-sure mode above ₹5,000).' },
+    { title: '4. Patterns', body: 'Kinds of match where the betting model has been systematically wrong in past seasons and still was in the latest ones (Patterns page). Each line says how much a pattern moves this match\'s chance. A small corrector learned from them is only applied in a market where it beat the model on held-out seasons; elsewhere the change is shown but not used.' },
+    { title: '5. Price', body: 'The light bar is the model\'s own chance; the solid bar is the chance after the selected-pick correction (learned from settled picks); the amber line is Stake\'s price turned into a chance. Value only exists where the solid bar ends right of the amber line.' },
+    { title: '6. Decision', body: 'Value = chance × price − 1. A pick needs at least the value bar to count; each strategy then applies its own limits (markets, odds range, stake, open bets, only-very-sure mode above ₹5,000).' },
   ]
 
   return (
@@ -467,12 +522,16 @@ export default function LiveAnalysis() {
                     <StepPanel index={0} step={step} title="What the prediction is based on"><DataStep explain={explain.data} /></StepPanel>
                     <StepPanel index={1} step={step} title="Strongest reasons (home vs away)"><ReasonsStep explain={explain.data} match={match} /></StepPanel>
                     <StepPanel index={2} step={step} title="Every model's chances"><ModelsStep match={match} defaultModel={view.default_model} /></StepPanel>
-                    <StepPanel index={3} step={step} title="Chance vs Stake's price"><PriceStep match={match} view={view} /></StepPanel>
+                    <StepPanel index={3} step={step} title="Patterns in past mistakes"
+                      aside={match.patterns?.adopted.length ? <Badge tone="accent">corrector on</Badge> : <Badge>shown only</Badge>}>
+                      <PatternsStep match={match} />
+                    </StepPanel>
+                    <StepPanel index={4} step={step} title="Chance vs Stake's price"><PriceStep match={match} view={view} /></StepPanel>
+                    <StepPanel index={5} step={step} title="Decision"
+                      aside={match.best && <Badge tone={(match.best.edge ?? 0) >= view.value_edge ? 'accent' : 'neutral'}>{(match.best.edge ?? 0) >= view.value_edge ? 'value found' : 'no value'}</Badge>}>
+                      <DecisionStep match={match} view={view} replay={cycle} />
+                    </StepPanel>
                   </div>
-                  <StepPanel index={4} step={step} title="Decision"
-                    aside={match.best && <Badge tone={(match.best.edge ?? 0) >= view.value_edge ? 'accent' : 'neutral'}>{(match.best.edge ?? 0) >= view.value_edge ? 'value found' : 'no value'}</Badge>}>
-                    <DecisionStep match={match} view={view} replay={cycle} />
-                  </StepPanel>
                   {explain.error && <p className="text-xs text-amber-600">Reasons unavailable: {(explain.error as Error).message}</p>}
                 </motion.div>
               </AnimatePresence>
