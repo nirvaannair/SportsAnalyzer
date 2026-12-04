@@ -3,8 +3,8 @@ helper sends a real bet (an order approved earlier may have gone stale).
 
 A leg is bettable only if all of these hold:
   * it is a real match: never Stake's simulated / virtual football (SRL leagues, stake.simulated_markers);
-  * the outcome is open on Stake (active) and its price was refreshed recently (real money:
-    strategies.real.price_max_age_minutes, i.e. a couple of the helper's price refreshes);
+  * the outcome is open on Stake (active) at its last refresh, and, if strategies.real.price_max_age_minutes is
+    set (0 = no limit, the default), its price was refreshed that recently;
   * Stake's fixture hasn't kicked off (strategies.min_minutes_before_kickoff) and starts when our match does
     (strategies.real.kickoff_tolerance_minutes; same day when we don't know our kick-off time);
   * it is the same fixture: same league, and Stake's home and away teams match ours by name, home to home
@@ -60,13 +60,13 @@ class LegRow:
     fixture_country: str | None = None
 
 
-def leg_problem(row: LegRow, now: datetime, max_age: timedelta, divisions: dict[int, Division]) -> str | None:
+def leg_problem(row: LegRow, now: datetime, max_age: timedelta | None, divisions: dict[int, Division]) -> str | None:
     """Why this Stake price must not be bet, or None if it is fine."""
     if is_simulated(row.fixture_name, row.fixture_tournament, row.fixture_country, row.stake_home, row.stake_away):
         return SIMULATED
     if not row.active or not row.price:
         return "market closed or suspended on Stake"
-    if row.seen_at < now - max_age:
+    if max_age is not None and row.seen_at < now - max_age:
         return "Stake price not refreshed recently"
     if row.fixture_start is None:
         return "Stake kick-off unknown"
@@ -116,9 +116,12 @@ async def leg_rows(session: AsyncSession, *, match_ids: list[int] | None = None,
             for o, f, m, code, h, a in rows]
 
 
-def max_age(real: bool) -> timedelta:
-    return (timedelta(minutes=cfg("strategies.real.price_max_age_minutes")) if real
-            else timedelta(hours=cfg("strategies.stake_price_max_age_hours")))
+def max_age(real: bool) -> timedelta | None:
+    """How old a Stake price may be; None = no limit (real money with price_max_age_minutes = 0)."""
+    if real:
+        minutes = cfg("strategies.real.price_max_age_minutes")
+        return timedelta(minutes=minutes) if minutes else None
+    return timedelta(hours=cfg("strategies.stake_price_max_age_hours"))
 
 
 async def bettable_legs(session: AsyncSession, match_ids: list[int], real: bool,

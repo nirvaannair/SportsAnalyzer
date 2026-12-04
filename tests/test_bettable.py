@@ -27,7 +27,11 @@ def test_a_good_leg_passes() -> None:
 def test_closed_stale_or_started_markets_are_refused() -> None:
     assert "closed" in problem(active=False)
     assert "closed" in problem(price=None)
-    assert "refreshed" in problem(seen_at=NOW - timedelta(hours=2))
+    # Real money has no price-age limit by default (price_max_age_minutes = 0): Stake bets at its own price.
+    assert max_age(True) is None and problem(seen_at=NOW - timedelta(days=3)) is None
+    # With a limit set, an old price is refused.
+    stale = leg_problem(replace(GOOD, seen_at=NOW - timedelta(hours=2)), NOW, timedelta(minutes=45), DIVISIONS)
+    assert stale is not None and "refreshed" in stale
     assert "kicked off" in problem(fixture_start=NOW + timedelta(minutes=2), match_kickoff=NOW + timedelta(minutes=2))
     assert "no longer upcoming" in problem(match_status="finished")
 

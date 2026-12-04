@@ -124,7 +124,7 @@ async def stake_funnel(session: AsyncSession, now: datetime) -> dict[str, Any]:
             "newest_minutes": min(ages) if ages else None,
             "median_minutes": round(statistics.median(ages), 1) if ages else None,
             "oldest_minutes": max(ages) if ages else None,
-            "fresh_real": sum(1 for a in ages if a <= real_limit),
+            "fresh_real": sum(1 for a in ages if not real_limit or a <= real_limit),
             "fresh_paper": sum(1 for a in ages if a <= paper_limit),
             "real_limit_minutes": real_limit, "paper_limit_minutes": paper_limit,
             "markets": dict(markets),
@@ -241,8 +241,8 @@ def _checks(c: Candidate, s: Strategy, leg_edge: float, real: bool, row: dict[st
         out.append(f"Real match in {row['league_name']}, linked to Stake's “{row['stake_name']}”")
         limit = cfg("strategies.real.price_max_age_minutes") if real else cfg("strategies.stake_price_max_age_hours") * 60
         age = row["price_age_minutes"]
-        out.append(f"Stake price {c.price:.2f}, open and refreshed {age:.0f} min ago (limit {limit:g} min)"
-                   if age is not None else f"Stake price {c.price:.2f}, open")
+        out.append(f"Stake price {c.price:.2f}, open, refreshed {age:.0f} min ago"
+                   + (f" (limit {limit:g} min)" if limit else "") if age is not None else f"Stake price {c.price:.2f}, open")
     else:
         out.append(f"Market-average price {c.price:.2f} (paper only: this can't be bet on Stake)")
     moved = abs(row["p_raw"] - c.p) >= 0.0005
@@ -350,14 +350,17 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
     priced_rows = [r for r in trace if r["stage"] == "priced"]
     on_stake = [r for r in priced_rows if r["candidate"].price_source == "stake"]
     analysed = set(gathered.get("match_ids") or [])
+    real_age = cfg("strategies.real.price_max_age_minutes")
     predicted = linked_ids & analysed
     funnel = [
         {"key": "predicted", "label": f"Predicted by {s.model} (next {cfg('strategies.lookahead_days')} days)",
          "count": len(predicted),
          "note": f"{len(linked_ids) - len(predicted)} linked matches are outside the window, kick off within "
                  f"{cfg('strategies.min_minutes_before_kickoff')} min or aren't in its leagues"},
-        {"key": "priced", "label": "With a fresh, open Stake price", "count": len({r["match_id"] for r in on_stake}),
-         "note": f"Stake prices must be under {cfg('strategies.real.price_max_age_minutes')} min old"
+        {"key": "priced", "label": "With an open Stake price" if real and not real_age else "With a fresh, open Stake price",
+         "count": len({r["match_id"] for r in on_stake}),
+         "note": (f"Stake prices must be under {real_age} min old" if real_age
+                  else "the market must be open on Stake; Stake bets at its own current price")
                  if real else f"paper: Stake prices under {cfg('strategies.stake_price_max_age_hours')} h old"},
         {"key": "value", "label": "With value after the pick correction",
          "count": len({r["match_id"] for r in on_stake if r["candidate"].edge >= leg_edge}),
