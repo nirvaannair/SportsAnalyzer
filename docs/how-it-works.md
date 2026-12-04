@@ -204,6 +204,12 @@ animates:
      chances, and Stake prices (for paper, the market average when Stake has none).
    - Singles: the best-value picks above `min_edge`. Multis: a search for the slip closest to the target odds
      (e.g. 15.0 for Compounder) where the whole slip still has `min_edge` value, legs from different matches.
+   - **Simple setup** (`pick_by = "chance"`, the default way to set a strategy up since 2026-12-04): you give the
+     total odds you want (or a number of matches), the stake per slip and slips per day. `best_chance_multi`
+     searches every combination (one pick per match, any market, each priced within the strategy's odds per match)
+     for the slip whose odds land between the target and 25% above it with the **highest chance of winning** by the
+     model, so it decides by itself between, say, 6 matches at 1.5 and 3 at 2.2. With a number of matches it takes
+     the likeliest pick of each match. No value rule. Each slip uses matches not already on an open slip.
    - Stake size: flat, Kelly or compounding from the strategy's pot (`reinvest_pct` of each win goes back in).
    - Mode decides what happens next. **Paper** only records it. **Approve** creates a Stake order that waits for
      your click. **Auto** creates an already-approved order.

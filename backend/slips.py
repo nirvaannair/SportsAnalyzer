@@ -44,7 +44,7 @@ from backend.database.models import (
 )
 from backend.execution.stake_parse import is_simulated
 from backend.strategies.core import Candidate, best_per_market
-from backend.strategies.engine import REAL_MODES, plan, sure_note
+from backend.strategies.engine import REAL_MODES, plan, sure_note, target_window
 
 SELECTION_LABEL = {("1x2", "home"): "{home} to win", ("1x2", "draw"): "Draw", ("1x2", "away"): "{away} to win",
                    ("ou25", "over"): "Over 2.5 goals", ("ou25", "under"): "Under 2.5 goals",
@@ -188,6 +188,11 @@ def _not_chosen_reason(s: Strategy, planned: dict[str, Any], c: Candidate, chose
             return notes[0] if notes else "no slip could be built"
         if any(x.match_id == c.match_id for x in chosen):
             return "another selection on the same match is in the slip (one leg per match)"
+        if s.pick_by == "chance":
+            if s.target_odds:
+                return (f"not part of the likeliest slip reaching {s.target_odds:g} odds "
+                        f"(other picks give the slip a better chance)")
+            return f"the {s.multi_legs} likeliest picks were chosen"
         if s.target_odds:
             return f"not part of the best slip near {s.target_odds:g} odds (highest chance x odds wins)"
         return f"the {s.multi_legs} legs with more value were chosen"
@@ -244,7 +249,10 @@ def _checks(c: Candidate, s: Strategy, leg_edge: float, real: bool, row: dict[st
     out.append(f"{s.model}: {row['p_raw']:.0%} → {c.p:.0%} after the pick correction" if moved
                else f"{s.model}: {c.p:.0%} (the pick correction left it unchanged)")
     out[-1] += f"; Stake's price says {1 / c.price:.0%}"
-    out.append(f"Value {c.edge:+.1%} (each {'leg' if s.bet_style == 'multi' else 'bet'} needs {leg_edge:.0%}+)")
+    if s.pick_by == "chance":
+        out.append(f"Value {c.edge:+.1%} (not required: this strategy picks the best chance for the odds)")
+    else:
+        out.append(f"Value {c.edge:+.1%} (each {'leg' if s.bet_style == 'multi' else 'bet'} needs {leg_edge:.0%}+)")
     if s.min_prob > 0 or s.max_prob < 1:
         out.append(f"Chance inside the {s.min_prob:.0%}–{s.max_prob:.0%} band")
     out.append(f"Odds inside {s.min_price:g}–{s.max_price:g}")
@@ -353,7 +361,11 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
                  if real else f"paper: Stake prices under {cfg('strategies.stake_price_max_age_hours')} h old"},
         {"key": "value", "label": "With value after the pick correction",
          "count": len({r["match_id"] for r in on_stake if r["candidate"].edge >= leg_edge}),
-         "note": f"chance x price - 1 of at least {leg_edge:.0%} on some selection"},
+         "note": f"chance x price - 1 of at least {leg_edge:.0%} on some selection"}
+        if s.pick_by != "chance" else
+        {"key": "value", "label": "Value not required (best chance for the odds)",
+         "count": len({r["match_id"] for r in on_stake}),
+         "note": "the simple setup picks by the model's chance, not by value"},
         {"key": "rules", "label": "Pass every rule of the strategy",
          "count": len({c.match_id for c in pool if c.price_source == "stake"}),
          "note": "markets, chance band, odds range" + (", only-very-sure" if sure else "")},
@@ -407,7 +419,6 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
     notes = ([sure_note(sure)] if sure and not sure["blocked"] else []) + list(planned["notes"])
     if not planned["bets"] and not notes:
         notes.append("no selection passed its filters (value, price and chance limits)")
-    tol = cfg("strategies.multi.target_tolerance")
     return {
         "id": s.id, "name": s.name, "enabled": s.enabled, "mode": s.mode, "real": real, "archived": s.archived,
         "paused": s.paused_reason, "bet_style": s.bet_style, "kind": s.kind, "model": s.model,
@@ -415,8 +426,7 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
         "rules": {"leg_edge": leg_edge, "min_edge": s.min_edge, "min_prob": s.min_prob, "max_prob": s.max_prob,
                   "min_price": s.min_price, "max_price": s.max_price, "markets": s.markets, "leagues": s.leagues,
                   "max_bets_per_day": s.max_bets_per_day, "multi_legs": s.multi_legs, "target_odds": s.target_odds,
-                  "target_window": [round(s.target_odds * (1 - tol), 2), round(s.target_odds * (1 + tol), 2)]
-                  if s.bet_style == "multi" and s.target_odds else None,
+                  "target_window": target_window(s), "pick_by": s.pick_by,
                   "stake_pct": s.stake_pct, "kelly_fraction": s.kelly_fraction, "starting_bet": s.starting_bet,
                   "reinvest_pct": s.reinvest_pct, "max_stake": s.max_stake},
         "available": planned["available"], "wallet": planned.get("wallet"), "ladder_stake": planned.get("ladder_stake"),

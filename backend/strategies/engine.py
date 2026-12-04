@@ -43,11 +43,13 @@ from backend.execution.orders import create_stake_order
 from backend.strategies.core import (
     Candidate,
     bankroll,
+    best_chance_multi,
     best_per_market,
     build_multi,
     build_target_multi,
     ineligible_reasons,
     ladder_next_stake,
+    likeliest_multi,
     multi_result,
     settle_profit,
     stake_size,
@@ -255,7 +257,9 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
     market_px = {} if real else await market_prices(session, ids)
 
     multi = strategy.bet_style == "multi"
-    if multi:  # each leg: the strategy's own leg value if set, else the global minimum (fair value)
+    if strategy.pick_by == "chance":  # simple setup: no value rule, the best chance decides (choose_multi)
+        leg_edge = -1.0  # maths, not a tunable: chance x price - 1 is never below -1, so every pick passes
+    elif multi:  # each leg: the strategy's own leg value if set, else the global minimum (fair value)
         leg_edge = strategy.leg_min_edge if strategy.leg_min_edge is not None else cfg("strategies.multi.min_leg_edge")
     else:
         leg_edge = strategy.min_edge
@@ -300,8 +304,26 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
             "match_ids": ids, "leg_edge": leg_edge}
 
 
+def target_window(strategy: Strategy) -> list[float] | None:
+    """The total odds a multi with a target may land on: ±tolerance, or (simple setup) the target up to max_over."""
+    if strategy.bet_style != "multi" or not strategy.target_odds:
+        return None
+    if strategy.pick_by == "chance":
+        return [round(strategy.target_odds, 2), round(strategy.target_odds * (1 + cfg("strategies.simple.max_over_target")), 2)]
+    tol = cfg("strategies.multi.target_tolerance")
+    return [round(strategy.target_odds * (1 - tol), 2), round(strategy.target_odds * (1 + tol), 2)]
+
+
 def choose_multi(strategy: Strategy, candidates: list[Candidate]):
-    """The slip this strategy would bet: near the target odds if one is set, else a fixed leg count."""
+    """The slip this strategy would bet: near the target odds if one is set, else a fixed leg count.
+    Simple setup (pick_by "chance"): the likeliest slip reaching the target odds, or the N likeliest picks."""
+    if strategy.pick_by == "chance":
+        simple = cfg("strategies.simple")
+        if strategy.target_odds:
+            return best_chance_multi(candidates, strategy.target_odds, max_over=simple["max_over_target"],
+                                     min_legs=simple["min_legs"], max_legs=simple["max_legs"],
+                                     price_step=cfg("strategies.multi.price_step"))
+        return likeliest_multi(candidates, strategy.multi_legs)
     if strategy.target_odds:
         return build_target_multi(
             candidates, strategy.target_odds, tolerance=cfg("strategies.multi.target_tolerance"),
@@ -311,6 +333,12 @@ def choose_multi(strategy: Strategy, candidates: list[Candidate]):
 
 
 def _no_multi_note(strategy: Strategy) -> str:
+    if strategy.pick_by == "chance":
+        if strategy.target_odds:
+            over = cfg("strategies.simple.max_over_target")
+            return (f"no slip of {cfg('strategies.simple.max_legs')} matches or fewer reaches {strategy.target_odds:g} odds "
+                    f"(up to {strategy.target_odds * (1 + over):.1f}) from the matches left to bet")
+        return f"fewer than {strategy.multi_legs} matches left to bet"
     if strategy.target_odds:
         tol = cfg("strategies.multi.target_tolerance")
         return (f"no slip between {strategy.target_odds * (1 - tol):.2f} and {strategy.target_odds * (1 + tol):.2f} "
@@ -385,6 +413,13 @@ async def plan(session: AsyncSession, strategy: Strategy,
         out["ladder_stake"] = wanted
 
     def size(p: float, price: float, available: float) -> float:
+        if strategy.kind == "fixed":  # the same stake every time (simple setup)
+            wanted_fixed = strategy.starting_bet or cfg("strategies.min_stake")
+            stake = float(int(min(wanted_fixed, cap, available)))
+            if stake < wanted_fixed:
+                out["notes"].append(f"stake ₹{wanted_fixed:g} trimmed to ₹{stake:g} "
+                                    f"({'per-bet limit STAKE_MAX_BET in .env, or the wallet' if real else 'max stake or pot'})")
+            return stake if stake >= cfg("strategies.min_stake") else 0.0
         if not ladder:
             return stake_size(strategy.kind, available, p, price, stake_pct=strategy.stake_pct,
                               kelly_fraction=strategy.kelly_fraction, max_stake=cap)
@@ -412,7 +447,10 @@ async def plan(session: AsyncSession, strategy: Strategy,
         out["bets"].append({"multi": multi, "stake": stake})
         return out
     available = bank.available
-    for c in best_per_market(candidates):
+    singles = best_per_market(candidates)
+    if strategy.pick_by == "chance":  # simple setup: the likeliest picks first
+        singles = sorted(singles, key=lambda c: c.p, reverse=True)
+    for c in singles:
         if today_count + len(out["bets"]) >= strategy.max_bets_per_day:
             out["notes"].append("daily limit reached")
             break

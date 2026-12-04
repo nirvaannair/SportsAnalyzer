@@ -857,6 +857,7 @@ class Strategy(Base):
 
     kind:   flat (stake_pct of the pot) | kelly (kelly_fraction x Kelly stake)
             | compound (ladder: starting_bet, then last stake + reinvest_pct of each win; back to the start on a loss)
+            | fixed (starting_bet on every bet or slip; several can be open at once)
     mode:   paper (simulated) | approve (real, waits for your click) | auto (real, no click)
     reinvest_pct: share of each win's profit that goes back into the pot (the rest is banked).
     """
@@ -890,7 +891,10 @@ class Strategy(Base):
     leagues: Mapped[list[str]] = mapped_column(JSONB, nullable=False, server_default="[]")  # [] = all
     max_bets_per_day: Mapped[int] = mapped_column(Integer, nullable=False, server_default="5")
     drawdown_stop_pct: Mapped[float] = mapped_column(Float, nullable=False, server_default="20")
-    starting_bet: Mapped[float | None] = mapped_column(Float)  # compound ladder: first stake, and after a loss
+    starting_bet: Mapped[float | None] = mapped_column(Float)  # compound ladder / fixed: the stake (ladder: first one)
+    # pick_by: value (the biggest edge, the original rules) | chance (the simple setup: the slip with the best chance
+    # of winning that reaches the wanted total odds, or the N likeliest picks; no value rule)
+    pick_by: Mapped[str] = mapped_column(String(16), nullable=False, server_default="value")
     archived: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")  # hidden, bets kept
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
