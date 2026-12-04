@@ -48,7 +48,10 @@ async def legs(status: str | None = Query(None, pattern="^(open|won|lost|void)$"
         elif money == "paper":
             query = query.where(BetLeg.mode == "paper")
         rows = (await session.execute(query)).all()
-    return [leg_json(leg, name) for leg, name in rows]
+        from backend.evaluation.reference_prices import closing_values
+
+        closes = await closing_values(session, [(leg.match_id, leg.market, leg.selection, leg.price) for leg, _ in rows])
+    return [{**leg_json(leg, name), "close_price": c["close"], "clv": c["clv"]} for (leg, name), c in zip(rows, closes, strict=True)]
 
 
 @router.get("/calibration")

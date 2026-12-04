@@ -37,6 +37,7 @@ thesportsdb = 4328
 football_data_org = "PL"
 stake_names = ["premier league"]
 stake_slug = "england/premier-league"          # Stake category/tournament (price refresh)
+odds_api = "soccer_epl"          # The Odds API sport key (prices only)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -51,6 +52,7 @@ thesportsdb = 4329
 football_data_org = "ELC"
 stake_names = ["championship"]
 stake_slug = "england/championship"          # Stake category/tournament (price refresh)
+odds_api = "soccer_efl_champ"          # The Odds API sport key (prices only)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -65,6 +67,7 @@ thesportsdb = 4335
 football_data_org = "PD"
 stake_names = ["laliga", "la liga"]
 stake_slug = "spain/la-liga"          # Stake category/tournament (price refresh)
+odds_api = "soccer_spain_la_liga"          # The Odds API sport key (prices only)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -79,6 +82,7 @@ thesportsdb = 4400
 football_data_org = ""
 stake_names = ["laliga 2", "la liga 2", "laliga hypermotion", "segunda division"]  # Stake: "La Liga 2"
 stake_slug = "spain/la-liga-2"          # Stake category/tournament (price refresh)
+odds_api = "soccer_spain_segunda_division"          # The Odds API sport key (prices only)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -93,6 +97,7 @@ thesportsdb = 4332
 football_data_org = "SA"
 stake_names = ["serie a"]
 stake_slug = "italy/serie-a"          # Stake category/tournament (price refresh)
+odds_api = "soccer_italy_serie_a"          # The Odds API sport key (prices only)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -107,6 +112,7 @@ thesportsdb = 4394
 football_data_org = ""
 stake_names = ["serie b"]
 stake_slug = "italy/serie-b"          # Stake category/tournament (price refresh)
+odds_api = "soccer_italy_serie_b"          # The Odds API sport key (prices only)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -121,6 +127,7 @@ thesportsdb = 4331
 football_data_org = "BL1"
 stake_names = ["bundesliga"]
 stake_slug = "germany/bundesliga"          # Stake category/tournament (price refresh)
+odds_api = "soccer_germany_bundesliga"          # The Odds API sport key (prices only)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -136,6 +143,7 @@ football_data_org = ""
 openligadb = "bl2"
 stake_names = ["2. bundesliga", "2nd bundesliga"]
 stake_slug = "germany/2nd-bundesliga"          # Stake category/tournament (price refresh)
+odds_api = "soccer_germany_bundesliga2"          # The Odds API sport key (prices only)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -150,6 +158,7 @@ thesportsdb = 4334
 football_data_org = "FL1"
 stake_names = ["ligue 1"]
 stake_slug = "france/ligue-1"          # Stake category/tournament (price refresh)
+odds_api = "soccer_france_ligue_one"          # The Odds API sport key (prices only)
 timezone = "Europe/London"
 
 [[leagues]]
@@ -164,6 +173,7 @@ thesportsdb = 4401
 football_data_org = ""
 stake_names = ["ligue 2"]
 stake_slug = "france/ligue-2"          # Stake category/tournament (price refresh)
+odds_api = "soccer_france_ligue_two"          # The Odds API sport key (prices only)
 timezone = "Europe/London"
 
 # ---------------------------------------------------------------------------------------------
@@ -1344,6 +1354,55 @@ min_interval_seconds = 3.0
 default_daily_budget = 100
 collects = "Team metadata (stadium, founded, badges) for the tracked leagues."
 
+# The Odds API: bookmaker PRICES ONLY (README §5.0). Never a model input: its answers are stored raw, then
+# parsed into odds_quotes (source "odds_api") and read only by backend/evaluation, backend/strategies and the
+# Live / Results pages: Over/Under 2.5 and BTTS prices where Stake has none (paper payouts), a sharp
+# reference price (Pinnacle) next to Stake's, and the last pre-kickoff price for closing-line value (CLV).
+# Sport keys per league: `odds_api` in [[leagues]].
+[collector.providers.odds_api]
+label = "The Odds API"
+base_url = "https://api.the-odds-api.com"
+plan = "Free: 500 credits a month (1 credit per market per region; match lists are free)"
+price_source = true             # may ask for odds endpoints (prices only); every other provider never does
+key_env = "THE_ODDS_API_KEY"
+key_param = "apiKey"            # the key goes in the query string at send time, never stored with the request
+signup_url = "https://the-odds-api.com/#get-access"
+# Quota: The Odds API counts credits, not requests. The cost of each answer (cost_header) is what the daily
+# budget counts; credits left (remaining_header) set today's allowance: (left - quota_reserve) spread evenly
+# over the days until the credits reset (quota_reset_day of each month, UTC). default_daily_budget caps it.
+cost_header = "x-requests-last"
+remaining_header = "x-requests-remaining"
+monthly_quota = 500
+quota_reset_day = 1
+quota_reserve = 20              # credits the collector never spends (manual checks)
+default_daily_budget = 40
+min_interval_seconds = 3.0
+free_kinds = ["events"]         # cost nothing: still fetched once the day's credits are spent
+# Upcoming matches per league (/events: free). Matched to our matches by team names within the league and
+# date (identity layer), and give the kickoff times the price refreshes are planned by.
+events = { kind = "events", label = "Upcoming matches", priority = 0 }
+refresh_days = { events = 0.25 }
+# Prices per league (/odds: markets x regions credits per request, all of the league's upcoming matches at
+# once). eu holds Pinnacle, the sharp reference. Refreshed more often as the league's next kickoff nears:
+# odds_refresh = [hours before the next kickoff, hours between refreshes], first match wins; further out
+# than the last row nothing is fetched. The last price before kickoff becomes the closing price.
+odds = { kind = "odds", label = "Prices (1X2 + main goals line)", priority = 10 }
+regions = ["eu"]
+markets = ["h2h", "totals"]
+odds_refresh = [[2, 1], [24, 6], [72, 24]]
+ou_line = 2.5                   # only this goals line is stored (Over/Under 2.5)
+# Both teams to score is only on the per-match endpoint (1 credit per region each), so it is fetched only
+# for matches we may bet on (linked to a Stake fixture) close to kickoff, at most max_per_day a day.
+btts = { kind = "btts", label = "Both teams to score prices", market = "btts", priority = 20, max_per_day = 8, only_stake_linked = true }
+btts_refresh = [[3, 2], [24, 24]]
+sharp_bookmaker = "pinnacle"    # the sharp reference price (stored as bookmaker "pinnacle")
+# Left out of the market average and best price: exchanges (commission, lay prices).
+exclude_from_market = ["betfair_ex_eu", "betfair_ex_uk", "betfair_ex_au", "matchbook", "smarkets"]
+# Matching an Odds API match to ours: both team names this similar, the runner-up this far behind, kickoff
+# date within day_window days.
+match_link = { min_team_similarity = 0.45, min_margin = 0.15, day_window = 1 }
+collects = "Prices only, never model inputs: 1X2 and Over/Under 2.5 for our 10 leagues (Pinnacle as the sharp reference, market average and best price), both teams to score for Stake-linked matches near kickoff, and the last price before kickoff for closing-line value. Refreshes more often as kickoff nears, inside the free plan's monthly credits."
+
 # ---------------------------------------------------------------------------------------------
 # Machine-learning training
 # ---------------------------------------------------------------------------------------------
@@ -1524,6 +1583,7 @@ min_name_overlap = 0.5          # a club name that isn't an exact known name mus
 # Evaluation, strategies, Stake matching
 # ---------------------------------------------------------------------------------------------
 [evaluation]
+backtest_price_source = "fdcuk"  # backtests and the edge reality check use only football-data.co.uk prices
 edge_thresholds = [0.03, 0.05, 0.10]
 calibration_bins = 10
 calibration_min_count = 20
@@ -1533,6 +1593,11 @@ min_stake = 1.0                 # ₹, Stake's smallest INR bet we use
 min_minutes_before_kickoff = 10
 lookahead_days = 4
 stake_price_max_age_hours = 6    # paper trading and the Value bets page
+# Paper bets without a Stake price are paid at the market average: these sources in order of preference
+# ("odds_api" = The Odds API, refreshed towards kickoff, all three markets; "fdcuk" = football-data.co.uk's
+# fixtures file). An Odds API price older than reference_price_max_age_hours isn't used.
+paper_price_sources = ["odds_api", "fdcuk"]
+reference_price_max_age_hours = 30
 # Real money: a Stake price is only bet if it passes every check in backend/execution/bettable.py, when the
 # slip is built and again right before the helper sends it.
 # The model new strategies bet with and the Matches / Value bets / Forward test pages show first. ML ensemble
@@ -2045,6 +2110,11 @@ min_bets_for_roi = 200          # below this many priced mock bets the page mark
 # ---------------------------------------------------------------------------------------------
 # Every leg of every bet, with its own result (backend/bet_results.py, table bet_legs)
 # ---------------------------------------------------------------------------------------------
+# Closing-line value (Results page): each pick's price against the market's last price before kickoff
+# (The Odds API). The first of these bookmakers with a closing price is the line (pinnacle = the sharp book).
+[clv]
+reference_bookmakers = ["pinnacle", "avg"]
+
 [bets]
 # Stake's words for one leg's result in your bet lists (case ignored); anything else = still pending.
 stake_leg_won = ["won", "win"]

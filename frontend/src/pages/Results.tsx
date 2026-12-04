@@ -3,7 +3,7 @@ import { Target } from 'lucide-react'
 import { useState } from 'react'
 import { LegResult } from '../components/LegResult'
 import { Badge, Card, CardHeader, EmptyState, PageHeader, Stat } from '../components/ui'
-import { api, type PickScores, type ResultGroup } from '../lib/api'
+import { api, type ClvTotals, type PickScores, type ResultGroup } from '../lib/api'
 import { refresh } from '../lib/settings'
 
 const SOURCES = [
@@ -28,7 +28,7 @@ const select = 'rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm d
 function GroupTable({ rows }: { rows: ResultGroup[] }) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[760px] text-sm">
+      <table className="w-full min-w-[820px] text-sm">
         <thead>
           <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
             <th className="px-5 py-2.5 font-medium">Group</th>
@@ -40,7 +40,8 @@ function GroupTable({ rows }: { rows: ResultGroup[] }) {
             <th className="px-3 py-2.5 text-right font-medium" title="Hit rate minus model chance">Gap</th>
             <th className="px-3 py-2.5 text-right font-medium" title="How surprising the gap is: beyond ±2 is unlikely to be luck">z</th>
             <th className="px-3 py-2.5 text-right font-medium" title="Profit if every leg had been a 1-unit single at its price">Units</th>
-            <th className="px-5 py-2.5 text-right font-medium">ROI</th>
+            <th className="px-3 py-2.5 text-right font-medium">ROI</th>
+            <th className="px-5 py-2.5 text-right font-medium" title="Closing-line value: average of price taken ÷ the market's last price before kickoff − 1 (legs with a closing price)">CLV</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
@@ -55,12 +56,36 @@ function GroupTable({ rows }: { rows: ResultGroup[] }) {
               <td className={`tabular px-3 py-2 text-right ${tone(r.gap)}`}>{signed(r.gap * 100, 1)}</td>
               <td className={`tabular px-3 py-2 text-right ${r.z != null && Math.abs(r.z) >= 2 ? 'font-semibold' : ''}`}>{signed(r.z, 1)}</td>
               <td className={`tabular px-3 py-2 text-right ${tone(r.unit_profit)}`}>{signed(r.unit_profit, 1)}</td>
-              <td className={`tabular px-5 py-2 text-right ${tone(r.roi)}`}>{r.roi == null ? '—' : pct(r.roi, 0)}</td>
+              <td className={`tabular px-3 py-2 text-right ${tone(r.roi)}`}>{r.roi == null ? '—' : pct(r.roi, 0)}</td>
+              <td className={`tabular px-5 py-2 text-right ${tone(r.mean_clv)}`}
+                title={r.clv_n ? `${r.clv_n} legs with a closing price; ${pct(r.beat_close, 0)} beat it` : 'No closing price yet'}>
+                {r.mean_clv == null ? '—' : `${r.mean_clv >= 0 ? '+' : ''}${pct(r.mean_clv)}`}
+              </td>
             </tr>
           ))}
         </tbody>
       </table>
     </div>
+  )
+}
+
+function ClosingLine({ clv }: { clv: ClvTotals }) {
+  return (
+    <Card className="mb-6">
+      <CardHeader title="Closing-line value (CLV)" aside={<span className="text-xs text-zinc-500">closing line: {clv.reference.join(', then ')} (The Odds API)</span>} />
+      <div className="grid grid-cols-2 gap-4 px-5 py-4 lg:grid-cols-4">
+        <Stat label="Legs with a closing price" value={`${clv.n}`} hint="decided legs whose match had a price from The Odds API just before kickoff" />
+        <Stat label="Average CLV" value={clv.mean == null ? '—' : `${clv.mean >= 0 ? '+' : ''}${pct(clv.mean)}`}
+          hint="price taken ÷ closing price − 1: above 0 = we beat the market's final price" />
+        <Stat label="Beat the close" value={pct(clv.beat_close, 0)} hint="share of legs priced better than the close" />
+        <Stat label="Value at the close" value={clv.mean_fair == null ? '—' : `${clv.mean_fair >= 0 ? '+' : ''}${pct(clv.mean_fair)}`}
+          hint="price × the closing chance with the bookmaker's margin removed − 1: the expected return if the closing line is right" />
+      </div>
+      <p className="px-5 pb-4 text-xs text-zinc-500">
+        Win/loss records need thousands of bets to tell skill from luck; beating the closing line shows it much sooner.
+        Consistently negative CLV means the picks are taking worse prices than the market settles on: no edge yet.
+      </p>
+    </Card>
   )
 }
 
@@ -216,6 +241,7 @@ export default function Results() {
           <Stat label="Differs from Stake" value={`${t.mismatches}`} hint="legs where our result and Stake's disagree (Stake's counts)" />
         </div>
       )}
+      {s?.clv && <ClosingLine clv={s.clv} />}
       <Correction />
       <Card className="mb-6">
         <CardHeader
@@ -293,6 +319,7 @@ export default function Results() {
                 <th className="px-3 py-2.5 font-medium">Model</th>
                 <th className="px-3 py-2.5 text-right font-medium" title="Model's own chance → chance the bet used">Chance</th>
                 <th className="px-3 py-2.5 text-right font-medium">Price</th>
+                <th className="px-3 py-2.5 text-right font-medium" title="The market's last price before kickoff (The Odds API) and our price against it">Close · CLV</th>
                 <th className="px-5 py-2.5 font-medium">Result</th>
               </tr>
             </thead>
@@ -318,6 +345,11 @@ export default function Results() {
                     {pct(l.p_model, 0)}{l.p_used != null && l.p_model != null && Math.abs(l.p_used - l.p_model) > 0.005 ? ` → ${pct(l.p_used, 0)}` : ''}
                   </td>
                   <td className="tabular px-3 py-2 text-right">{l.price?.toFixed(2) ?? '—'}</td>
+                  <td className="tabular px-3 py-2 text-right">
+                    {l.close_price == null ? <span className="text-zinc-400">—</span> : (
+                      <>{l.close_price.toFixed(2)} <span className={tone(l.clv)}>{l.clv == null ? '' : `${l.clv >= 0 ? '+' : ''}${pct(l.clv)}`}</span></>
+                    )}
+                  </td>
                   <td className="px-5 py-2">
                     <LegResult status={l.status} our={l.our_result} stake={l.mode === 'paper' ? undefined : l.stake_result} mismatch={l.mismatch} />
                     {l.slip_status && l.legs_total > 1 && <span className="ml-2 text-xs text-zinc-500">slip {l.slip_status}</span>}

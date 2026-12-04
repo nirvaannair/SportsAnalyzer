@@ -37,7 +37,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-04, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-04, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -114,6 +114,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **API-Football Pro** (until 2027-01-04): every season since 2015/16, batched match details (xG, player ratings and stats, lineups), coach histories, hourly current fixtures, final scores | ✅ collecting (2026-12-04); new input groups "Player ratings" and "Coach" | `backend/collector/af_details.py`, `backend/models/extra_inputs.py` |
 | ClubElo ratings (collector + "ClubElo ratings" input group) | ⏳ built, but api.clubelo.com didn't answer on 2026-12-04, and the input stays blank until its method is checked odds-free | `backend/collector/clubelo.py` |
 | **Pattern finder + corrector**: segments where the betting model is wrong, confirmed out of time, corrector adopted per market only when it wins on held-out seasons; Patterns page | ✅ (2026-12-04; BTTS corrected, 0 patterns confirmed yet) | `backend/models/patterns.py`, `backend/patterns.py`, Patterns page |
+| **The Odds API** (prices only): O/U 2.5 and BTTS market prices, Pinnacle sharp price on Live analysis, closing prices and CLV on Results; quota-aware, refreshed towards kickoff | ✅ (2026-12-04) | `backend/collector/odds_api.py`, `backend/evaluation/reference_prices.py` |
 | **Edge reality check**: what bets at each claimed edge did in the backtest (closing prices), shown on Live analysis next to every price | ✅ (2026-12-04): **no edge band made money** (ml_ensemble 0–5% −4.7% … 30–50% −13%) | `backend/evaluation/edge_reality.py`, `[edge_reality]` |
 | **Simple slip setup** on every strategy: total odds wanted (or number of matches), stake per slip, slips per day; the app builds the slip with the best chance by the model that reaches the odds (any market, one pick per match, no value rule); the old rules sit under "Advanced settings" | ✅ (2026-12-04, owner's request) | `best_chance_multi`, `likeliest_multi` in `backend/strategies/core.py`, `strategies.pick_by`, `[strategies.simple]`, `StrategyControls.tsx` |
 
@@ -855,14 +856,70 @@ Tests: `tests/test_slips.py` (fixture groups; SRL never gets a league or a betta
 apart from "no value"; on a test database the Stake funnel adds up, every stage is a subset of the one before, the
 selection rows add up, and an SRL fixture wrongly linked to a real match with the best price never becomes a leg).
 
+### The Odds API: market prices, a sharp reference and closing-line value (2026-12-04)
+Task (from the edge reality check): a sharp reference price and CLV tracking to judge whether picks really beat
+the market, and Over/Under 2.5 and BTTS prices, which Stake's price refresh doesn't fetch. **Prices only, never a
+model input** (§5.0): `tests/test_odds_firewall.py` now also forbids model code from importing
+`backend.collector.odds_api`, and `assert_features_odds_free` is unchanged.
+
+**Collection** (`backend/collector/odds_api.py`, provider `odds_api` in the API collector, settings
+`[collector.providers.odds_api]`, sport keys in `[[leagues]] odds_api`). Free plan: **500 credits a month**
+(1 credit per market per region; checked 2026-12-04: 500 left, then 498 after one test call).
+- Per league, the upcoming match list (`/events`, free) every 6 h. Matches are tied to ours by both team names
+  within the league and ±1 day (same rule as the Stake fixtures); placed team names are remembered as `odds_api`
+  team mappings, so later matches link exactly (`provider_entity_mappings`).
+- Per league, prices (`/odds`, markets `h2h,totals`, region `eu` = 2 credits for all of the league's matches):
+  queued by `plan_due` only when the league's next kickoff is near (`odds_refresh`: ≤2 h → hourly, ≤24 h → every
+  6 h, ≤72 h → daily, further out never), soonest first.
+- BTTS is only on the per-match endpoint (1 credit each): fetched for Stake-linked matches within 24 h of kickoff,
+  at most `btts.max_per_day` (8) a day.
+- **Quota:** usage is counted in credits (the `x-requests-last` header), and today's allowance is (credits left from
+  `x-requests-remaining` − `quota_reserve`) ÷ days to the monthly reset (`quota_reset_day`), capped by the daily
+  budget (40). Free kinds (match lists) still run once the credits are spent. The key is added to the query string
+  only when sending; it is never stored with the request. The Data sources page shows credits and today's share.
+- Only an exempt `price_source` provider may ask for odds endpoints (`check_endpoint(endpoint, provider)`); every
+  other provider is still refused.
+- Raw answers first (`raw_provider_observations`), then parsed into `odds_quotes` with **source `odds_api`**:
+  bookmaker `pinnacle` (the sharp price), `avg` (market average) and `max` (best price), markets `1x2`, `ou25`
+  (only the 2.5 line), `btts`; exchanges are left out of avg/max. `is_closing = false` is the latest price, written
+  only before kickoff, so after kickoff it is the last pre-kickoff price; `finalise_closing` (every re-plan) copies it
+  to `is_closing = true`: the **closing price**. `odds_api.reparse_raw` re-reads every stored answer.
+- Seen on a real EPL answer: ~20 bookmakers per match, 1X2 complete; **Pinnacle's main goals line is often 2.75 or
+  3.0, not 2.5** (4 of 20 matches had a Pinnacle 2.5 price), so the O/U sharp price is often missing and the fair
+  chance then comes from the market average.
+
+**Where the prices are used** (`backend/evaluation/reference_prices.py`):
+- **Live analysis**: every selection shows the sharp price with its fair chance (margin removed; blue line on the
+  bar), the best price and the market average. Where Stake has no price (O/U, BTTS), the market average is shown and
+  valued, marked "paper only". New data card "Market prices".
+- **Paper strategies, Value bets, match window**: `market_prices` (the paper payout when Stake has none) now prefers
+  The Odds API's market average (all three markets) while it is younger than
+  `strategies.reference_price_max_age_hours`, else football-data.co.uk's (`strategies.paper_price_sources`).
+  **Real bets still require a Stake price**; `backend/execution/bettable.py` is unchanged.
+- **Results page, closing-line value**: new card (legs with a closing price, average CLV = price ÷ closing price − 1,
+  share that beat the close, value at the close = price × fair closing chance − 1), a CLV column in every group
+  table, and close price + CLV per leg. Closing line = Pinnacle, else the market average (`[clv]`).
+- Backtests and the edge reality check keep reading only football-data.co.uk prices
+  (`evaluation.backtest_price_source`), so the new rows can't change them.
+
+**To check over the next weeks:** CLV needs matches to kick off after their prices were fetched, so the card fills
+from the first matchday after the provider is switched on. Consistently negative CLV = the picks take worse prices
+than the market settles on (no edge yet), whatever the short-run win/loss record says. If 500 credits a month is
+too few (each league-matchday costs ~6–12 credits), the paid plans raise `monthly_quota`; nothing else changes.
+
+Tests: `tests/test_odds_api.py` (parsing incl. the 2.5 line only and no exchanges, BTTS, refresh tiers, credits
+spread to the reset, costs, only the price provider may ask for odds, quota/key errors, fair chances and CLV; on a
+test database: linking + team memory, prices stored, nothing written after kickoff, closing copied, CLV, unsure
+matches not linked, prices queued by kickoff with no key in the stored parameters).
+
 ### Next steps (in order)
 0. **Owner's decision (2026-12-04): Compounder (strategy 2) stays on Auto**, with Execution ON, even though the
    edge reality check shows no edge level has made money in the backtest (its bets are ₹1 test bets within the
    `.env` caps). Don't switch it to paper or add an edge-band gate unless the owner asks; `edge_reality.lookup` /
    `any_profitable` are ready if they do.
-0. **The Odds API key** is in `.env` as `THE_ODDS_API_KEY` (the `odds_api` entry in the settings source list) but
-   nothing uses it yet. Planned use: Over/Under and BTTS prices, a sharp reference price, closing-line value.
-   Prices only, never model inputs.
+0. **The Odds API** collects prices (see its section above; switched on on the Data sources page). After the next
+   matchday, read the **closing-line value** card on the Results page: it is the quickest honest test of whether
+   picks beat the market. Watch the credits on the Data sources page (500 a month on the free plan).
 0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.6**, loaded from
    `C:\Users\Nirvaan\Desktop\SportsAnalyzer\extension`) and keep a logged-in Stake tab open. Until then, Stake
    prices and Stake scores don't refresh and no real bet can go out. Real bets also need a strategy in Auto/Approve

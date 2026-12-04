@@ -274,9 +274,18 @@ function PriceRow({ s, match, i }: { s: LiveSelection; match: LiveMatch; i: numb
         <span className="tabular shrink-0 text-zinc-500">
           {s.p_raw != null && s.p != null && Math.abs(s.p_raw - s.p) > 0.0005 ? <>{pct(s.p_raw, 0)} → </> : null}
           <span className="font-medium text-zinc-800 dark:text-zinc-100">{pct(s.p, 0)}</span>
-          {s.price ? <> · Stake {s.price.toFixed(2)} ({pct(s.implied, 0)})</> : <> · no Stake price</>}
+          {s.price && s.price_source !== 'market_avg' ? <> · Stake {s.price.toFixed(2)} ({pct(s.implied, 0)})</>
+            : s.price ? <> · <span title="No Stake price: the market average from The Odds API, used for paper bets only">market {s.price.toFixed(2)} (paper only)</span></>
+            : <> · no price</>}
         </span>
       </div>
+      {(s.sharp != null || s.best != null) && (
+        <div className="tabular flex flex-wrap justify-end gap-x-2 text-[10px] text-zinc-500">
+          {s.sharp != null && <span className="text-sky-600 dark:text-sky-400" title="Pinnacle, the sharp bookmaker (The Odds API); fair = its chance with the margin taken out">sharp {s.sharp.toFixed(2)}{s.fair != null ? ` (fair ${pct(s.fair, 0)})` : ''}</span>}
+          {s.best != null && <span title="Best price across the bookmakers The Odds API lists">best {s.best.toFixed(2)}</span>}
+          {s.market_avg != null && s.price_source !== 'market_avg' && <span title="Market average">avg {s.market_avg.toFixed(2)}</span>}
+        </div>
+      )}
       <div className="relative mt-0.5 h-2.5 rounded-full bg-zinc-100 dark:bg-zinc-800">
         {s.p_raw != null && (
           <motion.div className="absolute inset-y-0 left-0 rounded-full bg-emerald-500/25"
@@ -288,7 +297,11 @@ function PriceRow({ s, match, i }: { s: LiveSelection; match: LiveMatch; i: numb
         )}
         {s.implied != null && (
           <motion.div className="absolute -inset-y-0.5 w-0.5 rounded bg-amber-500" initial={{ left: 0, opacity: 0 }}
-            animate={{ left: `${s.implied * 100}%`, opacity: 1 }} transition={{ delay: i * 0.1 + 0.3, duration: 0.6 }} title="Stake's implied chance" />
+            animate={{ left: `${s.implied * 100}%`, opacity: 1 }} transition={{ delay: i * 0.1 + 0.3, duration: 0.6 }} title={s.price_source === 'market_avg' ? 'Market average price as a chance' : "Stake's implied chance"} />
+        )}
+        {s.fair != null && (
+          <motion.div className="absolute -inset-y-0.5 w-0.5 rounded bg-sky-500" initial={{ left: 0, opacity: 0 }}
+            animate={{ left: `${s.fair * 100}%`, opacity: 1 }} transition={{ delay: i * 0.1 + 0.45, duration: 0.6 }} title="Sharp fair chance (Pinnacle, margin removed)" />
         )}
       </div>
       {s.history && s.raw_edge != null && s.history.hit != null && s.history.mean_p != null && s.history.roi != null && (
@@ -341,7 +354,8 @@ function PriceStep({ match, view }: { match: LiveMatch; view: LiveView }) {
       <div className="flex flex-wrap gap-3 text-[11px] text-zinc-500">
         <span><i className="mr-1 inline-block size-2 rounded-sm bg-emerald-500/30" />model's own chance</span>
         <span><i className="mr-1 inline-block size-2 rounded-sm bg-emerald-500" />after the pick correction</span>
-        <span><i className="mr-1 inline-block h-2 w-0.5 bg-amber-500" />Stake's price as a chance</span>
+        <span><i className="mr-1 inline-block h-2 w-0.5 bg-amber-500" />Stake's price as a chance (market average where Stake has none)</span>
+        <span><i className="mr-1 inline-block h-2 w-0.5 bg-sky-500" />sharp fair chance (Pinnacle)</span>
       </div>
       {match.selections.map((s, i) => <PriceRow key={`${s.market}${s.selection}`} s={s} match={match} i={i} />)}
       {view.edge_reality && view.edge_reality.bands.length > 0 && <EdgeReality reality={view.edge_reality} />}
@@ -360,7 +374,7 @@ function DecisionStep({ match, view, replay }: { match: LiveMatch; view: LiveVie
   const priced = match.selections.filter((s) => s.edge != null).sort((a, b) => (b.edge ?? 0) - (a.edge ?? 0))
   const best = priced[0]
   if (!best) {
-    return <div className="text-sm text-zinc-500">No Stake price passed the checks for this match right now (closed market, old price or not yet captured), so nothing can be judged.</div>
+    return <div className="text-sm text-zinc-500">No price for this match right now: no Stake price passed the checks (closed market, old price or not yet captured) and The Odds API has no fresh market price, so nothing can be judged.</div>
   }
   const value = (best.edge ?? 0) >= view.value_edge
   return (
@@ -368,7 +382,7 @@ function DecisionStep({ match, view, replay }: { match: LiveMatch; view: LiveVie
       <div className={`rounded-lg border px-3 py-2.5 ${value ? 'border-emerald-500/50 bg-emerald-50 dark:bg-emerald-950/30' : 'border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800/50'}`}>
         <div className="text-[11px] uppercase tracking-wide text-zinc-500">Best value on this match</div>
         <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-2">
-          <span className="font-semibold">{pickLabel(best, match)} @ {best.price?.toFixed(2)}</span>
+          <span className="font-semibold">{pickLabel(best, match)} @ {best.price?.toFixed(2)}{best.price_source === 'market_avg' ? ' (market price, paper only)' : ''}</span>
           <span className={`text-xl font-semibold ${value ? 'text-emerald-600 dark:text-emerald-400' : (best.edge ?? 0) < 0 ? 'text-rose-500' : 'text-zinc-500'}`}>
             <CountUp value={(best.edge ?? 0) * 100} replay={replay} format={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`} />
           </span>
@@ -511,7 +525,7 @@ export default function LiveAnalysis() {
     { title: '2. Reasons', body: 'The single inputs that moved this prediction most. A blue bar pushes towards a home win, a purple bar towards an away win. The number on the right is the input\'s value.' },
     { title: '3. Models', body: 'Every model\'s home / draw / away chances. ★ is the model the strategies bet with (ML ensemble = average of XGBoost auto and neural net auto). None of them ever sees bookmaker odds.' },
     { title: '4. Patterns', body: 'Kinds of match where the betting model has been systematically wrong in past seasons and still was in the latest ones (Patterns page). Each line says how much a pattern moves this match\'s chance. A small corrector learned from them is only applied in a market where it beat the model on held-out seasons; elsewhere the change is shown but not used.' },
-    { title: '5. Price', body: 'The light bar is the model\'s own chance; the solid bar is the chance after the selected-pick correction (learned from settled picks); the amber line is Stake\'s price turned into a chance. Value only exists where the solid bar ends right of the amber line.' },
+    { title: '5. Price', body: 'The light bar is the model\'s own chance; the solid bar is the chance after the selected-pick correction (learned from settled picks); the amber line is Stake\'s price turned into a chance (the market average from The Odds API where Stake has none: paper bets only); the blue line is the sharp bookmaker\'s (Pinnacle) fair chance, its price with the margin taken out. Value only exists where the solid bar ends right of the amber line; ending right of the blue line too means the model disagrees with the sharpest price in the market, which is where most claimed edges turn out wrong.' },
     { title: '6. Decision', body: 'Value = chance × price − 1. A pick needs at least the value bar to count; each strategy then applies its own limits (markets, odds range, stake, open bets, only-very-sure mode above ₹5,000).' },
   ]
 

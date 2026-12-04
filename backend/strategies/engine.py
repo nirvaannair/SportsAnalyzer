@@ -107,14 +107,25 @@ async def stake_prices(session: AsyncSession, match_ids: list[int], real: bool =
 
 
 async def market_prices(session: AsyncSession, match_ids: list[int]) -> dict[tuple, float]:
-    """Market-average pre-match prices (football-data.co.uk fixtures file), for paper trading only."""
+    """Market-average pre-match prices, for paper trading only (real money always needs a Stake price):
+    The Odds API's (all three markets, refreshed towards kickoff) while fresh enough
+    (strategies.reference_price_max_age_hours), else football-data.co.uk's fixtures file (1X2, Over/Under)."""
     if not match_ids:
         return {}
+    preferred = list(cfg("strategies.paper_price_sources"))
     rows = (await session.execute(
-        select(OddsQuote.match_id, OddsQuote.market, OddsQuote.selection, OddsQuote.price)
-        .where(OddsQuote.match_id.in_(match_ids), OddsQuote.bookmaker == "avg", OddsQuote.is_closing.is_(False))
+        select(OddsQuote.match_id, OddsQuote.market, OddsQuote.selection, OddsQuote.price, OddsQuote.source,
+               OddsQuote.captured_at)
+        .where(OddsQuote.match_id.in_(match_ids), OddsQuote.bookmaker == "avg", OddsQuote.is_closing.is_(False),
+               OddsQuote.source.in_(preferred))
     )).all()
-    return {(m, market, sel): float(price) for m, market, sel, price in rows}
+    cutoff = datetime.now(UTC) - timedelta(hours=cfg("strategies.reference_price_max_age_hours"))
+    out: dict[tuple, float] = {}
+    for m, market, sel, price, source, at in sorted(rows, key=lambda r: preferred.index(r[4]), reverse=True):
+        if source == "odds_api" and (at is None or at < cutoff):
+            continue
+        out[(m, market, sel)] = float(price)  # the most preferred source is written last and wins
+    return out
 
 
 # ----------------------------------------------------------------------------- settlement

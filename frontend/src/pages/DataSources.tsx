@@ -47,6 +47,7 @@ function ProviderCard({ p, masterOn, onChange }: {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['collector'] }),
   })
   const q = p.queue
+  const limit = p.allowance_today != null ? Math.min(p.daily_budget, p.allowance_today) : p.daily_budget
   const held = p.on_hold.reduce((sum, h) => sum + h.pending, 0)
   const total = (q.pending ?? 0) + (q.done ?? 0) + (q.failed ?? 0) + (q.unavailable ?? 0)
   const running = masterOn && p.enabled && p.configured
@@ -73,9 +74,14 @@ function ProviderCard({ p, masterOn, onChange }: {
         <div>
           <div className="mb-1 flex justify-between text-xs">
             <span className="text-zinc-500 dark:text-zinc-400">Today (UTC)</span>
-            <span className="tabular">{p.used_today} / {p.daily_budget} requests{p.remaining_reported !== null ? ` · provider says ${p.remaining_reported} left` : ''}</span>
+            <span className="tabular">{p.used_today} / {limit} {p.counts_credits ? 'credits' : 'requests'}{p.remaining_reported !== null ? ` · provider says ${p.remaining_reported} left` : ''}</span>
           </div>
-          <Meter used={p.used_today} budget={p.daily_budget} />
+          <Meter used={p.used_today} budget={limit} />
+          {p.allowance_today != null && (
+            <div className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+              Today's share of the monthly credits: {p.allowance_today} (credits left spread evenly until they reset)
+            </div>
+          )}
         </div>
         <div>
           <div className="mb-1 flex justify-between text-xs">

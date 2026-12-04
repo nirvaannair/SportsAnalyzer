@@ -63,11 +63,13 @@ def calibration(probs: np.ndarray, outcome: np.ndarray, bins: int | None = None)
 
 
 async def load_prices(session: AsyncSession, match_ids: list[int]) -> pd.DataFrame:
-    """Prices for simulated bets: market-average closing, else Bet365 closing, else average opening."""
+    """Prices for simulated bets: market-average closing, else Bet365 closing, else average opening.
+    Only football-data.co.uk's (one consistent source over every season; The Odds API's live prices stay out)."""
     rows = (await session.execute(
         select(OddsQuote.match_id, OddsQuote.bookmaker, OddsQuote.market, OddsQuote.selection,
                OddsQuote.price, OddsQuote.is_closing)
-        .where(OddsQuote.match_id.in_(match_ids), OddsQuote.bookmaker.in_(["avg", "bet365", "pinnacle"]))
+        .where(OddsQuote.match_id.in_(match_ids), OddsQuote.bookmaker.in_(["avg", "bet365", "pinnacle"]),
+               OddsQuote.source == cfg("evaluation.backtest_price_source"))
     )).all()
     frame = pd.DataFrame(rows, columns=["match_id", "bookmaker", "market", "selection", "price", "is_closing"])
     if frame.empty:
