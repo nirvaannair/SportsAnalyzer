@@ -22,6 +22,7 @@ from backend.api.routes_bet_results import router as bet_results_router
 from backend.api.routes_collector import router as collector_router
 from backend.api.routes_data import router as data_router
 from backend.api.routes_forward import router as forward_router
+from backend.api.routes_live import router as live_router
 from backend.api.routes_news import router as news_router
 from backend.api.routes_players import router as players_router
 from backend.api.routes_scraper import router as scraper_router
@@ -46,11 +47,14 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from backend.automation import loop
     from backend.collector.engine import loop as collector_loop
 
-    task = asyncio.create_task(loop())  # fixtures, predictions, strategies (see backend/automation.py)
-    collector = asyncio.create_task(collector_loop())  # free-plan API collector (off until switched on)
+    # SA_BACKGROUND=0 starts a second, read-only API (e.g. to preview a branch) without the loops,
+    # so it never settles, bets, scrapes or collects alongside the main one.
+    background = os.getenv("SA_BACKGROUND", "1") != "0"
+    tasks = [asyncio.create_task(loop()),  # fixtures, predictions, strategies (see backend/automation.py)
+             asyncio.create_task(collector_loop())] if background else []  # free-plan API collector
     yield
-    task.cancel()
-    collector.cancel()
+    for task in tasks:
+        task.cancel()
     await dispose_database_engine()
 
 
@@ -76,6 +80,7 @@ app.include_router(forward_router)
 app.include_router(analysis_router)
 app.include_router(value_router)
 app.include_router(bet_results_router)
+app.include_router(live_router)
 
 
 @app.middleware("http")

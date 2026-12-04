@@ -5,6 +5,8 @@ Sources, first one to report wins; later ones are only compared (disagreements a
 and shown on the dashboard, never silently overwritten):
   * ESPN: the Scrapy crawl of recent results (backend/scraping) already holds the final score
     of every completed fixture; matches are linked through the ESPN match mapping.
+  * football-data.org: the API collector re-fetches the current season's match lists every few
+    hours (`refresh_days.current_matches`); backend/collector/fdorg_matches.py reads the scores.
   * Stake: the helper re-sends Stake's own fixture-page request (learned in Learn mode) from
     the owner's logged-in tab for linked fixtures that kicked off a while ago, and posts the
     answer back. Read-only; it never bets.
@@ -203,7 +205,7 @@ async def apply_stake_answer(session: AsyncSession, fixture_id: str, data: Any) 
 # ---------------------------------------------------------------------------
 
 async def cycle(session_factory) -> dict[str, Any]:
-    """ESPN results every cycle; football-data.co.uk's current season when due."""
+    """ESPN and football-data.org results every cycle; football-data.co.uk's current season when due."""
     report: dict[str, Any] = {}
     async with session_factory() as session:
         espn = await apply_espn_results(session)
@@ -212,6 +214,16 @@ async def cycle(session_factory) -> dict[str, Any]:
         await _save_state(session, state)
         await session.commit()
     report["espn"] = espn
+
+    from backend.collector.fdorg_matches import apply_results as apply_fdorg_results
+
+    async with session_factory() as session:
+        fdorg = await apply_fdorg_results(session)
+        state = await _state(session)
+        state["fdorg_last"] = {"at": datetime.now(UTC).isoformat(), **fdorg}
+        await _save_state(session, state)
+        await session.commit()
+    report["football_data_org"] = fdorg
 
     async with session_factory() as session:
         state = await _state(session)

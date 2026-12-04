@@ -37,7 +37,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-04, only-very-sure bets above ₹5,000)
+## Project handover (last updated 2026-12-04, Live analysis page and football-data.org put to use)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -108,6 +108,8 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | 3D team style maps | ⏳ | |
 | News: ESPN + 80 RSS/Atom feeds (outlets, local papers, fan sites, blogs, fantasy/team news) in 5 languages; players named in the news with out/doubtful/back; used in every match analysis and as model inputs | ✅ | `backend/scraping/`, `backend/match_news.py`, Team news page, match analysis window |
 | **Every leg's result** (ours from scores, Stake's from your bet lists, mismatches flagged), Results page, selected-pick correction used by strategies | ✅ (2026-12-03) | `backend/bet_results.py`, `backend/evaluation/picks.py`, Results page |
+| **Live analysis page**: animated walk-through of every Stake-linked upcoming match (data → reasons → models → correction vs Stake price → decision) | ✅ (2026-12-04) | `backend/api/routes_live.py`, `frontend/src/pages/LiveAnalysis.tsx` |
+| football-data.org match lists: fast final scores + Champions League "European games" input group | ✅ (2026-12-04) | `backend/collector/fdorg_matches.py` |
 
 ### Known issues / gaps
 - Models are honest and calibrated but **weaker than the market**; the player layer and injuries are the plan to close the gap. Don't enable auto mode for real money until paper trading shows a calibrated, positive edge.
@@ -157,7 +159,7 @@ Every response is stored untouched in `raw_provider_observations` first. Odds en
 | Provider | Free plan | Collects | Status |
 |---|---|---|---|
 | API-Football | 100/day, 10/min, seasons 2022–2024 | injuries per league-season, fixture lists, then **team stats + xG per fixture** (11,580 queued, 2022/23 to 2024/25); player stats per fixture queued but **on hold** | **on since 2026-11-26** (budget 90/day): injuries first, then xG (`fixtures/statistics`); see "xG before player stats" below |
-| football-data.org | 10/min, 12 competitions incl. Champions League | squads, matches (cross-league via the CL) | **on since 2026-11-26** (key in `.env` as `FOOTBALL_DATA_API_KEY`; budget 450/day, 10/min). Euros 2026/27 returns 404 (no tournament), marked unavailable |
+| football-data.org | 10/min, 12 competitions incl. Champions League | squads (Players page), match lists 2024/25 to now for the 6 top divisions + CL; current season re-fetched every 6 h | **on since 2026-11-26** (key in `.env` as `FOOTBALL_DATA_API_KEY`; budget 450/day, 10/min). Since 2026-12-04 its match lists are used (final scores, "European games" inputs); see "Live analysis" below. Euros 2026/27 returns 404 (no tournament), marked unavailable |
 | OpenLigaDB | free, no key | Bundesliga + 2. Bundesliga 2015 to now with goal minutes | on |
 | TheSportsDB | test key, ~30/min | team metadata | on |
 
@@ -597,13 +599,85 @@ Owner's questions: what the Value multi card means, which model bets, what train
   sure: on/off" line under the wallet strip. Tests: `tests/test_sure_mode.py`.
 - On 2026-12-04 the wallet was ₹499, so the rule was not active yet.
 
+### Live analysis page, and football-data.org put to use (2026-12-04)
+Owner's request: go through all the ML systems and explain how the data is used; fix football-data.org showing as unused;
+a page with a nice animated window of the actual analysis on the matches seen through the Stake helper.
+
+**How the data is used (the whole chain, as of today):**
+1. *Results and match stats* (football-data.co.uk seed 2015/16 to now, ESPN scraper, and now football-data.org scores)
+   → the matches table → Elo, Dixon-Coles and the point-in-time features (`backend/models/features.py`): form over
+   5/10 games, weighted form, home/away form, rest, attack/defence ratings on goals and shots on target, finishing,
+   head to head, league/tier/season stage.
+2. *Lineups* (ESPN, 27k matches) → player with/without impact → expected-XI features (group `players`).
+3. *News* (ESPN + 80 RSS feeds) → mood, volume, injury stories, players reported out (group `news`; the only extra
+   group the live models use, chosen by the training's auto-selection).
+4. *Team stats and xG* (ESPN, API-Football `fixtures/statistics`) → group `team_stats`; *injury lists*
+   (API-Football) → group `injuries`; *European games* (football-data.org, new) → group `europe`.
+   Groups that didn't lower log loss in the latest test are blanked for the live models (Training page shows why).
+5. Models: Elo, Dixon-Coles, blend, XGBoost (global / per league / auto), neural net (same three), **ML ensemble**
+   (average of the two "auto" models; the betting model). None of them sees odds.
+6. The forward test's temperature correction, then the **selected-pick correction** (`picks`), turn the model's chance
+   into the chance the strategies bet with.
+7. *Stake prices* (helper) only come in now: value = corrected chance × Stake price − 1; strategies apply their limits.
+
+**football-data.org bug:** it *was* collecting (36 responses: squads + 3 seasons of matches for PL, Championship,
+La Liga, Serie A, Bundesliga, Ligue 1 and the Champions League), but (a) `app.data_sources` listed it as
+`football_data` while the collector stores it as `football_data_org`, so the Data sources card showed 0 / "Never";
+(b) only the squad lists were read; the match lists sat unparsed; (c) the current season's match lists were fetched
+once (26 Nov) and never again. Fixed:
+- Data sources card uses `football_data_org` (and now lists OpenLigaDB).
+- `backend/collector/fdorg_matches.py`: clubs are matched once per league and season (only that league-season's clubs
+  are candidates; all 145 matched, relegated clubs included), then
+  - **final scores** for our league matches every automation cycle (`results.cycle`, source `football-data.org`;
+    only fills missing scores, disagreements counted; first dry run agreed on all 72 recent matches);
+  - **European games** (`load_europe`, 652 club-matches 2024 → Jan 2027) → feature group **`europe`**: days since /
+    until the club's nearest Champions League game (capped at `features.europe.days_cap`), CL games in the last
+    `recent_days`, points and goal difference per CL game recently. NaN outside the period the data covers. Off by
+    default; the weekly retrain's auto-selection tests it and keeps it only if it lowers log loss.
+    **First A/B test (2026-12-04, the auto-selection's quick XGBoost backtest, 2024/25 on, 8,886 matches, news on as
+    live):** coverage 95%; log loss 1.01675 without, 1.01685 with: **no gain yet** (needs 0.0003), so it stays off
+    until a retrain finds it helps (only 3 seasons of CL data; 1,142 test matches had a CL game within 30 days).
+- The current season's match lists have their own collector kind `current_matches`, re-fetched every 6 h
+  (`refresh_days = { teams = 7, current_matches = 0.25 }`; fractional days now allowed). Older seasons are not re-fetched.
+  Planner tasks that already exist now take the planner's kind/label (so last season's list stops refreshing in July).
+- Europe metrics added to the match analysis window (`[[analysis.metrics]]`, group "Europe").
+
+**Live analysis page** (Betting → Live analysis, `/live`; `GET /api/live`, `GET /api/live/{id}/explain`; settings `[live]`):
+the data feeding the models (counts per source, animated), a 5-step pipeline strip, and an auto-playing walk-through of
+every upcoming match the helper has linked to Stake (`stage_seconds` per step; pause, previous/next, "Show all",
+"Full analysis" opens the existing match window):
+1. *What the prediction is based on*: share of the XGBoost model's reasoning by kind of data, from XGBoost's own SHAP
+   contributions (`pred_contribs`) on the saved live inputs, with the feature groups blanked exactly as the live model
+   saw them (global or league-tuned booster as "auto" chose).
+2. *Strongest reasons*: the inputs that pushed most towards the home or away win, with their values.
+3. *Every model's chances*: animated home/draw/away bars for all 10 models, ★ = the betting model.
+4. *Chance vs Stake's price*: the model's chance, the corrected chance and Stake's implied chance per selection.
+5. *Decision*: best value on the match, what the latest strategy cycle did, the only-very-sure rule when active.
+Animation library: **Motion** (`motion`, open source, MIT; npm). Plain-words labels for every model input:
+`describe()` in `routes_live.py`.
+
+**What it showed on 2026-12-04 (40 Stake-linked matches):** the correction pulls the ensemble's chances down hard
+(e.g. Boulogne 39% → 31% vs Stake's 46%), so almost every match shows negative value; Stake prices exist for 1X2
+only (294 upcoming outcomes) — Over/Under 2.5 has 2 and BTTS none, because the helper's price refresh only asks for
+the `winner` group (`stake.price_refresh_groups`).
+
+**Read-only preview of a branch:** `SA_BACKGROUND=0` starts an API without the automation loop and collector, so a
+second copy (e.g. port 8010, dashboard with `SA_API_PORT=8010 SA_DASHBOARD_PORT=5180`) never bets, settles or
+collects alongside the main one.
+
+Tests: `tests/test_europe_and_live.py` (parsing ignores odds, Europe features point-in-time and capped, group switch,
+collector kinds/refresh, provider names, plain-words labels for every input).
+
 ### Next steps (in order)
 0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.6**, loaded from
    `C:\Users\Nirvaan\Desktop\SportsAnalyzer\extension`) and keep a logged-in Stake tab open. Until then, Stake
    prices and Stake scores don't refresh and no real bet can go out. Real bets also need a strategy in Auto/Approve
    mode switched on (strategy 6 is ready but still off/paper; that switch is the owner's).
-1. Nothing to do by hand: the weekly retrain re-tests players, injuries and team stats as their data grows (lineups
-   now 9,983 matches). Watch the Forward test page: calibration kicks in after 200 settled matches per model.
+1. Nothing to do by hand: the weekly retrain re-tests players, injuries, team stats and (new) European games as
+   their data grows (lineups now 27k matches).
+1. **Stake prices for Over/Under 2.5 and BTTS:** the helper only refreshes the `winner` group, so 4 of the 7
+   selections almost never have a Stake price. Find Stake's group name for totals / both teams to score (Learn mode on
+   a match page; `FixturePage_SlugFixture` uses `main`) and add it to `stake.price_refresh_groups`. Watch the Forward test page: calibration kicks in after 200 settled matches per model.
 1. Watch the **Results** page: once a few hundred more legs settle, check that the corrected chance tracks the hit
    rate per model and market (cross-validated row "All"), and which leagues and price ranges lose. If the correction
    keeps cutting almost every candidate, that is the evidence saying the models are not yet beating the price there.
@@ -634,7 +708,7 @@ Python 3.12 (`.venv`), FastAPI + uvicorn, SQLAlchemy 2 (async with asyncpg; psyc
 4. For Stake: Chrome with the **SportsAnalyzer Stake Helper** extension loaded from `extension/` and a logged-in stake.com tab.
 
 ### Dashboard pages
-Players (impact ratings, squads, best XI) · Team news (7-day mood, scored headlines, injuries) · Training (start/stop runs, live loss curve per season fold, global-vs-league table, backtest scores) · Data sources (collector switches, budgets, quota meters, queue) · Overview (top row: live Stake balance, money on Stake now with payout if all win, bets sent by the system today versus caps, strategies on; System card: helper, execution, learned requests, automation, predictions, scraper; In-play payout card; strategy controls: on/off, paper/approve/auto, reinvest %, settings incl. confidence band and multi legs) · Bet ledger (each leg's result) · Results (legs won/lost by model, strategy, market, league, price; the selected-pick correction) · Matches (model probabilities vs prices) · Stake (helper, balance, switches, learned requests, approvals, Your Stake bets + cash-out, outcomes) · Models (backtest metrics, calibration, simulated bets) · Data sources · Scraper (runs, live log, items) · Identity review. Pages marked P2–P4 in the sidebar are not built yet.
+Live analysis (animated walk-through of the analysis of every Stake-linked match) · Players (impact ratings, squads, best XI) · Team news (7-day mood, scored headlines, injuries) · Training (start/stop runs, live loss curve per season fold, global-vs-league table, backtest scores) · Data sources (collector switches, budgets, quota meters, queue) · Overview (top row: live Stake balance, money on Stake now with payout if all win, bets sent by the system today versus caps, strategies on; System card: helper, execution, learned requests, automation, predictions, scraper; In-play payout card; strategy controls: on/off, paper/approve/auto, reinvest %, settings incl. confidence band and multi legs) · Bet ledger (each leg's result) · Results (legs won/lost by model, strategy, market, league, price; the selected-pick correction) · Matches (model probabilities vs prices) · Stake (helper, balance, switches, learned requests, approvals, Your Stake bets + cash-out, outcomes) · Models (backtest metrics, calibration, simulated bets) · Data sources · Scraper (runs, live log, items) · Identity review. Pages marked P2–P4 in the sidebar are not built yet.
 
 ---
 

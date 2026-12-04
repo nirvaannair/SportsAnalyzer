@@ -7,6 +7,7 @@ const PROVIDER_LABEL: Record<string, string> = {
   fdcuk: 'football-data.co.uk',
   api_football: 'API-Football',
   football_data: 'football-data.org',
+  football_data_org: 'football-data.org',
   thesportsdb: 'TheSportsDB',
 }
 
