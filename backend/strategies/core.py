@@ -105,18 +105,30 @@ def best_per_market(candidates: Iterable[Candidate]) -> list[Candidate]:
     return sorted(best.values(), key=lambda c: c.edge, reverse=True)
 
 
+def ineligible_reasons(c: Candidate, *, min_edge: float, min_price: float, max_price: float,
+                       markets: Iterable[str], real_money: bool, min_prob: float = 0.0,
+                       max_prob: float = 1.0) -> list[str]:
+    """Every strategy rule this selection fails (empty = it may be bet): "market", "band" (confidence band),
+    "price" (odds range), "edge" (value) and "outcome" (real bets need a Stake outcome to bet on)."""
+    failed = []
+    if c.market not in set(markets):
+        failed.append("market")
+    if not (min_prob <= c.p <= max_prob):
+        failed.append("band")
+    if not (min_price <= c.price <= max_price):
+        failed.append("price")
+    if c.edge < min_edge:
+        failed.append("edge")
+    if real_money and not c.outcome_id:
+        failed.append("outcome")
+    return failed
+
+
 def eligible(c: Candidate, *, min_edge: float, min_price: float, max_price: float,
              markets: Iterable[str], real_money: bool, min_prob: float = 0.0, max_prob: float = 1.0) -> bool:
     """Value check plus the strategy's confidence band (e.g. only 20-60% outcomes)."""
-    if c.market not in set(markets):
-        return False
-    if not (min_prob <= c.p <= max_prob):
-        return False
-    if not (min_price <= c.price <= max_price):
-        return False
-    if c.edge < min_edge:
-        return False
-    return not (real_money and not c.outcome_id)  # real bets need a Stake outcome to bet on
+    return not ineligible_reasons(c, min_edge=min_edge, min_price=min_price, max_price=max_price, markets=markets,
+                                  real_money=real_money, min_prob=min_prob, max_prob=max_prob)
 
 
 def won(market: str, selection: str, home_goals: int, away_goals: int) -> bool:

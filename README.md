@@ -37,7 +37,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-04, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-04, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -109,6 +109,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | News: ESPN + 80 RSS/Atom feeds (outlets, local papers, fan sites, blogs, fantasy/team news) in 5 languages; players named in the news with out/doubtful/back; used in every match analysis and as model inputs | ✅ | `backend/scraping/`, `backend/match_news.py`, Team news page, match analysis window |
 | **Every leg's result** (ours from scores, Stake's from your bet lists, mismatches flagged), Results page, selected-pick correction used by strategies | ✅ (2026-12-03) | `backend/bet_results.py`, `backend/evaluation/picks.py`, Results page |
 | **Live analysis page**: animated walk-through of every Stake-linked upcoming match (data → reasons → models → correction vs Stake price → decision) | ✅ (2026-12-04) | `backend/api/routes_live.py`, `frontend/src/pages/LiveAnalysis.tsx` |
+| **Bet slips page**: animated funnel from the Stake fixtures captured to each strategy's legs, why each leg was picked, why near-misses weren't; SRL games excluded explicitly; La Liga 2 linking fixed | ✅ (2026-12-04) | `backend/slips.py`, `backend/api/routes_slips.py`, `frontend/src/pages/BetSlips.tsx` |
 | football-data.org match lists: fast final scores + Champions League "European games" input group | ✅ (2026-12-04) | `backend/collector/fdorg_matches.py` |
 | **API-Football Pro** (until 2027-01-04): every season since 2015/16, batched match details (xG, player ratings and stats, lineups), coach histories, hourly current fixtures, final scores | ✅ collecting (2026-12-04); new input groups "Player ratings" and "Coach" | `backend/collector/af_details.py`, `backend/models/extra_inputs.py` |
 | ClubElo ratings (collector + "ClubElo ratings" input group) | ⏳ built, but api.clubelo.com didn't answer on 2026-12-04, and the input stays blank until its method is checked odds-free | `backend/collector/clubelo.py` |
@@ -798,6 +799,60 @@ must beat halves, corrector ≈ identity on a calibrated model and learns a plan
 earlier seasons, adoption rules, prices refused, season-context features point-in-time, context group only tested
 when proposed).
 
+### Bet slips page: how each slip is built and why each match was picked (2026-12-04)
+Owner's request: a page with the same animations as Live analysis that shows the bet slips being generated and why
+those matches were selected ("Stake lists more than 700 soccer matches... I need to know why you picked those
+matches. Make sure the correct data is being used").
+
+**Page** (Betting → Bet slips, `/slips`; `GET /api/slips`; settings `[slips]`): pick a strategy (all non-archived
+ones, on or off, labelled paper / approve / auto) and watch it narrow Stake down to its legs:
+1. *Data checks strip*: Stake fixtures the helper captured (not kicked off), simulated (SRL) games excluded, leagues
+   we don't model, fixtures not linked to our matches, real linked matches, how many Stake prices are fresh.
+2. *Animated funnel*, one stage at a time (`slips.stage_seconds`): captured → real football in our 10 leagues →
+   linked to one of our matches → predicted by the strategy's model inside its window → with a fresh, open Stake price
+   → with value after the pick correction → passing every rule of the strategy → in the slip. Next to each stage:
+   how many were removed and why.
+3. *The slip*: legs drop into a slip card (match, league, kick-off, pick, Stake price and its age, the model's own
+   chance → corrected chance, value), then combined price, combined chance (legs independent), value, stake from the
+   strategy's sizing (pot %, Kelly or ladder), returns, expected profit, and what would happen (paper / waits for
+   approval / sent automatically; Stake execution on or off). With no slip right now: the strategy's own reason and
+   the slip it made most recently with each leg's result.
+4. *Why this match* (click a leg): every rule it passed with its numbers, and the model inputs that pushed most for
+   and against that exact pick (XGBoost's own contributions, the same explanation as Live analysis).
+5. *Why not these*: the strongest rejected selections and the first rule each failed (no value, value removed by the
+   pick correction, chance outside the band, odds outside the range, not very sure, or not the best combination).
+6. *Every selection, counted*: one row per selection the model has a chance for; each removal is counted once at the
+   first rule it fails, so the rows add up. Then the Stake fixtures left out with examples, and the latest slips made.
+
+**Same code as the autopilot, nothing re-implemented:** `backend/slips.py` calls `plan()` from
+`backend/strategies/engine.py` with a `trace`. `gather_candidates` records what became of every selection, and
+`core.ineligible_reasons` now lists every rule a selection fails (`eligible` = no reasons, same behaviour as before).
+`plan` also returns the pool it chose from and what only-very-sure mode removed. Previews, Autopilot and real cycles
+don't pass a trace and are unchanged. Read-only: the route rolls its session back.
+
+**Correct data, checked on 2026-12-04:**
+- The helper stores only the Stake pages it reads (our 10 leagues' tournament pages every 20 minutes, plus pages
+  the owner opens), so ~110 upcoming fixtures are captured, not Stake's 700+. Everything not captured is never
+  considered.
+- **Simulated games:** Stake's "Simulated Reality League" fixtures ("Ligue 1 SRL", "FC Toulouse SRL - Paris
+  Saint-Germain SRL") never matched a league (exact tournament names), so they were never linked. Now it is explicit:
+  `is_simulated` (`backend/execution/stake_parse.py`, words in `stake.simulated_markers`, whole words) keeps them out
+  of `league_code`, and `leg_problem` in `backend/execution/bettable.py` refuses any simulated price before a slip is
+  built and again before a real bet is sent ("simulated (SRL / virtual) fixture, not a real match").
+- **Bug fixed: Segunda División was never linked or bet.** Stake calls it "La Liga 2", but ESP2's `stake_names` only
+  had "laliga 2", so its 10 upcoming fixtures counted as a league we don't model. "la liga 2" was added. Stored
+  fixtures get their league at the next helper price refresh (or by re-parsing, `reparse_raw` in `stake_link.py`).
+- Prices: only open outcomes refreshed in the last `strategies.real.price_max_age_minutes` (45) are used for real
+  money (paper: `stake_price_max_age_hours`), and the page shows each leg's price age and the skipped prices.
+- What it showed: 110 captured → 88 real in our leagues (2 SRL, 2 basketball, 18 untracked incl. La Liga 2 before
+  the fix) → 83 linked → 81 predicted → 76 with a fresh price → 2 with value after the correction → 0 passing every
+  rule. The Compounder (on, auto) is waiting for bet #17; nothing else would bet. The pick correction (147 settled
+  picks) removes most of the value the raw models see (e.g. Tottenham to win: +16.9% raw, −0.3% corrected).
+
+Tests: `tests/test_slips.py` (fixture groups; SRL never gets a league or a bettable price; the correction is told
+apart from "no value"; on a test database the Stake funnel adds up, every stage is a subset of the one before, the
+selection rows add up, and an SRL fixture wrongly linked to a real match with the best price never becomes a leg).
+
 ### Next steps (in order)
 0. **Owner's decision (asked 2026-12-04):** Compounder (strategy 2) is enabled in **Auto** with Execution ON. So far
    it has placed ₹1 test bets only (1 lost, 1 open, 1 void), but the edge reality check says no edge level has made
@@ -855,7 +910,7 @@ Python 3.12 (`.venv`), FastAPI + uvicorn, SQLAlchemy 2 (async with asyncpg; psyc
 4. For Stake: Chrome with the **SportsAnalyzer Stake Helper** extension loaded from `extension/` and a logged-in stake.com tab.
 
 ### Dashboard pages
-Live analysis (animated walk-through of the analysis of every Stake-linked match, incl. the patterns that apply) · Patterns (what the pattern finder found, confirmed and adopted, with the held-out numbers) · Players (impact ratings, squads, best XI) · Team news (7-day mood, scored headlines, injuries) · Training (start/stop runs, live loss curve per season fold, global-vs-league table, backtest scores) · Data sources (collector switches, budgets, quota meters, queue) · Overview (top row: live Stake balance, money on Stake now with payout if all win, bets sent by the system today versus caps, strategies on; System card: helper, execution, learned requests, automation, predictions, scraper; In-play payout card; strategy controls: on/off, paper/approve/auto, reinvest %, settings incl. confidence band and multi legs) · Bet ledger (each leg's result) · Results (legs won/lost by model, strategy, market, league, price; the selected-pick correction) · Matches (model probabilities vs prices) · Stake (helper, balance, switches, learned requests, approvals, Your Stake bets + cash-out, outcomes) · Models (backtest metrics, calibration, simulated bets) · Data sources · Scraper (runs, live log, items) · Identity review. Pages marked P2–P4 in the sidebar are not built yet.
+Live analysis (animated walk-through of the analysis of every Stake-linked match, incl. the patterns that apply) · Bet slips (how each strategy narrows Stake down to its slip, why each leg, why not the near-misses, slips made) · Patterns (what the pattern finder found, confirmed and adopted, with the held-out numbers) · Players (impact ratings, squads, best XI) · Team news (7-day mood, scored headlines, injuries) · Training (start/stop runs, live loss curve per season fold, global-vs-league table, backtest scores) · Data sources (collector switches, budgets, quota meters, queue) · Overview (top row: live Stake balance, money on Stake now with payout if all win, bets sent by the system today versus caps, strategies on; System card: helper, execution, learned requests, automation, predictions, scraper; In-play payout card; strategy controls: on/off, paper/approve/auto, reinvest %, settings incl. confidence band and multi legs) · Bet ledger (each leg's result) · Results (legs won/lost by model, strategy, market, league, price; the selected-pick correction) · Matches (model probabilities vs prices) · Stake (helper, balance, switches, learned requests, approvals, Your Stake bets + cash-out, outcomes) · Models (backtest metrics, calibration, simulated bets) · Data sources · Scraper (runs, live log, items) · Identity review. Pages marked P2–P4 in the sidebar are not built yet.
 
 ---
 

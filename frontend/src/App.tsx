@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import {
   Activity, Bot, Brain, Bug, CalendarDays, FlaskConical, Database, GitMerge, GraduationCap, LayoutDashboard,
-  Newspaper, Power, Receipt, ScanSearch, Settings, Sparkles, Target, Users, Wallet,
+  Newspaper, Power, Receipt, ReceiptText, ScanSearch, Settings, Sparkles, Target, Users, Wallet,
 } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
@@ -9,6 +9,7 @@ import { GUIDE_RAIL_ID } from './components/Guide'
 import { StatusDot } from './components/ui'
 import { api } from './lib/api'
 import Autopilot from './pages/Autopilot'
+import BetSlips from './pages/BetSlips'
 import DataSources from './pages/DataSources'
 import ForwardTest from './pages/ForwardTest'
 import IdentityReview from './pages/IdentityReview'
@@ -43,6 +44,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
     items: [
       { to: '/', label: 'Overview', icon: LayoutDashboard },
       { to: '/live', label: 'Live analysis', icon: Activity },
+      { to: '/slips', label: 'Bet slips', icon: ReceiptText },
       { to: '/autopilot', label: 'Autopilot', icon: Bot },
       { to: '/matches', label: 'Matches', icon: CalendarDays },
       { to: '/value', label: 'Value bets', icon: Sparkles },
@@ -161,6 +163,7 @@ export default function App() {
           <Routes>
             <Route path="/" element={<Overview />} />
             <Route path="/live" element={<LiveAnalysis />} />
+            <Route path="/slips" element={<BetSlips />} />
             <Route path="/autopilot" element={<Autopilot />} />
             <Route path="/sources" element={<DataSources />} />
             <Route path="/matches" element={<Matches />} />

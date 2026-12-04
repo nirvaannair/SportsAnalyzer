@@ -1,0 +1,490 @@
+"""Bet slips page: how every strategy builds its slip right now, and why each match was (or wasn't) picked.
+
+Nothing is re-implemented here: each strategy's slip comes from the autopilot's own `plan()` (backend/
+strategies/engine.py), run with a trace that records what became of every selection (already bet, no
+usable price, or the strategy rules it failed). This module only counts and explains:
+
+  1. the Stake funnel: the fixtures the helper captured -> simulated (SRL / virtual) games, other sports,
+     leagues we don't model and fixtures not linked to one of our matches are taken out, with how many and
+     examples -> real matches in our 10 leagues, linked to ours (backend/execution/stake_link.py);
+  2. per strategy, matches: linked -> predicted by the strategy's model inside its window -> with a fresh,
+     open Stake price (backend/execution/bettable.py) -> with value after the selected-pick correction
+     (backend/evaluation/picks.py) -> passing every rule of the strategy -> in the slip; and the same per
+     selection, where every removal is counted so the steps add up;
+  3. per chosen leg: the checks it passed with its numbers, and the model inputs that pushed most for and
+     against it (XGBoost's own contributions, backend/api/routes_live.py);
+  4. the strongest rejected selections with the rule each one failed, and the slips actually made.
+
+Read-only: nothing is saved or sent. Prices only enter as the payout (value = chance x price - 1).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import statistics
+from collections import Counter
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+
+from backend.core.settings import cfg
+from backend.database.models import (
+    AppSetting,
+    Competition,
+    Match,
+    StakeFixture,
+    StakeOrder,
+    StakeOutcome,
+    Strategy,
+    StrategyBet,
+    Team,
+)
+from backend.execution.stake_parse import is_simulated
+from backend.strategies.core import Candidate, best_per_market
+from backend.strategies.engine import REAL_MODES, plan, sure_note
+
+SELECTION_LABEL = {("1x2", "home"): "{home} to win", ("1x2", "draw"): "Draw", ("1x2", "away"): "{away} to win",
+                   ("ou25", "over"): "Over 2.5 goals", ("ou25", "under"): "Under 2.5 goals",
+                   ("btts", "yes"): "Both teams score", ("btts", "no"): "Not both teams score"}
+MARKET_NAMES = {"1x2": "home / draw / away", "ou25": "over / under 2.5 goals", "btts": "both teams to score"}
+STAKE_MARKETS = {"1": "1x2", "29": "btts"}  # Betradar codes; 18 = totals (only "total=2.5" is ours)
+
+# Stake fixtures that can't be bet, in the order they are taken out.
+STAKE_GROUPS = (
+    ("simulated", "Simulated (SRL / virtual) games",
+     "computer-generated games such as \"Ligue 1 SRL\": not real matches, never analysed or bet"),
+    ("other_sport", "Other sports", "not football"),
+    ("untracked", "Leagues we don't model", "not one of our 10 leagues, so the models have nothing to say"),
+    ("unlinked", "Not linked to one of our matches",
+     "in our leagues, but no match of ours fits it by date and team names, so it is never bet"),
+)
+
+
+def classify(fixture: StakeFixture) -> str:
+    """Which group a Stake fixture falls in: one of STAKE_GROUPS' keys, or "linked" (usable)."""
+    if is_simulated(fixture.name, fixture.tournament, fixture.country, fixture.home_name, fixture.away_name):
+        return "simulated"
+    if fixture.sport not in (None, "soccer"):
+        return "other_sport"
+    if fixture.league_code is None:
+        return "untracked"
+    if fixture.match_id is None:
+        return "unlinked"
+    return "linked"
+
+
+def _minutes(now: datetime, then: datetime | None) -> float | None:
+    return None if then is None else round((now - then).total_seconds() / 60, 1)
+
+
+# --------------------------------------------------------------------------- 1. the Stake funnel
+
+async def stake_funnel(session: AsyncSession, now: datetime) -> dict[str, Any]:
+    fixtures = (await session.execute(select(StakeFixture).where(StakeFixture.start_time > now)
+                                      .order_by(StakeFixture.start_time))).scalars().all()
+    by_group: dict[str, list[StakeFixture]] = {}
+    for f in fixtures:
+        by_group.setdefault(classify(f), []).append(f)
+    n_examples = cfg("slips.examples")
+    groups = [{"key": key, "label": label, "why": why, "count": len(by_group.get(key, [])),
+               "examples": [{"name": f.name, "tournament": f.tournament, "country": f.country,
+                             "detail": f.link_detail if key == "unlinked" else None}
+                            for f in by_group.get(key, [])[:n_examples]]}
+              for key, label, why in STAKE_GROUPS]
+    untracked = Counter((f.country, f.tournament) for f in by_group.get("untracked", []))
+    linked = by_group.get("linked", [])
+    linked_match_ids = sorted({f.match_id for f in linked})
+
+    # How fresh the Stake prices on those fixtures are.
+    outcomes = (await session.execute(
+        select(StakeOutcome.seen_at, StakeOutcome.active, StakeOutcome.market_code, StakeOutcome.specifiers)
+        .where(StakeOutcome.stake_fixture_id.in_([f.id for f in linked] or ["-"]),
+               StakeOutcome.selection.is_not(None)))).all()
+    ages = [_minutes(now, seen) for seen, *_ in outcomes]
+    real_limit = cfg("strategies.real.price_max_age_minutes")
+    paper_limit = cfg("strategies.stake_price_max_age_hours") * 60
+    markets = Counter(STAKE_MARKETS.get(code) or ("ou25" if code == "18" and spec == "total=2.5" else "other")
+                      for _, _, code, spec in outcomes)
+    refresh = await session.get(AppSetting, "stake_price_refresh_result")
+    return {
+        "captured": len(fixtures),
+        "groups": groups,
+        "real_in_our_leagues": len(fixtures) - sum(g["count"] for g in groups[:3]),
+        "linked": len(linked),
+        "linked_matches": len(linked_match_ids),
+        "linked_match_ids": linked_match_ids,
+        "untracked_tournaments": [{"country": c, "tournament": t, "count": n}
+                                  for (c, t), n in untracked.most_common(cfg("slips.tournaments"))],
+        "prices": {
+            "outcomes": len(outcomes),
+            "open": sum(1 for _, active, *_ in outcomes if active),
+            "newest_minutes": min(ages) if ages else None,
+            "median_minutes": round(statistics.median(ages), 1) if ages else None,
+            "oldest_minutes": max(ages) if ages else None,
+            "fresh_real": sum(1 for a in ages if a <= real_limit),
+            "fresh_paper": sum(1 for a in ages if a <= paper_limit),
+            "real_limit_minutes": real_limit, "paper_limit_minutes": paper_limit,
+            "markets": dict(markets),
+            "last_refresh": refresh.value if refresh and isinstance(refresh.value, dict) else None,
+        },
+    }
+
+
+# --------------------------------------------------------------------------- 2. per strategy
+
+def _rule_text(code: str, c: Candidate, s: Strategy, leg_edge: float) -> str:
+    if code == "market":
+        return f"{MARKET_NAMES.get(c.market, c.market)} is not one of this strategy's markets"
+    if code == "no_value":
+        return f"no value: {c.edge:+.1%} (needs {leg_edge:.0%}+)"
+    if code == "correction":
+        p_raw = c.p if c.p_raw is None else c.p_raw
+        return (f"value {p_raw * c.price - 1:+.1%} on the model's own {p_raw:.0%}, but {c.edge:+.1%} after the pick correction "
+                f"({c.p:.0%}; needs {leg_edge:.0%}+)")
+    if code == "band":
+        return f"chance {c.p:.0%} is outside this strategy's {s.min_prob:.0%}–{s.max_prob:.0%} band"
+    if code == "price":
+        return f"price {c.price:.2f} is outside this strategy's {s.min_price:g}–{s.max_price:g} odds range"
+    if code == "outcome":
+        return "no Stake outcome to bet on (real money needs one)"
+    return code
+
+
+# Selection funnel: rules in the order they are counted (a selection failing several counts at the first).
+RULE_ORDER = ("market", "no_value", "correction", "band", "price", "outcome")
+RULE_LABELS = {"used": "Already bet by this strategy", "unpriced": "No usable price",
+               "market": "Market not used by this strategy", "no_value": "No value by the model's chance",
+               "correction": "Value removed by the pick correction", "band": "Chance outside the strategy's band",
+               "price": "Odds outside the strategy's range", "outcome": "No Stake outcome (real money)",
+               "not_sure": "Not very sure (only-very-sure mode)", "not_chosen": "Passed, but not chosen"}
+
+
+def first_rule(row: dict[str, Any], leg_edge: float) -> str | None:
+    """The first rule (RULE_ORDER) a traced selection fails; None = a candidate. "edge" is split into
+    "no_value" (no value even by the model's own chance) and "correction" (the pick correction took it)."""
+    failed = set(row.get("failed") or [])
+    if "edge" in failed:
+        c = row["candidate"]
+        failed.discard("edge")
+        failed.add("correction" if (c.p_raw if c.p_raw is not None else c.p) * c.price - 1 >= leg_edge
+                   else "no_value")
+    return next((code for code in RULE_ORDER if code in failed), None)
+
+
+def _chosen(planned: dict[str, Any]) -> list[Candidate]:
+    out = []
+    for item in planned["bets"]:
+        out.extend(item["multi"].legs if "multi" in item else [item["single"]])
+    return out
+
+
+def _not_chosen_reason(s: Strategy, planned: dict[str, Any], c: Candidate, chosen: list[Candidate]) -> str:
+    notes = planned["notes"]
+    if s.bet_style == "multi":
+        if not planned["bets"]:
+            return notes[0] if notes else "no slip could be built"
+        if any(x.match_id == c.match_id for x in chosen):
+            return "another selection on the same match is in the slip (one leg per match)"
+        if s.target_odds:
+            return f"not part of the best slip near {s.target_odds:g} odds (highest chance x odds wins)"
+        return f"the {s.multi_legs} legs with more value were chosen"
+    if c not in best_per_market(planned.get("pool") or []):
+        return "another selection on this match and market has more value"
+    if notes:
+        return notes[0]
+    if s.kind == "compound":
+        return "a ladder bets one step at a time: the pick with more value was chosen"
+    return "stake would be below the minimum"
+
+
+async def _match_rows(session: AsyncSession, ids: set[int]) -> dict[int, dict[str, Any]]:
+    if not ids:
+        return {}
+    home, away = aliased(Team), aliased(Team)
+    rows = (await session.execute(
+        select(Match, home.name, away.name, Competition.code, Competition.name)
+        .join(home, home.id == Match.home_team_id).join(away, away.id == Match.away_team_id)
+        .join(Competition, Competition.id == Match.competition_id).where(Match.id.in_(ids)))).all()
+    fixtures = dict((await session.execute(select(StakeFixture.match_id, StakeFixture.name).where(
+        StakeFixture.match_id.in_(ids)))).all())
+    return {m.id: {"match_id": m.id, "home": h, "away": a, "match": f"{h} v {a}", "league": code,
+                   "league_name": name, "kickoff_at": m.kickoff_at, "date": m.match_date,
+                   "stake_name": fixtures.get(m.id)} for m, h, a, code, name in rows}
+
+
+def _pick(c: Candidate | dict[str, Any], match: dict[str, Any]) -> str:
+    market, selection = (c.market, c.selection) if isinstance(c, Candidate) else (c["market"], c["selection"])
+    return SELECTION_LABEL[(market, selection)].format(home=match["home"], away=match["away"])
+
+
+def _row(c: Candidate, match: dict[str, Any], ages: dict[str, float | None]) -> dict[str, Any]:
+    return {**match, "market": c.market, "selection": c.selection, "pick": _pick(c, match), "price": c.price,
+            "price_source": c.price_source, "price_age_minutes": ages.get(c.outcome_id or ""),
+            "implied": round(1 / c.price, 4), "p_raw": round(c.p if c.p_raw is None else c.p_raw, 4),
+            "p": round(c.p, 4), "edge": round(c.edge, 4), "edge_raw": round((c.p if c.p_raw is None else c.p_raw) * c.price - 1, 4),
+            "fair_price": round(1 / c.p, 2) if c.p > 0 else None}
+
+
+def _checks(c: Candidate, s: Strategy, leg_edge: float, real: bool, row: dict[str, Any],
+            sure: dict[str, Any] | None) -> list[str]:
+    """Why this leg passed: every rule it met, with its numbers."""
+    out = []
+    if c.price_source == "stake":
+        out.append(f"Real match in {row['league_name']}, linked to Stake's “{row['stake_name']}”")
+        limit = cfg("strategies.real.price_max_age_minutes") if real else cfg("strategies.stake_price_max_age_hours") * 60
+        age = row["price_age_minutes"]
+        out.append(f"Stake price {c.price:.2f}, open and refreshed {age:.0f} min ago (limit {limit:g} min)"
+                   if age is not None else f"Stake price {c.price:.2f}, open")
+    else:
+        out.append(f"Market-average price {c.price:.2f} (paper only: this can't be bet on Stake)")
+    moved = abs(row["p_raw"] - c.p) >= 0.0005
+    out.append(f"{s.model}: {row['p_raw']:.0%} → {c.p:.0%} after the pick correction" if moved
+               else f"{s.model}: {c.p:.0%} (the pick correction left it unchanged)")
+    out[-1] += f"; Stake's price says {1 / c.price:.0%}"
+    out.append(f"Value {c.edge:+.1%} (each {'leg' if s.bet_style == 'multi' else 'bet'} needs {leg_edge:.0%}+)")
+    if s.min_prob > 0 or s.max_prob < 1:
+        out.append(f"Chance inside the {s.min_prob:.0%}–{s.max_prob:.0%} band")
+    out.append(f"Odds inside {s.min_price:g}–{s.max_price:g}")
+    if sure:
+        out.append(f"Very sure: {c.p:.0%} ≥ {sure['min_chance']:.0%} (only-very-sure mode)")
+    if s.bet_style == "multi":
+        out.append("One leg per match; legs treated as independent")
+    return out
+
+
+def _lean(e: dict[str, Any], market: str, selection: str) -> float:
+    """How much an input pushed towards this selection (XGBoost log-odds contributions)."""
+    if market == "1x2":
+        return {"home": e["home"] - e["away"], "away": e["away"] - e["home"], "draw": e["draw"]}[selection]
+    sign = 1 if selection in ("over", "yes") else -1
+    return sign * (e["over25"] if market == "ou25" else e["btts"])
+
+
+async def _reasons(match_ids: set[int]) -> dict[int, dict[str, Any]]:
+    """XGBoost's input contributions for each match (the Live analysis explanation), or why not."""
+    from backend.api.routes_analysis import live_features
+    from backend.api.routes_live import explain_row
+
+    frame = await asyncio.to_thread(live_features) if match_ids else None
+    out: dict[int, dict[str, Any]] = {}
+    for match_id in match_ids:
+        hit = None if frame is None else frame[frame["match_id"] == match_id]
+        if hit is None or hit.empty:
+            out[match_id] = {"error": "no saved model inputs for this match yet (saved at each prediction refresh)"}
+            continue
+        try:
+            out[match_id] = await asyncio.to_thread(explain_row, hit.reset_index(drop=True))
+        except Exception as exc:  # no trained model yet, xgboost missing...
+            out[match_id] = {"error": getattr(exc, "detail", None) or str(exc)}
+    return out
+
+
+def leg_reasons(explained: dict[str, Any] | None, market: str, selection: str) -> dict[str, Any] | None:
+    if not explained:
+        return None
+    if "error" in explained:
+        return {"error": explained["error"]}
+    n = cfg("slips.reasons_per_leg")
+    scored = [({k: e[k] for k in ("label", "side", "kind", "value")}, _lean(e, market, selection))
+              for e in explained["inputs"]]
+    pro = sorted((x for x in scored if x[1] > 0), key=lambda x: -x[1])[:n]
+    con = sorted((x for x in scored if x[1] < 0), key=lambda x: x[1])[:max(1, n // 2)]
+    return {"variant": explained["variant"],
+            "for": [{**e, "push": round(v, 4)} for e, v in pro], "against": [{**e, "push": round(v, 4)} for e, v in con]}
+
+
+def _what_happens(s: Strategy, execution_on: bool) -> str:
+    if s.archived:
+        return "archived: never bets"
+    if not s.enabled:
+        return "switched off: this is only what it would build, nothing is bet"
+    if s.paused_reason:
+        return f"paused: {s.paused_reason}"
+    if s.mode == "paper":
+        return "paper: recorded as a pretend bet, never sent to Stake"
+    if s.mode == "approve":
+        return "approve: real money, waits for your click on the Stake page"
+    return ("auto: real money, sent by the Stake helper without a click (bets above the approval amount still wait)"
+            + ("" if execution_on else "; Stake execution is OFF, so nothing goes out until you switch it on"))
+
+
+async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int], execution_on: bool,
+                        now: datetime) -> dict[str, Any]:
+    trace: list[dict[str, Any]] = []
+    planned = await plan(session, s, trace=trace)
+    real = planned["real"]
+    gathered = planned.get("gathered") or {}
+    leg_edge = gathered.get("leg_edge", s.min_edge)
+    sure = planned.get("sure_mode")
+    pool = planned.get("pool") or []
+    not_sure = planned.get("not_sure") or []
+    chosen = _chosen(planned)
+
+    # Selections: every removal counted at its first failing rule, so the steps add up.
+    fate = Counter()
+    for row in trace:
+        fate[row["stage"] if row["stage"] != "priced" else (first_rule(row, leg_edge) or "candidate")] += 1
+    selections = [{"key": "total", "label": "Selections with a model chance", "count": len(trace)}]
+    selections += [{"key": k, "label": RULE_LABELS[k], "count": -fate[k]} for k in ("used", "unpriced", *RULE_ORDER)]
+    selections.append({"key": "candidates", "label": "Pass every rule", "count": fate["candidate"]})
+    if sure and not sure["blocked"]:
+        selections.append({"key": "not_sure", "label": RULE_LABELS["not_sure"], "count": -len(not_sure)})
+    blocked = fate["candidate"] - len(not_sure) - len(pool)  # plan stopped before choosing (only-very-sure wait)
+    if blocked:
+        selections.append({"key": "blocked", "label": f"Held back: {planned['notes'][0]}", "count": -blocked})
+    selections.append({"key": "not_chosen", "label": RULE_LABELS["not_chosen"], "count": -(len(pool) - len(chosen))})
+    selections.append({"key": "chosen", "label": "In the slip" if s.bet_style == "multi" else "Bets", "count": len(chosen)})
+
+    # Matches, Stake path only (market-average prices are counted apart: they can't be bet on Stake).
+    priced_rows = [r for r in trace if r["stage"] == "priced"]
+    on_stake = [r for r in priced_rows if r["candidate"].price_source == "stake"]
+    analysed = set(gathered.get("match_ids") or [])
+    predicted = linked_ids & analysed
+    funnel = [
+        {"key": "predicted", "label": f"Predicted by {s.model} (next {cfg('strategies.lookahead_days')} days)",
+         "count": len(predicted),
+         "note": f"{len(linked_ids) - len(predicted)} linked matches are outside the window, kick off within "
+                 f"{cfg('strategies.min_minutes_before_kickoff')} min or aren't in its leagues"},
+        {"key": "priced", "label": "With a fresh, open Stake price", "count": len({r["match_id"] for r in on_stake}),
+         "note": f"Stake prices must be under {cfg('strategies.real.price_max_age_minutes')} min old"
+                 if real else f"paper: Stake prices under {cfg('strategies.stake_price_max_age_hours')} h old"},
+        {"key": "value", "label": "With value after the pick correction",
+         "count": len({r["match_id"] for r in on_stake if r["candidate"].edge >= leg_edge}),
+         "note": f"chance x price - 1 of at least {leg_edge:.0%} on some selection"},
+        {"key": "rules", "label": "Pass every rule of the strategy",
+         "count": len({c.match_id for c in pool if c.price_source == "stake"}),
+         "note": "markets, chance band, odds range" + (", only-very-sure" if sure else "")},
+        {"key": "chosen", "label": "In the slip" if s.bet_style == "multi" else "Bet",
+         "count": len({c.match_id for c in chosen if c.price_source == "stake"}),
+         "note": ("the best combination of legs, one per match" if s.bet_style == "multi"
+                  else f"best selection per match and market, at most {s.max_bets_per_day} bets a day")},
+    ]
+    avg_rows = [r for r in priced_rows if r["candidate"].price_source == "market_avg"]
+    market_avg = {"matches": len({r["match_id"] for r in avg_rows}),
+                  "candidates": sum(1 for c in pool if c.price_source == "market_avg"),
+                  "chosen": sum(1 for c in chosen if c.price_source == "market_avg")}
+
+    # Strongest rejected selections, with the rule each failed.
+    rejected: list[tuple[Candidate, str]] = []
+    for row in priced_rows:
+        code = first_rule(row, leg_edge)
+        if code:
+            rejected.append((row["candidate"], _rule_text(code, row["candidate"], s, leg_edge)))
+    rejected += [(c, f"chance {c.p:.0%} is below the {sure['min_chance']:.0%} only-very-sure bar") for c in not_sure]
+    rejected += [(c, _not_chosen_reason(s, planned, c, chosen)) for c in pool if c not in chosen]
+    rejected.sort(key=lambda x: -x[0].edge)
+    rejected = rejected[: cfg("slips.near_misses")]
+
+    ids = {c.match_id for c in chosen} | {c.match_id for c, _ in rejected}
+    matches = await _match_rows(session, ids)
+    outcome_ids = [c.outcome_id for c in [*chosen, *(c for c, _ in rejected)] if c.outcome_id]
+    ages = {o: _minutes(now, seen) for o, seen in (await session.execute(
+        select(StakeOutcome.outcome_id, StakeOutcome.seen_at).where(
+            StakeOutcome.outcome_id.in_(outcome_ids or ["-"])))).all()}
+    explained = await _reasons({c.match_id for c in chosen})
+
+    def leg(c: Candidate) -> dict[str, Any]:
+        row = _row(c, matches[c.match_id], ages)
+        return {**row, "checks": _checks(c, s, leg_edge, real, row, sure),
+                "reasons": leg_reasons(explained.get(c.match_id), c.market, c.selection)}
+
+    bets = []
+    for item in planned["bets"]:
+        legs = list(item["multi"].legs) if "multi" in item else [item["single"]]
+        chosen_bet = item.get("multi") or item["single"]
+        p_raw = 1.0
+        for c in legs:
+            p_raw *= c.p if c.p_raw is None else c.p_raw
+        stake = item["stake"]
+        bets.append({"type": "multi" if "multi" in item else "single", "legs": [leg(c) for c in legs],
+                     "price": round(chosen_bet.price, 3), "p": round(chosen_bet.p, 4), "p_raw": round(p_raw, 4),
+                     "edge": round(chosen_bet.edge, 4), "stake": stake, "returns": round(stake * chosen_bet.price, 2),
+                     "expected_profit": round(stake * chosen_bet.edge, 2)})
+
+    notes = ([sure_note(sure)] if sure and not sure["blocked"] else []) + list(planned["notes"])
+    if not planned["bets"] and not notes:
+        notes.append("no selection passed its filters (value, price and chance limits)")
+    tol = cfg("strategies.multi.target_tolerance")
+    return {
+        "id": s.id, "name": s.name, "enabled": s.enabled, "mode": s.mode, "real": real, "archived": s.archived,
+        "paused": s.paused_reason, "bet_style": s.bet_style, "kind": s.kind, "model": s.model,
+        "what_happens": _what_happens(s, execution_on),
+        "rules": {"leg_edge": leg_edge, "min_edge": s.min_edge, "min_prob": s.min_prob, "max_prob": s.max_prob,
+                  "min_price": s.min_price, "max_price": s.max_price, "markets": s.markets, "leagues": s.leagues,
+                  "max_bets_per_day": s.max_bets_per_day, "multi_legs": s.multi_legs, "target_odds": s.target_odds,
+                  "target_window": [round(s.target_odds * (1 - tol), 2), round(s.target_odds * (1 + tol), 2)]
+                  if s.bet_style == "multi" and s.target_odds else None,
+                  "stake_pct": s.stake_pct, "kelly_fraction": s.kelly_fraction, "starting_bet": s.starting_bet,
+                  "reinvest_pct": s.reinvest_pct, "max_stake": s.max_stake},
+        "available": planned["available"], "wallet": planned.get("wallet"), "ladder_stake": planned.get("ladder_stake"),
+        "analysed": planned["analysed"], "candidates": planned["candidates"],
+        "funnel": funnel, "selections": selections, "market_avg": market_avg,
+        "bets": bets, "notes": notes, "skipped": planned["skipped"], "sure_mode": sure,
+        "rejected_prices": dict(gathered.get("rejected") or {}),
+        "near_misses": [{**_row(c, matches[c.match_id], ages), "reason": why} for c, why in rejected],
+    }
+
+
+# --------------------------------------------------------------------------- 4. slips actually made
+
+async def history(session: AsyncSession, limit: int) -> list[dict[str, Any]]:
+    from backend.api.routes_bet_results import legs_by_bet
+
+    rows = (await session.execute(
+        select(StrategyBet, Strategy.name, StakeOrder.status)
+        .join(Strategy, Strategy.id == StrategyBet.strategy_id)
+        .join(StakeOrder, StakeOrder.id == StrategyBet.stake_order_id, isouter=True)
+        .order_by(StrategyBet.id.desc()).limit(limit))).all()
+    legs = await legs_by_bet(session, {b.id for b, *_ in rows})
+    ids = {leg["match_id"] for b, *_ in rows for leg in (b.legs or [])} | {b.match_id for b, *_ in rows}
+    matches = await _match_rows(session, ids)
+    out = []
+    for b, name, order_status in rows:
+        results = {leg["leg_index"]: leg for leg in legs.get(b.id, [])}
+        slip_legs = []
+        for i, raw in enumerate(b.legs or []):
+            match = matches.get(raw["match_id"])
+            result = results.get(i) or {}
+            slip_legs.append({"match_id": raw["match_id"], "match": match["match"] if match else None,
+                              "league": match["league"] if match else None,
+                              "pick": _pick(raw, match) if match else f"{raw['market']} {raw['selection']}",
+                              "price": raw.get("price"), "p": raw.get("p"), "p_raw": raw.get("p_raw"),
+                              "price_source": raw.get("price_source"), "status": result.get("status", "open"),
+                              "score": result.get("score"), "stake_result": result.get("stake_result"),
+                              "mismatch": result.get("mismatch")})
+        out.append({"id": b.id, "strategy": name, "mode": b.mode, "type": "multi" if b.market == "multi" else "single",
+                    "price": b.price, "p": b.p_model, "edge": b.edge, "stake": b.stake, "status": b.status,
+                    "profit": b.profit, "order_status": order_status, "stake_result": b.stake_result,
+                    "stake_payout": b.stake_payout, "created_at": b.created_at, "settled_at": b.settled_at,
+                    "legs": slip_legs})
+    return out
+
+
+# --------------------------------------------------------------------------- the page
+
+async def view(session: AsyncSession) -> dict[str, Any]:
+    now = datetime.now(UTC)
+    stake = await stake_funnel(session, now)
+    strategies = (await session.execute(select(Strategy).where(Strategy.archived.is_(False))
+                                        .order_by(Strategy.enabled.desc(), Strategy.id))).scalars().all()
+    execution = await session.get(AppSetting, "stake_execution_enabled")
+    execution_on = bool(execution and execution.value)
+    linked = set(stake["linked_match_ids"])
+    views = [await strategy_view(session, s, linked, execution_on, now) for s in strategies]
+    from backend.evaluation.picks import load_state
+
+    picks = await load_state(session)
+    return {
+        "at": now, "today": date.today(), "stake": stake, "strategies": views,
+        "history": await history(session, cfg("slips.history")),
+        "execution_on": execution_on,
+        "real_modes": list(REAL_MODES),
+        "correction": {"active": bool(picks.get("active")) and bool(cfg("picks.apply_to_strategies")),
+                       "picks": picks.get("n_unique", 0)},
+        "tracked_leagues": [{"code": lg["code"], "name": lg["name"]} for lg in cfg("leagues")],
+        "window_days": cfg("strategies.lookahead_days"),
+        "kickoff_cutoff": (now + timedelta(minutes=cfg("strategies.min_minutes_before_kickoff"))).isoformat(),
+    }

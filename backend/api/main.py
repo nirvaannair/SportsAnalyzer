@@ -28,6 +28,7 @@ from backend.api.routes_patterns import router as patterns_router
 from backend.api.routes_players import router as players_router
 from backend.api.routes_scraper import router as scraper_router
 from backend.api.routes_settings import router as settings_router
+from backend.api.routes_slips import router as slips_router
 from backend.api.routes_stake import router as stake_router
 from backend.api.routes_strategies import router as strategies_router
 from backend.api.routes_teams import router as teams_router
@@ -83,6 +84,7 @@ app.include_router(value_router)
 app.include_router(bet_results_router)
 app.include_router(live_router)
 app.include_router(patterns_router)
+app.include_router(slips_router)
 
 
 @app.middleware("http")
