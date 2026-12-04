@@ -209,6 +209,8 @@ history_start = "2019-07-01"    # oldest date the history backfill goes back to
 newest_first_years = 2          # backfill the last N years first, then the rest in chunks
 chunk_years = 2                 # size of each older chunk
 recent_every_hours = 2          # fetch recent results + upcoming fixtures this often (alongside the backfill)
+health_grace_minutes = 45       # Scraper page: a job counts as overdue this long after it was due
+health_runs = 200               # newest runs looked at for the Scraper page's health lines
 recent_days_back = 10
 recent_days_ahead = 14
 load_every_minutes = 15         # load lineups this often while a long crawl runs
@@ -1242,6 +1244,9 @@ retry_after_seconds = 60        # back-off after "too many requests"
 insert_batch = 2000             # queue rows written per database statement (Postgres allows ~32k values each)
 forbidden_endpoint_words = ["odds", "bookmaker", "bets", "predictions"]
 replan_minutes = 20             # how often the queue is re-planned (new fixtures, refreshes, new match details)
+# Data sources page: a provider with requests waiting and budget left that fetched nothing for this long (while
+# the collector has been running at least as long) is shown as "Stalled".
+health = { stalled_minutes = 15 }
 
 [collector.providers.api_football]
 label = "API-Football"

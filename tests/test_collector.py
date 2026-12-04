@@ -329,3 +329,54 @@ async def test_a_task_that_cannot_be_stored_fails_after_max_attempts(db_session)
         await mark_attempt_failed(db_session, task.id, "Could not store the answer: DBAPIError")
     await db_session.refresh(task)
     assert task.status == "failed" and task.attempts == cfg("collector.max_attempts") and "DBAPIError" in task.error
+
+
+def test_health_tells_working_stalled_failing_and_waiting_apart() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from backend.collector.engine import health
+
+    now = datetime(2026, 12, 4, 16, tzinfo=UTC)
+    quiet = timedelta(minutes=cfg("collector.health.stalled_minutes"))
+    base = dict(master=True, enabled=True, configured=True, paused_until=None, reason=None, waiting=1368, failed=0,
+                last_outcome="ok", last_error=None, errors_today=0, used=205, budget=7300,
+                running_since=now - 4 * quiet, now=now)
+    assert health(**base, last_request=now - timedelta(minutes=1))["state"] == "working"
+    # The 2026-12-04 stall: work waiting, budget left, nothing fetched for an hour.
+    stalled = health(**base, last_request=now - timedelta(hours=1))
+    assert stalled["state"] == "stalled" and "1 h" in stalled["text"]
+    # Just restarted: not called stalled before the collector had a chance to run.
+    assert health(**{**base, "running_since": now}, last_request=now - timedelta(hours=1))["state"] == "working"
+    # ClubElo not answering: its only task failed.
+    failing = health(**{**base, "waiting": 0, "failed": 1, "errors_today": 3, "last_outcome": None,
+                        "last_error": "Network error: ConnectTimeout"}, last_request=None)
+    assert failing["state"] == "failing" and "ConnectTimeout" in failing["text"]
+    assert health(**{**base, "waiting": 0}, last_request=now)["state"] == "idle"
+    assert health(**{**base, "used": 7300}, last_request=now - timedelta(hours=1))["state"] == "paused"
+    assert health(**{**base, "enabled": False}, last_request=None)["state"] == "off"
+
+
+def test_scraper_health_on_time_overdue_and_failed() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from backend.database.models import ScrapeRun
+    from backend.scraping.auto import health
+
+    now = datetime(2026, 12, 4, 16, tzinfo=UTC)
+    recent = {"leagues": "", "date_from": "2026-11-24", "date_to": "2026-12-18"}
+
+    def run(i, spider, minutes_ago, status="finished", args=None, stats=None):
+        return ScrapeRun(id=i, spider=spider, status=status, args=args or {}, stats=stats or {"items": 10},
+                         created_at=now - timedelta(minutes=minutes_ago), message=None)
+
+    news = [run(10 + i, s, 20, stats={"items": 2000, "http_errors": {"405": 9, "301": 10}})
+            for i, s in enumerate(cfg("news.spiders"))]
+    ok = health([run(1, "espn_matches", 30, args=recent), *news], enabled=True, now=now)
+    assert ok["state"] == "ok"
+    assert any(j["refused"] == 9 and "9 pages refused" in j["text"] for j in ok["jobs"])  # 405s, not redirects
+    late = health([run(1, "espn_matches", 60 * cfg("scraper.recent_every_hours") + 120, args=recent), *news],
+                  enabled=True, now=now)
+    assert late["state"] == "late" and late["jobs"][0]["state"] == "late"
+    failed = health([run(1, "espn_matches", 30, status="failed", args=recent), *news], enabled=True, now=now)
+    assert failed["state"] == "failed"
+    assert health([], enabled=False, now=now)["state"] == "off"

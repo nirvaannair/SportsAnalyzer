@@ -58,10 +58,10 @@ class AutoPatch(BaseModel):
 
 @router.get("/auto")
 async def get_auto() -> dict[str, Any]:
-    from backend.scraping.auto import get_auto as read
+    from backend.scraping.auto import status
 
     async with AsyncSessionFactory() as session:
-        return await read(session)
+        return await status(session)
 
 
 @router.patch("/auto")

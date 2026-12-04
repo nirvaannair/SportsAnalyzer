@@ -90,6 +90,20 @@ function AutoScrape() {
             Collects the history from {setting<string>('scraper.history_start').slice(0, 4)} to now, newest seasons first, then every {setting<number>('scraper.recent_every_hours')} hours fetches the last {setting<number>('scraper.recent_days_back')} days and next {setting<number>('scraper.recent_days_ahead')}. If ESPN says
             "too many requests", the crawl pauses and carries on by itself.
           </p>
+          {auto.data?.health && (
+            <ul className="mt-2 space-y-1 text-xs">
+              {auto.data.health.jobs.map((j) => (
+                <li key={j.job} className="flex items-start gap-1.5">
+                  <span className="mt-1"><StatusDot tone={({ off: 'off', ok: 'ok', running: 'ok', late: 'warn', failed: 'bad' } as const)[j.state]} /></span>
+                  <span>
+                    <span className="font-medium">{j.label}</span>
+                    <span className="text-zinc-500 dark:text-zinc-400"> (every {j.every_minutes >= 120 ? `${j.every_minutes / 60} h` : `${j.every_minutes} min`}): </span>
+                    <span className={j.state === 'failed' ? 'text-rose-600 dark:text-rose-400' : j.state === 'late' ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-600 dark:text-zinc-300'}>{j.text}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
           {auto.data?.last_action && (
             <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
               Last: {auto.data.last_action.action} · {new Date(auto.data.last_action.at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}
@@ -131,6 +145,7 @@ export default function Scraper() {
   const queryClient = useQueryClient()
   const runs = useQuery({ queryKey: ['scraper', 'runs'], queryFn: api.scraperRuns, refetchInterval: refresh('live') })
   const totals = useQuery({ queryKey: ['scraper', 'totals'], queryFn: api.scraperTotals, refetchInterval: refresh('fast') })
+  const auto = useQuery({ queryKey: ['scraper', 'auto'], queryFn: api.scraperAuto, refetchInterval: refresh('normal') })
   const list = runs.data ?? []
   const active = list.find(isActive)
   const [selected, setSelected] = useState<number | null>(null)
@@ -172,6 +187,12 @@ export default function Scraper() {
       />
 
       <Guide items={[
+        {
+          title: 'Is it working?',
+          body: 'Look at the lines under "Keep scraping automatically": one per automatic job (recent results and upcoming matches every few hours, the news every hour). Green = its latest run finished on time. Amber = overdue (it should have run by now). Red = its latest run failed. "Pages refused" are sites (mostly news sites) that block feed readers; that is normal and the rest still arrive. The run list on the left shows every run; click one for its log.',
+          verdict: auto.data?.health?.state === 'ok' ? 'good' : auto.data?.health?.state === 'failed' ? 'bad' : 'medium',
+          verdictLabel: ({ ok: 'On schedule', late: 'Overdue', failed: 'A job failed', off: 'Off' } as const)[auto.data?.health?.state ?? 'off'],
+        },
         {
           title: 'What the scraper does',
           body: 'Scrapy (an open-source scraping tool) reads ESPN match pages: starting XIs, substitutions with minutes, goals, cards and player stats. This is what the player features are built from.',

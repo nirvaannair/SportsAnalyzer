@@ -35,6 +35,14 @@ async def get_auto(session: AsyncSession) -> dict[str, Any]:
     return {"enabled": bool(value.get("enabled", True)), "last_action": value.get("last_action")}
 
 
+async def status(session: AsyncSession) -> dict[str, Any]:
+    """The switch, the last thing the automatic scraper did, and whether each job is on schedule."""
+    auto = await get_auto(session)
+    runs = list((await session.execute(select(ScrapeRun).order_by(ScrapeRun.id.desc())
+                                       .limit(cfg("scraper.health_runs")))).scalars())
+    return {**auto, "health": health(runs, auto["enabled"])}
+
+
 async def set_auto(session: AsyncSession, **values: Any) -> dict[str, Any]:
     current = await get_auto(session)
     current.update(values)
@@ -85,6 +93,56 @@ async def _launch(spider: str, args: dict[str, str]) -> int:
     run_id = await asyncio.to_thread(runner.create_run, spider, args)
     await asyncio.to_thread(runner.launch, run_id)
     return run_id
+
+
+def _refused(run: ScrapeRun) -> int:
+    """Pages a site refused or that no longer exist (HTTP 4xx) in one run; redirects don't count."""
+    errors = (run.stats or {}).get("http_errors") or {}
+    return sum(int(n) for code, n in errors.items() if str(code).startswith("4"))
+
+
+def health(runs: list[ScrapeRun], enabled: bool, now: datetime | None = None) -> dict[str, Any]:
+    """Is the scraper really working? One line per automatic job (newest run first in `runs`):
+    ok = its latest run finished and the next one isn't overdue; late = overdue by more than
+    scraper.health_grace_minutes (the automation loop starts jobs every 15 minutes); failed = its latest
+    run failed; running = a run is going now."""
+    now = now or datetime.now(UTC)
+    grace = timedelta(minutes=cfg("scraper.health_grace_minutes"))
+    jobs = [("recent", "Recent results & upcoming matches (ESPN)",
+             [r for r in runs if r.spider == "espn_matches" and not _is_backfill(r)],
+             timedelta(hours=cfg("scraper.recent_every_hours")))]
+    labels = {"espn_news": "ESPN news", "rss_news": "News feeds (RSS)"}
+    jobs += [(spider, labels.get(spider, spider), [r for r in runs if r.spider == spider],
+              timedelta(minutes=cfg("news.every_minutes"))) for spider in cfg("news.spiders")]
+    out = []
+    for key, label, job_runs, every in jobs:
+        last = job_runs[0] if job_runs else None
+        line = {"job": key, "label": label, "every_minutes": round(every.total_seconds() / 60),
+                "last_at": last.created_at if last else None, "status": last.status if last else None,
+                "items": (last.stats or {}).get("items") if last else None, "refused": _refused(last) if last else 0}
+        if not enabled:
+            line.update(state="off", text="Automatic scraping is off")
+        elif last is None:
+            line.update(state="late", text="Never run yet")
+        elif last.status in ACTIVE:
+            line.update(state="running", text=f"Running now (run #{last.id})")
+        elif last.status == "failed":
+            line.update(state="failed", text=f"Last run #{last.id} failed: {last.message or 'see its log'}")
+        elif now - last.created_at > every + grace:
+            line.update(state="late", text=f"Overdue: due every {_span(every)}, last run {_span(now - last.created_at)} ago")
+        else:
+            refused = f"; {line['refused']} pages refused by their sites" if line["refused"] else ""
+            line.update(state="ok", text=f"OK: run #{last.id} {_span(now - last.created_at)} ago, "
+                                         f"{line['items'] or 0:,} items{refused}")
+        out.append(line)
+    states = {line["state"] for line in out}
+    overall = "off" if not enabled else "failed" if "failed" in states else "late" if "late" in states else "ok"
+    return {"state": overall, "jobs": out}
+
+
+def _span(delta: timedelta) -> str:
+    minutes = int(delta.total_seconds() // 60)
+    return f"{minutes} min" if minutes < 120 else f"{minutes // 60} h"
 
 
 async def cycle(session: AsyncSession, today: date | None = None) -> dict[str, Any]:
