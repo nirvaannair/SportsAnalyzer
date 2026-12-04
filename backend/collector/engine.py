@@ -45,6 +45,8 @@ SETTING_KEY = "collector"
 
 # In-process runtime state (the loop and the API share one process).
 RUNTIME: dict[str, dict[str, Any]] = {name: {} for name in PROVIDERS}
+# The loop itself: when it started, its last full pass, and the last error that stopped a pass.
+LOOP: dict[str, Any] = {}
 
 
 def default_state() -> dict[str, Any]:
@@ -666,24 +668,30 @@ async def tick(client: httpx.AsyncClient) -> int:
                     runtime["reason"] = "Today's credits are used up (the rest waits for tomorrow)"
                     continue
             if task is None:
-                runtime["reason"] = ("Back-fill done for today (the rest of the budget is kept for refreshes)"
+                runtime["reason"] = ("Today's budget is used up (requests that cost nothing still run)"
+                                     if used >= budget else
+                                     "Back-fill done for today (the rest of the budget is kept for refreshes)"
                                      if reserved else "Queue empty"
                                      + (" (the rest is on hold in settings)" if held_kinds(name) else ""))
                 continue
             task_id, label = task.id, task.label
+            error = None
             try:
                 outcome = await run_task(session, provider, task, client)
+                error = task.error if outcome != "ok" else None
                 await session.commit()
             except Exception as exc:
                 # One answer we can't parse must never stall the queue (or the other providers behind it):
                 # the task is counted as a failed attempt and the loop moves on.
                 log.exception("collector task %s (%s) failed", task_id, label)
                 await session.rollback()
-                await mark_attempt_failed(session, task_id, f"Could not store the answer: {type(exc).__name__}: {exc}")
+                error = f"Could not store the answer: {type(exc).__name__}: {exc}"
+                await mark_attempt_failed(session, task_id, error)
                 await session.commit()
                 outcome = "failed"
             ran += 1
             runtime.update({"last_at": datetime.now(UTC), "last_task": label, "last_outcome": outcome,
+                            "last_error": error[:300] if error else None,
                             "reason": None, "next_at": datetime.now(UTC) + timedelta(seconds=interval_s(name))})
             if outcome == "quota":
                 runtime["paused_until"], runtime["reason"] = _next_utc_midnight(), "Provider says today's quota is used up"
@@ -768,6 +776,7 @@ async def loop() -> None:
     load_dotenv(ENV_FILE)
     await asyncio.sleep(25)  # let the server finish starting
     planned_at: datetime | None = None
+    LOOP.update(started_at=datetime.now(UTC), last_pass_at=None, last_error=None, last_error_at=None)
     async with httpx.AsyncClient(timeout=30, headers={"User-Agent": "SportsAnalyzer/0.1 (personal research)"}) as client:
         while True:
             try:
@@ -781,8 +790,10 @@ async def loop() -> None:
                             await session.commit()
                             planned_at = datetime.now(UTC)
                 await tick(client)
-            except Exception:
+                LOOP["last_pass_at"] = datetime.now(UTC)
+            except Exception as exc:
                 log.exception("collector tick failed")
+                LOOP.update(last_error=f"{type(exc).__name__}: {str(exc)[:300]}", last_error_at=datetime.now(UTC))
                 await asyncio.sleep(30)
             await asyncio.sleep(1)
 
@@ -795,6 +806,47 @@ def _plan_text(name: str) -> str:
     end = str(status.get("end") or "")[:10]
     return f"{status.get('plan')} (reported by the provider){' until ' + end if end else ''}: "            f"{status.get('limit_day')} requests/day" + (f", {RUNTIME[name]['per_minute']}/minute"
                                                        if RUNTIME[name].get("per_minute") else "")
+
+
+def health(*, master: bool, enabled: bool, configured: bool, paused_until: datetime | None, reason: str | None,
+           waiting: int, failed: int, last_request: datetime | None, last_outcome: str | None, last_error: str | None,
+           errors_today: int, used: int, budget: int, running_since: datetime | None,
+           now: datetime | None = None) -> dict[str, str]:
+    """Is this provider really collecting? -> {state, text}. state: off | working | idle | paused | failing | stalled.
+
+    Stalled = it has requests waiting and budget left, isn't paused, the collector has been running for a while,
+    and still nothing was fetched for collector.health.stalled_minutes: the sign that something is stuck."""
+    now = now or datetime.now(UTC)
+    quiet = timedelta(minutes=float(cfg("collector.health.stalled_minutes")))
+    ago = "never" if last_request is None else _ago(now - last_request)
+    if not configured:
+        return {"state": "off", "text": "Needs its key in .env"}
+    if not master or not enabled:
+        return {"state": "off", "text": "Off"}
+    if paused_until and paused_until > now:
+        return {"state": "paused", "text": f"Waiting: {reason or 'paused'} (resumes {paused_until:%H:%M} UTC)"}
+    if last_outcome in ("retry", "failed", "auth", "quota") or (failed and not waiting and errors_today):
+        return {"state": "failing", "text": f"Failing: {last_error or 'the last requests failed'} (last success {ago})"}
+    if waiting and used < budget and running_since and now - running_since > quiet \
+            and (last_request is None or now - last_request > quiet):
+        return {"state": "stalled", "text": f"Stalled: {waiting:,} requests waiting and budget left, but nothing "
+                                            f"fetched for {ago.removesuffix(' ago')}"}
+    if not waiting:
+        return {"state": "idle", "text": f"Up to date (nothing waiting) · last request {ago}"}
+    if used >= budget:
+        return {"state": "paused", "text": f"Today's budget is used up · last request {ago}"}
+    return {"state": "working", "text": f"Working · last request {ago}"}
+
+
+def _ago(delta: timedelta) -> str:
+    minutes = int(delta.total_seconds() // 60)
+    if minutes < 1:
+        return "just now"
+    if minutes < 60:
+        return f"{minutes} min ago"
+    if minutes < 60 * 24:
+        return f"{minutes // 60} h ago"
+    return f"{minutes // (60 * 24)} d ago"
 
 
 async def overview(session: AsyncSession) -> dict[str, Any]:
@@ -825,6 +877,23 @@ async def overview(session: AsyncSession) -> dict[str, Any]:
         recent = (await session.execute(
             select(CollectorTask).where(CollectorTask.provider == name, CollectorTask.done_at.is_not(None))
             .order_by(CollectorTask.done_at.desc()).limit(5))).scalars().all()
+        last_error = (await session.execute(
+            select(CollectorTask.error).where(CollectorTask.provider == name, CollectorTask.status == "failed",
+                                              CollectorTask.error.is_not(None))
+            .order_by(CollectorTask.id.desc()).limit(1))).scalar_one_or_none()
+        queue = by_provider.get(name, {})
+        held = sum(h["pending"] for h in on_hold.get(name, []))
+        budget = min(int(state["providers"][name]["daily_budget"]), daily_limit(name))
+        if p.settings.get("monthly_quota"):
+            budget = min(budget, await credit_allowance(session, name, u.requests if u else 0))
+        last_request = runtime.get("last_at") or (recent[0].done_at if recent else None)
+        status = health(
+            master=state["enabled"], enabled=state["providers"][name]["enabled"], configured=p.configured(),
+            paused_until=runtime.get("paused_until"), reason=runtime.get("reason"),
+            waiting=queue.get("pending", 0) - held, failed=queue.get("failed", 0), last_request=last_request,
+            last_outcome=runtime.get("last_outcome"), last_error=runtime.get("last_error") or last_error,
+            errors_today=u.errors if u else 0, used=u.requests if u else 0, budget=budget,
+            running_since=LOOP.get("started_at"))
         providers.append({
             "name": name, "label": p.label, "plan": _plan_text(name), "collects": p.collects, "signup_url": p.signup_url,
             "needs_key": p.key_env is not None, "key_env": p.key_env, "configured": p.configured(),
@@ -837,11 +906,12 @@ async def overview(session: AsyncSession) -> dict[str, Any]:
             if p.settings.get("monthly_quota") else None,
             "queue": by_provider.get(name, {}), "on_hold": on_hold.get(name, []),
             "paused_until": runtime.get("paused_until"), "reason": runtime.get("reason"),
-            "last_at": runtime.get("last_at"), "last_task": runtime.get("last_task"),
+            "last_at": last_request, "last_task": runtime.get("last_task"), "health": status,
             "recent": [{"label": t.label, "status": t.status, "items": t.items, "error": t.error, "done_at": t.done_at}
                        for t in recent],
         })
-    return {"enabled": state["enabled"], "providers": providers}
+    return {"enabled": state["enabled"], "providers": providers,
+            "loop": {k: LOOP.get(k) for k in ("started_at", "last_pass_at", "last_error", "last_error_at")}}
 
 
 async def reset_failed(session: AsyncSession, provider: str) -> int:

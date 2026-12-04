@@ -52,8 +52,10 @@ function ProviderCard({ p, masterOn, onChange }: {
   const total = (q.pending ?? 0) + (q.done ?? 0) + (q.failed ?? 0) + (q.unavailable ?? 0)
   const running = masterOn && p.enabled && p.configured
   const paused = p.paused_until && new Date(p.paused_until) > new Date()
-  const tone = !p.configured ? 'off' : running ? (paused ? 'warn' : 'ok') : 'off'
-  const status = !p.configured
+  const h = p.health
+  const tone = h ? ({ off: 'off', working: 'ok', idle: 'ok', paused: 'warn', failing: 'bad', stalled: 'bad' } as const)[h.state]
+    : !p.configured ? 'off' : running ? (paused ? 'warn' : 'ok') : 'off'
+  const status = h ? h.text : !p.configured
     ? `Needs ${p.key_env} in .env`
     : !p.enabled ? 'Off'
     : !masterOn ? 'On, waiting for the collector switch'
@@ -112,7 +114,7 @@ function ProviderCard({ p, masterOn, onChange }: {
                  className="tabular w-20 rounded-md border border-zinc-200 bg-white px-2 py-1 dark:border-zinc-800 dark:bg-zinc-900" />
           {p.plan_daily_limit !== null && <span className="text-zinc-400">max {p.plan_daily_limit} on the free plan</span>}
         </div>
-        <div className="text-xs text-zinc-500 dark:text-zinc-400">{status}</div>
+        <div className={`text-xs ${h?.state === 'failing' || h?.state === 'stalled' ? 'font-medium text-rose-600 dark:text-rose-400' : h?.state === 'paused' ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-500 dark:text-zinc-400'}`}>{status}</div>
         {!p.configured && p.signup_url && (
           <a href={p.signup_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:underline dark:text-emerald-400">
             Get a free key <ExternalLink className="size-3" />
@@ -164,6 +166,22 @@ function CollectorPanel() {
                     onChange={(v) => change.mutate({ enabled: v })} />
           </div>
         </div>
+        {c?.enabled && c.loop && (
+          <div className="border-t border-zinc-100 px-5 py-2.5 text-xs dark:border-zinc-800">
+            {c.loop.last_error && c.loop.last_error_at && (!c.loop.last_pass_at || c.loop.last_error_at > c.loop.last_pass_at) ? (
+              <span className="text-rose-600 dark:text-rose-400">
+                <StatusDot tone="bad" /> The collector's last pass failed {relative(c.loop.last_error_at).toLowerCase()}: {c.loop.last_error}
+              </span>
+            ) : (
+              <span className="text-zinc-500 dark:text-zinc-400">
+                <StatusDot tone={c.loop.last_pass_at ? 'ok' : 'warn'} />{' '}
+                {c.loop.last_pass_at ? `Collector running: last pass ${relative(c.loop.last_pass_at).toLowerCase()}` : 'Collector starting (first pass after about half a minute)'}
+                {c.loop.started_at ? ` · started ${relative(c.loop.started_at).toLowerCase()}` : ''}
+                {' · '}each card says whether that provider is really collecting
+              </span>
+            )}
+          </div>
+        )}
         {change.error && <p className="px-5 pb-3 text-sm text-rose-600">{(change.error as Error).message}</p>}
       </Card>
       <div className="grid gap-4 md:grid-cols-2">
@@ -183,6 +201,7 @@ export default function DataSources() {
   const on = c?.providers.filter((p) => c.enabled && p.enabled && p.configured) ?? []
   const missingKeys = c?.providers.filter((p) => !p.configured) ?? []
   const af = c?.providers.find((p) => p.name === 'api_football')
+  const stuck = c?.providers.filter((p) => p.health?.state === 'failing' || p.health?.state === 'stalled') ?? []
 
   return (
     <>
@@ -193,6 +212,12 @@ export default function DataSources() {
           body: 'Downloads extra data from free football APIs a little at a time, all day. Each provider has its own switch. It never goes over a free plan: it spaces requests out and stops at the daily budget, then carries on after midnight (UTC).',
           verdict: on.length ? 'good' : 'medium',
           verdictLabel: on.length ? `${on.length} collecting` : 'Off',
+        },
+        {
+          title: 'Is each provider really collecting?',
+          body: 'The line at the bottom of each card says so: "Working" (fetched recently), "Up to date" (nothing waiting), "Waiting" (budget used or paused until a time), "Failing" (the provider is not answering or refuses; the error is shown) or "Stalled" (requests waiting and budget left, but nothing fetched for a while: something is stuck). The line under the collector switch shows when the collector last went round all providers, or the error that stopped it.',
+          verdict: stuck.length ? 'bad' : 'good',
+          verdictLabel: stuck.length ? `${stuck.map((p) => p.label).join(', ')}: needs a look` : 'All fine',
         },
         {
           title: 'Daily budget and the meter',

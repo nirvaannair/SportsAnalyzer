@@ -301,8 +301,14 @@ export type CollectorProvider = {
   on_hold: { kind: string; label: string; pending: number }[]
   paused_until: string | null; reason: string | null; last_at: string | null; last_task: string | null
   recent: { label: string; status: string; items: number | null; error: string | null; done_at: string }[]
+  health?: { state: 'off' | 'working' | 'idle' | 'paused' | 'failing' | 'stalled'; text: string }
 }
-export type Collector = { enabled: boolean; providers: CollectorProvider[] }
+export type CollectorLoop = { started_at: string | null; last_pass_at: string | null; last_error: string | null; last_error_at: string | null }
+export type Collector = { enabled: boolean; providers: CollectorProvider[]; loop?: CollectorLoop }
+export type ScraperJob = { job: string; label: string; every_minutes: number; last_at: string | null; status: string | null
+  items: number | null; refused: number; state: 'off' | 'ok' | 'running' | 'late' | 'failed'; text: string }
+export type ScraperAuto = { enabled: boolean; last_action: { at: string; action: string } | null
+  health?: { state: 'off' | 'ok' | 'late' | 'failed'; jobs: ScraperJob[] } }
 
 export type PlayerRow = {
   id: number; name: string; team_id: number | null; team: string | null; league: string | null; position: string | null
@@ -609,7 +615,7 @@ export const api = {
   startScrape: (body: { spider: string; leagues: string[]; date_from: string; date_to: string; refetch: boolean }) =>
     post<{ id: number }>('/api/scraper/runs', body),
   stopScrape: (id: number) => post(`/api/scraper/runs/${id}/stop`),
-  scraperAuto: () => request<{ enabled: boolean; last_action: { at: string; action: string } | null }>('/api/scraper/auto'),
+  scraperAuto: () => request<ScraperAuto>('/api/scraper/auto'),
   setScraperAuto: (enabled: boolean) => patch<{ enabled: boolean }>('/api/scraper/auto', { enabled }),
   collector: () => request<Collector>('/api/collector'),
   setCollector: (body: { enabled?: boolean; providers?: Record<string, { enabled?: boolean; daily_budget?: number }> }) =>

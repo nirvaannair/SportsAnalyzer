@@ -914,6 +914,20 @@ pass hit the same error. Fixed: `af_details.player_rows` keeps one row per playe
 answer can't be stored now counts as a failed attempt (`mark_attempt_failed`, failed for good after
 `collector.max_attempts`) instead of stopping the loop.
 
+**Is it working? (owner's question, 2026-12-04):** the Data sources page and the Scraper page now say so plainly.
+- *Data sources*: every provider card ends with a health line from `engine.health`: Working (fetched recently),
+  Up to date (nothing waiting), Waiting (budget used / paused until a time), **Failing** (the provider isn't
+  answering or refuses, with the error) or **Stalled** (requests waiting and budget left, but nothing fetched for
+  `collector.health.stalled_minutes` while the collector has been running that long: the 14:43 UTC case above).
+  Under the collector switch: when the collector last went round all providers, or the error that stopped it
+  (`engine.LOOP`). The time of the last request now comes from the database after a restart, so a fresh start no
+  longer says "Starting…" forever.
+- *Scraper*: one line per automatic job (recent results + upcoming matches, ESPN news, RSS news) from
+  `scraping.auto.health`: OK with the last run and items, **Overdue** (`scraper.health_grace_minutes` past due) or
+  **Failed**. "Pages refused" counts HTTP 4xx answers (news sites blocking feed readers, normal); redirects don't count.
+- **ClubElo (checked 2026-12-04, evening):** clubelo.com answers, but api.clubelo.com (the CSV API) times out on
+  http and https. Its card now shows "Failing: Network error…". Nothing to fix on our side; it retries daily.
+
 Tests: `tests/test_odds_api.py` (parsing incl. the 2.5 line only and no exchanges, BTTS, refresh tiers, credits
 spread to the reset, costs, only the price provider may ask for odds, quota/key errors, fair chances and CLV; on a
 test database: linking + team memory, prices stored, nothing written after kickoff, closing copied, CLV, unsure
