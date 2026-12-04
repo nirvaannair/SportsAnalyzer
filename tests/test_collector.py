@@ -290,3 +290,16 @@ async def test_coverage_skips_empty_injury_lists_and_details(db_session) -> None
         CollectorTask.kind == "fixture_details"))).scalars() for i in t.params["ids"].split("-")}
     if league == 39:
         assert asked == {"501"}  # no details for a season without coverage
+
+
+def test_moved_kickoff_needs_more_than_the_tolerance() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from backend.collector.af_details import moved_kickoff
+
+    tolerance = timedelta(minutes=cfg("collector.providers.api_football.kickoff_change_minutes"))
+    ours = datetime(2026, 12, 5, 13, 0, tzinfo=UTC)
+    assert moved_kickoff(ours, datetime(2026, 12, 4, 19, 0, tzinfo=UTC), tolerance)  # moved to the Friday
+    assert not moved_kickoff(ours, ours + tolerance, tolerance)
+    assert moved_kickoff(None, ours, tolerance)  # ours unknown: take API-Football's
+    assert "NS" in cfg("collector.providers.api_football.statuses_upcoming")

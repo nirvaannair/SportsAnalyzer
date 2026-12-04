@@ -227,10 +227,14 @@ async def cycle(session_factory) -> dict[str, Any]:
         await session.commit()
     report["football_data_org"] = fdorg
 
+    from backend.collector.af_details import apply_kickoffs as apply_af_kickoffs
     from backend.collector.af_details import apply_results as apply_af_results
 
     async with session_factory() as session:
         af = await apply_af_results(session)
+        af_kickoffs = await apply_af_kickoffs(session)
+        if af_kickoffs:
+            af = {**af, "kickoffs_moved": af_kickoffs.get("moved", 0)}
         state = await _state(session)
         state["af_last"] = {"at": datetime.now(UTC).isoformat(), **af}
         await _save_state(session, state)

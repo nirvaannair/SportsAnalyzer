@@ -1269,6 +1269,10 @@ sidelined = { kind = "sidelined", endpoint = "sidelined", label = "Injury histor
 superseded_kinds = ["fixture_statistics", "fixture_players"]
 followups = []                  # per-fixture requests: none any more (see details)
 statuses_finished = ["FT", "AET", "PEN"]
+# Upcoming matches whose kick-off API-Football's current fixture lists may move (TV picks, cup ties): ours is
+# updated when it differs by more than kickoff_change_minutes, so Stake's price isn't refused for a stale time.
+statuses_upcoming = ["NS"]
+kickoff_change_minutes = 5
 # Back-fill (everything except the refresh_days kinds) stops this many requests short of the daily budget,
 # so the current season's fixture lists and injury lists can still be refreshed later in the day.
 backfill_reserve = 400
