@@ -634,6 +634,9 @@ once (26 Nov) and never again. Fixed:
     until the club's nearest Champions League game (capped at `features.europe.days_cap`), CL games in the last
     `recent_days`, points and goal difference per CL game recently. NaN outside the period the data covers. Off by
     default; the weekly retrain's auto-selection tests it and keeps it only if it lowers log loss.
+    **First A/B test (2026-12-04, the auto-selection's quick XGBoost backtest, 2024/25 on, 8,886 matches, news on as
+    live):** coverage 95%; log loss 1.01675 without, 1.01685 with: **no gain yet** (needs 0.0003), so it stays off
+    until a retrain finds it helps (only 3 seasons of CL data; 1,142 test matches had a CL game within 30 days).
 - The current season's match lists have their own collector kind `current_matches`, re-fetched every 6 h
   (`refresh_days = { teams = 7, current_matches = 0.25 }`; fractional days now allowed). Older seasons are not re-fetched.
   Planner tasks that already exist now take the planner's kind/label (so last season's list stops refreshing in July).
