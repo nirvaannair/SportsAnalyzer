@@ -1328,6 +1328,11 @@ default = false
 label = "European matches"
 about = "Champions League games around each match (days since and until, games in the last weeks) and recent European form, from football-data.org."
 
+[training.feature_groups.context]
+default = false
+label = "Season context"
+about = "Promoted / relegated sides and the league's goals per game so far this season. Proposed by the pattern finder; only tested when a confirmed pattern points to it."
+
 [training.feature_groups.team_stats]
 default = false
 label = "Team match stats"
@@ -1374,6 +1379,7 @@ rating_start_shots_on_target = 4.2
 rating_home_advantage_start = 0.2
 head_to_head_meetings = 6
 team_stats_window = 5           # matches averaged for the team-stats features
+league_goals_min_matches = 20   # "league goals per game this season" stays blank until this many are played
 # European matches (football-data.org): "days since/until" stop at days_cap (= no European game near);
 # recent_days counts games in that window; form averages points and goal difference over form_matches.
 europe = { days_cap = 10, recent_days = 30, form_matches = 6 }
@@ -1968,3 +1974,233 @@ league_sd = 0.2                 # league offsets: where picks do better or worse
 p_clip = [0.01, 0.99]           # chances are kept inside this range on the logit scale
 cv_folds = 5                    # cross-validated check: matches split into this many groups
 cv_seed = 7
+
+# ---------------------------------------------------------------------------------------------
+# Pattern finder and corrector (backend/models/patterns.py, backend/patterns.py, Patterns page)
+# ---------------------------------------------------------------------------------------------
+# Goes through every finished match with an out-of-sample prediction of the betting model (walk-forward
+# backtest + forward test) and looks for segments where it is systematically wrong. A pattern is found on
+# the earlier seasons and must hold on the latest `confirm_seasons`. A small corrector learns from the
+# confirmed ones and is only used for live predictions in a market where it beat the raw model on
+# held-out seasons (walk-forward: patterns and corrector from earlier seasons, scored on the next one).
+# Football data and the model's own chances only; never odds.
+[patterns]
+enabled = true                  # re-mine automatically (after every training run, and as results settle)
+apply_live = true               # live predictions use the corrector in the markets where it was adopted
+model = ""                      # model to check and correct; empty = strategies.default_model
+confirm_seasons = 2             # latest seasons held back to confirm what the earlier ones show
+min_matches = 300               # a segment needs this many matches in the earlier seasons ...
+min_confirm_matches = 100       # ... and this many in the later ones to count as confirmed
+fdr = 0.05                      # Benjamini-Hochberg false discovery rate over every test run
+confirm_fdr = 0.1               # ... and over the found patterns when checking them on the later seasons
+min_gap = 0.02                  # ignore gaps smaller than this (2 points) even when "significant"
+pairs = true                    # also test two conditions together (e.g. league x favourite)
+pair_min_extra = 0.01           # a pair must be this much further off than each of its halves alone
+max_findings = 300              # keep at most this many found patterns per run (strongest first)
+p_clip = [0.001, 0.999]         # chances kept inside this range on the logit scale
+newton_steps = 25               # steps when fitting a segment's shift
+max_shift = 2.0                 # largest shift (logit units) a single segment may suggest
+calibration_bins = 10           # equal-width bins for the calibration error
+eval_seasons = 3                # the corrector is tested walk-forward on this many latest seasons
+eval_min_matches = 500          # a season needs this many matches to be one of them
+remine_every_days = 1           # re-mine at least this often ...
+remine_after_new_results = 50   # ... or once this many forward-test matches have settled since the last run
+stale_hours = 6                 # a run still "running" after this long is marked failed
+proposal_groups = ["context"]   # input groups the training only tests when a confirmed pattern points to them
+history_runs = 30               # runs shown on the Patterns page
+# Corrector: eta_k = s*log p_k + c_k + sum of pattern weights; priors keep it at "no change" without evidence.
+corrector = { slope_sd = 0.1, intercept_sd = 0.2, pattern_sd = 0.15, max_patterns = 40 }
+# Adopt per market only when, on the held-out seasons, log loss drops by min_gain, calibration error gets no
+# worse than max_calibration_worse, and it is better in at least min_seasons_better of the seasons.
+adopt = { min_gain = 0.0003, max_calibration_worse = 0.002, min_seasons_better = 2 }
+
+# Facets: ways to cut the matches. kind = "category" (one segment per value; template words it) or
+# "bins" (edges: lower bound included, upper excluded; names: one per bin). Columns are model inputs
+# (backend/models/features.py) or the model's own chances (fav_margin = home - away chance,
+# top_p = largest of home/draw/away, goals_ratings = expected goals from the ratings, rest_diff).
+[[patterns.facets]]
+key = "league"
+column = "league"
+kind = "category"
+template = "{}"
+
+[[patterns.facets]]
+key = "tier"
+column = "tier"
+kind = "bins"
+edges = [0.5, 1.5, 2.5]
+names = ["top division", "second division"]
+
+[[patterns.facets]]
+key = "stage"
+column = "season_progress"
+kind = "bins"
+edges = [-inf, 0.2, 0.75, inf]
+names = ["early season", "mid season", "late season"]
+
+[[patterns.facets]]
+key = "month"
+column = "month"
+kind = "category"
+template = "in {}"
+
+[[patterns.facets]]
+key = "elo_gap"
+column = "elo_diff"
+kind = "bins"
+edges = [-inf, -150.0, -50.0, 50.0, 150.0, inf]
+names = ["away side much stronger (Elo)", "away side stronger (Elo)", "evenly matched (Elo)", "home side stronger (Elo)", "home side much stronger (Elo)"]
+
+[[patterns.facets]]
+key = "favourite"
+column = "fav_margin"
+kind = "bins"
+edges = [-inf, -0.25, -0.05, 0.05, 0.25, inf]
+names = ["clear away favourite", "slight away favourite", "no clear favourite", "slight home favourite", "clear home favourite"]
+
+[[patterns.facets]]
+key = "confidence"
+column = "top_p"
+kind = "bins"
+edges = [0.0, 0.45, 0.6, 1.01]
+names = ["model unsure (top chance under 45%)", "model fairly sure (45-60%)", "model confident (60%+)"]
+
+[[patterns.facets]]
+key = "home_rest"
+column = "home_rest_days"
+kind = "bins"
+edges = [0.0, 3.5, 5.5, inf]
+names = ["home side on short rest (3 days or less)", "home side on 4-5 days rest", "home side rested (6+ days)"]
+
+[[patterns.facets]]
+key = "away_rest"
+column = "away_rest_days"
+kind = "bins"
+edges = [0.0, 3.5, 5.5, inf]
+names = ["away side on short rest (3 days or less)", "away side on 4-5 days rest", "away side rested (6+ days)"]
+
+[[patterns.facets]]
+key = "rest_diff"
+column = "rest_diff"
+kind = "bins"
+edges = [-inf, -2.5, 2.5, inf]
+names = ["away side 3+ days more rest", "similar rest", "home side 3+ days more rest"]
+
+[[patterns.facets]]
+key = "home_europe_before"
+column = "home_eu_days_since"
+kind = "bins"
+edges = [0.0, 4.5]
+names = ["home side played in Europe within 4 days"]
+
+[[patterns.facets]]
+key = "away_europe_before"
+column = "away_eu_days_since"
+kind = "bins"
+edges = [0.0, 4.5]
+names = ["away side played in Europe within 4 days"]
+
+[[patterns.facets]]
+key = "home_europe_after"
+column = "home_eu_days_until"
+kind = "bins"
+edges = [0.0, 4.5]
+names = ["home side plays in Europe within 4 days"]
+
+[[patterns.facets]]
+key = "away_europe_after"
+column = "away_eu_days_until"
+kind = "bins"
+edges = [0.0, 4.5]
+names = ["away side plays in Europe within 4 days"]
+
+[[patterns.facets]]
+key = "home_promoted"
+column = "home_promoted"
+kind = "bins"
+edges = [0.5, 1.5]
+names = ["home side newly promoted"]
+
+[[patterns.facets]]
+key = "away_promoted"
+column = "away_promoted"
+kind = "bins"
+edges = [0.5, 1.5]
+names = ["away side newly promoted"]
+
+[[patterns.facets]]
+key = "home_relegated"
+column = "home_relegated"
+kind = "bins"
+edges = [0.5, 1.5]
+names = ["home side just relegated"]
+
+[[patterns.facets]]
+key = "away_relegated"
+column = "away_relegated"
+kind = "bins"
+edges = [0.5, 1.5]
+names = ["away side just relegated"]
+
+[[patterns.facets]]
+key = "home_form"
+column = "home_pts_l5"
+kind = "bins"
+edges = [0.0, 0.85, 2.15, 3.01]
+names = ["home side in poor form (under 1 pt a game)", "home side in average form", "home side in great form (over 2 pts a game)"]
+
+[[patterns.facets]]
+key = "away_form"
+column = "away_pts_l5"
+kind = "bins"
+edges = [0.0, 0.85, 2.15, 3.01]
+names = ["away side in poor form (under 1 pt a game)", "away side in average form", "away side in great form (over 2 pts a game)"]
+
+[[patterns.facets]]
+key = "h2h"
+column = "h2h_gd"
+kind = "bins"
+edges = [-inf, -0.99, 0.99, inf]
+names = ["home side usually loses this fixture", "head to head level", "home side usually wins this fixture"]
+
+[[patterns.facets]]
+key = "home_news"
+column = "home_news_sentiment7"
+kind = "bins"
+edges = [-inf, -0.15, 0.15, inf]
+names = ["bad news mood around the home side", "neutral news mood around the home side", "good news mood around the home side"]
+
+[[patterns.facets]]
+key = "away_news"
+column = "away_news_sentiment7"
+kind = "bins"
+edges = [-inf, -0.15, 0.15, inf]
+names = ["bad news mood around the away side", "neutral news mood around the away side", "good news mood around the away side"]
+
+[[patterns.facets]]
+key = "home_regulars"
+column = "home_regulars_out"
+kind = "bins"
+edges = [-0.5, 0.5, 1.5, inf]
+names = ["home side has every regular", "home side missing 1 regular", "home side missing 2+ regulars"]
+
+[[patterns.facets]]
+key = "away_regulars"
+column = "away_regulars_out"
+kind = "bins"
+edges = [-0.5, 0.5, 1.5, inf]
+names = ["away side has every regular", "away side missing 1 regular", "away side missing 2+ regulars"]
+
+[[patterns.facets]]
+key = "scoring"
+column = "goals_ratings"
+kind = "bins"
+edges = [0.0, 2.3, 3.0, inf]
+names = ["low-scoring match expected (ratings)", "average scoring expected (ratings)", "high-scoring match expected (ratings)"]
+
+[[patterns.facets]]
+key = "league_goals"
+column = "league_goals_season"
+kind = "bins"
+edges = [0.0, 2.4, 3.0, inf]
+names = ["low-scoring league this season (under 2.4 a game)", "average-scoring league this season", "high-scoring league this season (3+ a game)"]
