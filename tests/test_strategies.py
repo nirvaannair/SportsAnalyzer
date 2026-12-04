@@ -96,6 +96,28 @@ def test_best_chance_multi_reaches_the_target_with_the_likeliest_slip() -> None:
     assert best_chance_multi(pool2, 50.0, max_over=0.25, min_legs=2, max_legs=12, price_step=0.005) is None
 
 
+def test_best_chance_multi_with_a_set_number_of_matches() -> None:
+    """Owner, 2026-12-04: N matches AND total odds at least T, together."""
+    from backend.strategies.core import Candidate, best_chance_multi
+
+    def c(match, p, price, sel="home"):
+        return Candidate(match, "1x2", sel, p, price, "stake", f"o{match}{sel}")
+
+    pool = [c(i, 0.70, 1.5) for i in range(1, 6)] + [c(10, 0.33, 3.2), c(11, 0.33, 3.2)] + [c(20, 0.55, 2.0)]
+    # 3 matches, at least 4.0: 1.5 x 1.5 x 2.0 = 4.5 (27%) beats 1.5 x 1.5 x 3.2 = 7.2 and 1.5^3 = 3.4 (too low).
+    slip = best_chance_multi(pool, 4.0, max_over=0.25, min_legs=3, max_legs=3, price_step=0.005)
+    assert slip is not None and len(slip.legs) == 3 and slip.price >= 4.0
+    assert abs(slip.price - 4.5) < 1e-9
+    # 2 matches, at least 5.0: nothing lands in 5-6.25, so the cap widens: 3.2 x 2.0 = 6.4 (18%) beats 3.2 x 3.2 (11%).
+    slip2 = best_chance_multi(pool, 5.0, max_over=0.25, min_legs=2, max_legs=2, price_step=0.005)
+    assert slip2 is not None and len(slip2.legs) == 2 and abs(slip2.price - 3.2 * 2.0) < 1e-9
+    # 2 matches can never reach 20 with these prices.
+    assert best_chance_multi(pool, 20.0, max_over=0.25, min_legs=2, max_legs=2, price_step=0.005) is None
+    # 6 matches: 1.5^5 x 2.0 = 15.2 is the cheapest 6-match slip, well above a 2.0 target; it is still built.
+    slip3 = best_chance_multi(pool, 2.0, max_over=0.25, min_legs=6, max_legs=6, price_step=0.005)
+    assert slip3 is not None and len(slip3.legs) == 6 and slip3.price >= 2.0
+
+
 def test_likeliest_multi_takes_the_most_likely_pick_of_each_match() -> None:
     from backend.strategies.core import Candidate, likeliest_multi
 

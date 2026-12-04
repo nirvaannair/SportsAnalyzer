@@ -268,20 +268,40 @@ def best_chance_multi(candidates: Iterable[Candidate], target_odds: float, *, ma
 
     Few legs at bigger odds or many at small odds: whichever the models give the better chance. Value (chance x
     odds) is not required: the owner wants the likeliest slip for the odds they asked for. None when nothing fits.
+
+    With a set number of matches (min_legs == max_legs, the owner's "N matches, total odds at least T"): if no slip of
+    exactly N matches lands in that window, the cap is raised by `max_over` at a time until one does (or no N-match
+    slip on offer can reach the target), so "at least" holds even when N matches can't land close to T.
     """
     import math
 
-    lo, hi = math.log(target_odds), math.log(target_odds * (1 + max_over))
-    best: Multi | None = None
-    for (n, _), (_, legs) in _slip_states(candidates, hi, max_legs, price_step).items():
-        if n < min_legs:
-            continue
-        multi = Multi(legs)
-        if math.log(multi.price) < lo or math.log(multi.price) > hi:
-            continue
-        if best is None or multi.p > best.p:
-            best = multi
-    return best
+    candidates = list(candidates)
+    lo = math.log(target_odds)
+    top = target_odds  # highest total odds worth searching up to
+    if min_legs == max_legs:
+        dearest: dict[int, float] = {}
+        for c in candidates:
+            if c.price > 1 and c.p > 0:
+                dearest[c.match_id] = max(c.price, dearest.get(c.match_id, c.price))
+        prices = sorted(dearest.values(), reverse=True)[:min_legs]
+        if len(prices) < min_legs or math.prod(prices) < target_odds:
+            return None
+        top = math.prod(prices)
+    ceiling = target_odds * (1 + max_over)
+    while True:
+        hi = math.log(ceiling)
+        best: Multi | None = None
+        for (n, _), (_, legs) in _slip_states(candidates, hi, max_legs, price_step).items():
+            if n < min_legs:
+                continue
+            multi = Multi(legs)
+            if math.log(multi.price) < lo or math.log(multi.price) > hi:
+                continue
+            if best is None or multi.p > best.p:
+                best = multi
+        if best is not None or ceiling >= top:
+            return best
+        ceiling *= 1 + max_over
 
 
 def likeliest_multi(candidates: Iterable[Candidate], legs: int) -> Multi | None:

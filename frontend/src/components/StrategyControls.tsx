@@ -22,27 +22,12 @@ function Switch({ on, onChange }: { on: boolean; onChange: (v: boolean) => void 
   )
 }
 
-function Segmented<T extends string>({ value, options, onChange }: {
-  value: T; options: { value: T; label: string; hint: string }[]; onChange: (v: T) => void
-}) {
-  return (
-    <div className="flex rounded-lg border border-zinc-200 p-0.5 text-xs dark:border-zinc-800">
-      {options.map((o) => (
-        <button key={o.value} title={o.hint} onClick={() => o.value !== value && onChange(o.value)}
-          className={`rounded-md px-2.5 py-1 ${value === o.value ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900' : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
-          {o.label}
-        </button>
-      ))}
-    </div>
-  )
-}
-
 /** The whole strategy in plain words. */
 function summary(s: StrategyRow, limit: number | undefined): string {
-  const over = setting<number>('strategies.simple.max_over_target')
+  const matches = s.multi_legs ? `${s.multi_legs} matches` : 'any number of matches'
   const slip = s.target_odds
-    ? `Builds multi slips with total odds of at least ${s.target_odds} (up to ${(s.target_odds * (1 + over)).toFixed(1)}): the matches and bets (home/draw/away, over/under 2.5, both teams score) that give the slip the best chance of winning, checked by every model.`
-    : `Builds multi slips of the ${s.multi_legs} likeliest picks, checked by every model.`
+    ? `Builds multi slips of ${matches} with total odds of at least ${s.target_odds}: the matches and bets (home/draw/away, over/under 2.5, both teams score) that give the slip the best chance of winning, checked by every model.`
+    : `Builds multi slips of the ${s.multi_legs} likeliest picks (no minimum total odds), checked by every model.`
   const stake = `New slips ₹${s.starting_bet ?? 1}; when a slip wins, its stake${s.reinvest_pct >= 100 ? ' and all its winnings go' : ` plus ${s.reinvest_pct}% of its winnings goes`} on the next slip. Up to ${s.max_bets_per_day} slips a day.`
   const money = s.mode === 'paper' ? 'Pretend money only.'
     : `Real money${s.mode === 'auto' ? ', sent automatically' : ', each slip waits for your click'}${limit !== undefined ? `; never more than ₹${limit} a slip (your .env limit)` : ''}.`
@@ -99,28 +84,25 @@ function Preview({ data, onOpen }: { data: SlipPreview; onOpen: (matchId: number
   )
 }
 
-/** Everything you set: total odds (or a number of matches), stake per slip and slips per day. The system does the
- *  rest: every model checks every match, the likeliest slip for the odds is bet, and each win rolls onto the next slip. */
+/** Everything you set: the number of matches and the total odds at least, stake per slip and slips per day. The system
+ *  does the rest: every model checks every match, the likeliest slip of that many matches reaching the odds is bet,
+ *  and each win rolls onto the next slip. */
 function SimpleSetup({ s, onSave }: { s: StrategyRow; onSave: (body: Partial<StrategyRow>) => void }) {
-  const by: 'odds' | 'matches' = s.target_odds ? 'odds' : 'matches'
-  const defaultTarget = setting<number>('strategies.simple.default_target_odds')
   const maxLegs = setting<number>('strategies.simple.max_legs')
+  const minLegs = setting<number>('strategies.simple.min_legs')
   const over = setting<number>('strategies.simple.max_over_target')
+  const perMatch = s.target_odds && s.multi_legs ? Math.pow(s.target_odds, 1 / s.multi_legs) : null
   return (
     <div className="mt-3 flex flex-wrap items-end gap-4 rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-3">
-      <div>
-        <Label text="Build each slip by" hint="Total odds: the app finds the slip that reaches these odds with the best chance of winning (few matches at bigger odds or many at small odds). Number of matches: the likeliest picks." />
-        <Segmented value={by} onChange={(v) => onSave(v === 'odds' ? { target_odds: s.target_odds || defaultTarget } : { target_odds: 0 })} options={[
-          { value: 'odds', label: 'Total odds', hint: 'Reach at least these odds with the best chance' },
-          { value: 'matches', label: 'Number of matches', hint: 'The likeliest picks, this many matches' },
-        ]} />
-      </div>
-      {by === 'odds'
-        ? <NumberField label="Total odds at least" value={s.target_odds ?? defaultTarget} step={0.5} suffix="×"
-            hint={`All the matches' odds multiplied together. The slip lands between this and ${Math.round(over * 100)}% above it.`}
-            onSave={(v) => onSave({ target_odds: v })} />
-        : <NumberField label="Matches per slip" value={s.multi_legs} step={1} hint={`2 to ${maxLegs}. Each match's likeliest bet goes on the slip.`}
-            onSave={(v) => onSave({ multi_legs: v })} />}
+      <NumberField label="Matches per slip" value={s.multi_legs ?? minLegs} step={1}
+        hint={`${minLegs} to ${maxLegs} matches on every slip, one bet per match (home/draw/away, over/under 2.5 or both teams score: whichever the models rate likeliest).`}
+        onSave={(v) => onSave({ multi_legs: v })} />
+      <NumberField label="Total odds at least" value={s.target_odds ?? 0} step={0.5} suffix="×"
+        hint={`All the matches' odds multiplied together. The slip with the best chance of winning that reaches these odds is picked, up to ${Math.round(over * 100)}% above them. 0 = no minimum: just the likeliest picks.`}
+        onSave={(v) => onSave({ target_odds: v })} />
+      {perMatch !== null && (
+        <div className="pb-1 text-xs text-zinc-500 dark:text-zinc-400">≈ {perMatch.toFixed(2)} odds a match on average</div>
+      )}
       <NumberField label="Stake per slip" value={s.starting_bet ?? 1} step={1} suffix="₹"
         hint="What each new slip bets. When a slip wins, its winnings go on the next slip. Real bets are also capped by your .env limit (STAKE_MAX_BET)."
         onSave={(v) => onSave({ starting_bet: v })} />
