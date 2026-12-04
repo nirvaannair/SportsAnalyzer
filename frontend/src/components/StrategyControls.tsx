@@ -378,6 +378,8 @@ export default function StrategyControls() {
   const currency = st?.limits.currency ?? 'inr'
   const balance = st?.helper?.balances?.available?.[currency]
   const vault = st?.helper?.balances?.vault?.[currency]
+  const sure = setting<{ enabled: boolean; above: number; min_chance: number; min_edge: number }>('strategies.sure_mode')
+  const sureOn = sure.enabled && balance !== undefined && balance > sure.above
 
   return (
     <Card>
@@ -414,6 +416,16 @@ export default function StrategyControls() {
           </div>
         ))}
       </div>
+      {sure.enabled && (
+        <div className={`flex flex-wrap items-center gap-2 border-b border-zinc-100 px-5 py-2 text-xs dark:border-zinc-800 ${sureOn ? '' : 'text-zinc-500 dark:text-zinc-400'}`}>
+          <Badge tone={sureOn ? 'warn' : undefined}>{sureOn ? 'Only very sure: on' : 'Only very sure: off'}</Badge>
+          <span>
+            {sureOn ? 'Your Stake wallet is above ' : 'Starts when your Stake wallet goes above '}{rupees(sure.above)}: every strategy then
+            only bets a single or a whole multi slip with a {Math.round(sure.min_chance * 100)}%+ chance of winning (after the
+            correction from past picks) and {Math.round(sure.min_edge * 100)}%+ value. Change it in Settings (strategies.sure_mode).
+          </span>
+        </div>
+      )}
       <ul className="divide-y divide-zinc-100 dark:divide-zinc-800">
         {(strategies.data ?? []).map((s) => <StrategyRowView key={s.id} s={s} limit={st?.limits.max_bet} models={liveModels} />)}
       </ul>

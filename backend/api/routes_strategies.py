@@ -24,7 +24,14 @@ from backend.database.models import (
 )
 from backend.execution.guardrails import Limits
 from backend.strategies.core import MARKETS, ladder_simulation, ladder_table
-from backend.strategies.engine import ladder_stake, plan, run_cycle, stake_wallet, strategy_bankroll
+from backend.strategies.engine import (
+    ladder_stake,
+    plan,
+    run_cycle,
+    stake_wallet,
+    strategy_bankroll,
+    sure_note,
+)
 
 router = APIRouter(prefix="/api/strategies")
 
@@ -300,7 +307,9 @@ async def preview(strategy_id: int) -> dict[str, Any]:
                              "returns": round(item["stake"] * c.price, 2)})
     tol = cfg("strategies.multi.target_tolerance")
     return {"strategy": _json(strategy), "analysed": planned["analysed"], "priced": planned["priced"],
-            "candidates": planned["candidates"], "available": planned["available"], "notes": planned["notes"],
+            "candidates": planned["candidates"], "available": planned["available"],
+            "notes": ([sure_note(sure)] if (sure := planned.get("sure_mode")) and not sure["blocked"] else [])
+            + planned["notes"],
             "skipped": planned["skipped"], "made_at": datetime.now(UTC).isoformat(),
             "target_odds": strategy.target_odds if strategy.bet_style == "multi" else None,
             "target_window": [round(strategy.target_odds * (1 - tol), 2), round(strategy.target_odds * (1 + tol), 2)]
