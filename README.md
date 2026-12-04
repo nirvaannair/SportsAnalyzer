@@ -854,11 +854,10 @@ apart from "no value"; on a test database the Stake funnel adds up, every stage 
 selection rows add up, and an SRL fixture wrongly linked to a real match with the best price never becomes a leg).
 
 ### Next steps (in order)
-0. **Owner's decision (asked 2026-12-04):** Compounder (strategy 2) is enabled in **Auto** with Execution ON. So far
-   it has placed ₹1 test bets only (1 lost, 1 open, 1 void), but the edge reality check says no edge level has made
-   money in the backtest. Options: switch it to paper, or add a gate so strategies only bet edge bands with a
-   positive backtest return (`edge_reality.any_profitable` / `lookup` are ready for that). Don't change modes
-   without the owner.
+0. **Owner's decision (2026-12-04): Compounder (strategy 2) stays on Auto**, with Execution ON, even though the
+   edge reality check shows no edge level has made money in the backtest (its bets are ₹1 test bets within the
+   `.env` caps). Don't switch it to paper or add an edge-band gate unless the owner asks; `edge_reality.lookup` /
+   `any_profitable` are ready if they do.
 0. **The Odds API key** is in `.env` as `THE_ODDS_API_KEY` (the `odds_api` entry in the settings source list) but
    nothing uses it yet. Planned use: Over/Under and BTTS prices, a sharp reference price, closing-line value.
    Prices only, never model inputs.
