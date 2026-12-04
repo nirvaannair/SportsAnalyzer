@@ -30,3 +30,26 @@ def test_failures_in_a_row_back_off_up_to_the_retrain_interval() -> None:
     assert retry_wait(runs, 7) is not None  # third failure in a row: wait 4 x base, only 3 x base passed
     many = [_run("failed", 7 * 24 * 60 + 1)] + [_run("failed", 8 * 24 * 60)] * 30
     assert retry_wait(many, 7) is None  # never waits longer than retrain_every_days
+
+
+def test_settings_survive_the_file_being_replaced(monkeypatch, tmp_path) -> None:
+    """A git pull can remove settings.toml for a moment; a running process keeps its last good settings."""
+    from backend.core import settings as s
+
+    good = s.settings()
+    missing = tmp_path / "gone.toml"
+    monkeypatch.setattr(s, "BASE_FILE", missing)
+    monkeypatch.setattr(s, "_cache", {"stamp": ("changed",), "data": good})
+    assert s.cfg("training.retry_after_failed_minutes") == good["training"]["retry_after_failed_minutes"]
+    half = tmp_path / "half.toml"
+    half.write_text("[training\nretry =", encoding="utf-8")
+    monkeypatch.setattr(s, "BASE_FILE", half)
+    assert s.settings() is good
+    monkeypatch.setattr(s, "_cache", {"stamp": None, "data": None})
+    monkeypatch.setattr(s, "BASE_FILE", missing)
+    try:
+        s.settings()
+    except FileNotFoundError:
+        pass
+    else:
+        raise AssertionError("with nothing loaded yet, a missing file must still fail loudly")

@@ -52,8 +52,16 @@ def settings() -> dict[str, Any]:
     stamp = _stamp()
     with _lock:
         if _cache["stamp"] != stamp:
-            _cache["data"] = deep_merge(defaults(), overrides())
-            _cache["stamp"] = stamp
+            try:
+                data = deep_merge(defaults(), overrides())
+            except (OSError, tomllib.TOMLDecodeError, json.JSONDecodeError):
+                # The file is being replaced (git pull, editor save): it can be missing or half-written for a
+                # moment. Keep the last good settings and read again on the next call, so a long training run
+                # or the automation loop never crashes on it (2026-12-04, training run #8).
+                if _cache["data"] is None:
+                    raise
+                return _cache["data"]
+            _cache["data"], _cache["stamp"] = data, stamp
         return _cache["data"]
 
 
