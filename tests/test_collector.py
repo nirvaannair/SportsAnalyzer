@@ -34,18 +34,61 @@ def test_odds_endpoints_are_refused() -> None:
             check_endpoint(endpoint)
 
 
-def test_api_football_asks_for_every_season_since_first_season(monkeypatch) -> None:
+def test_api_football_asks_for_every_season_newest_first_only_for_our_leagues(monkeypatch) -> None:
     from backend.collector import providers
 
     monkeypatch.setattr(providers, "_season_start", lambda today=None: 2026)
     tasks = providers._api_football_tasks()
+    ours = {lg["api_football"] for lg in cfg("leagues")}
+    cover = [t for t in tasks if t.kind == "coverage"]
+    assert {t.params["id"] for t in cover} == ours  # only the leagues we bet on
+    lists = [t for t in tasks if t.kind != "coverage"]
+    assert {t.params["league"] for t in lists} == ours
     first = cfg("collector.providers.api_football.first_season")
-    assert {t.params["season"] for t in tasks} == set(range(first, 2027))
-    current = {t.kind for t in tasks if t.params["season"] == 2026}
-    older = {t.kind for t in tasks if t.params["season"] < 2026}
+    assert {t.params["season"] for t in lists} == set(range(first, 2027))
+    current = {t.kind for t in lists if t.params["season"] == 2026}
+    older = {t.kind for t in lists if t.params["season"] < 2026}
     assert current == {"current_fixtures", "current_injuries"} and older == {"fixtures", "injuries"}
     refresh = cfg("collector.providers.api_football.refresh_days")
     assert set(current) <= set(refresh) and not set(older) & set(refresh)  # finished seasons aren't re-fetched
+    # Coverage first, then season by season: every 2026 list before any 2025 one, 2024 before the older ones.
+    assert max(t.priority for t in cover) < min(t.priority for t in lists)
+    by_season = {}
+    for t in lists:
+        lo, hi = by_season.get(t.params["season"], (10 ** 9, -1))
+        by_season[t.params["season"]] = (min(lo, t.priority), max(hi, t.priority))
+    for season in range(first + 1, 2027):
+        assert by_season[season][1] < by_season[season - 1][0]
+
+
+def test_season_priority_puts_older_seasons_after_everything() -> None:
+    from backend.collector.providers import season_priority
+
+    settings = cfg("collector.providers.api_football")
+    core = settings["core_seasons"]
+    last_core = season_priority(settings["sidelined"]["priority"], 2026 - core + 1, 2026)
+    first_old = season_priority(settings["lists"]["injuries"], 2026 - core, 2026)
+    assert first_old > last_core
+    # The current season's match details run before any club-level request and before last season's lists.
+    details = season_priority(settings["details"]["priority"], 2026, 2026)
+    assert details < settings["coaches"]["priority"] < season_priority(settings["lists"]["injuries"], 2025, 2026)
+
+
+def test_pace_follows_the_plans_per_minute_limit() -> None:
+    from backend.collector.engine import RUNTIME, daily_limit, interval_s
+
+    runtime = RUNTIME["api_football"]
+    saved = dict(runtime)
+    try:
+        runtime["per_minute"] = 10  # the free plan
+        assert 60 / interval_s("api_football") < 10
+        runtime["per_minute"] = 300
+        assert interval_s("api_football") >= cfg("collector.providers.api_football.min_interval_seconds")
+        runtime["plan_status"] = {"plan": "Free", "limit_day": 100}
+        assert daily_limit("api_football") == 100  # Pro ended: the reported limit wins over settings
+    finally:
+        runtime.clear()
+        runtime.update(saved)
 
 
 def test_predictions_endpoint_is_refused() -> None:
@@ -208,3 +251,42 @@ def test_csv_answers_are_kept_as_text_and_counted() -> None:
 
     assert _items({"csv": "Rank,Club\n1,A\n2,B\n"}) == 2
     assert _items({"csv": ""}) == 0
+
+
+async def test_coverage_skips_empty_injury_lists_and_details(db_session) -> None:
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from sqlalchemy import select
+
+    from backend.collector.engine import apply_coverage, expand_followups
+    from backend.collector.providers import api_football_seasons
+    from backend.database.models import CollectorTask, RawProviderObservation
+
+    newest = api_football_seasons()[0]
+    league = cfg("leagues")[0]["api_football"]
+    flags = {newest: {"injuries": True, "fixtures": {"statistics_fixtures": True}},
+             newest - 1: {"injuries": False, "fixtures": {"statistics_fixtures": False, "statistics_players": False,
+                                                          "lineups": False, "events": False}}}
+    now = datetime.now(UTC)
+    db_session.add(RawProviderObservation(
+        provider_name="api_football", endpoint="leagues", request_id=str(uuid4()), entity_type="coverage",
+        requested_at=now, received_at=now, request_parameters={"id": league}, response_headers={},
+        payload_format="json", payload_hash=str(uuid4()), status="stored", http_status=200,
+        payload={"response": [{"seasons": [{"year": y, "coverage": c} for y, c in flags.items()]}]}))
+    db_session.add_all([CollectorTask(provider="api_football", kind="injuries", endpoint="injuries",
+                                      params={"league": league, "season": y}, label=f"inj {y}", priority=1,
+                                      status="pending") for y in flags])
+    await db_session.flush()
+    assert await apply_coverage(db_session) == 1
+    status = {t.params["season"]: t.status for t in (await db_session.execute(
+        select(CollectorTask).where(CollectorTask.kind == "injuries"))).scalars()}
+    assert status == {newest: "pending", newest - 1: "skipped"}
+
+    await _fixture_list(db_session, [501], newest)
+    await _fixture_list(db_session, [502], newest - 1)  # same league (39 in the helper) only if it is ours
+    await expand_followups(db_session)
+    asked = {i for t in (await db_session.execute(select(CollectorTask).where(
+        CollectorTask.kind == "fixture_details"))).scalars() for i in t.params["ids"].split("-")}
+    if league == 39:
+        assert asked == {"501"}  # no details for a season without coverage
