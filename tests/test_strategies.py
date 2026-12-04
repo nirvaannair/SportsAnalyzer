@@ -104,3 +104,42 @@ def test_likeliest_multi_takes_the_most_likely_pick_of_each_match() -> None:
     slip = likeliest_multi(pool, 2)
     assert slip is not None and [(leg.match_id, leg.selection) for leg in slip.legs] == [(1, "under"), (2, "no")]
     assert likeliest_multi(pool, 4) is None
+
+
+def test_chain_next_stake_rolls_the_win_on() -> None:
+    from backend.strategies.core import chain_next_stake
+
+    assert chain_next_stake(10, 90, 100) == 100  # a ₹10 slip at 10x won: the whole ₹100 rides on
+    assert chain_next_stake(10, 90, 40) == 46
+    assert chain_next_stake(10, -10, 100) == 10  # never less than the stake
+
+
+def test_every_strategy_gets_the_simple_setup_once() -> None:
+    from backend.core.settings import cfg
+    from backend.database.models import Strategy
+    from backend.strategies.engine import apply_simple_setup
+
+    s = Strategy(name="x", kind="compound", mode="auto", enabled=True, model="blend", bankroll_start=500,
+                 reinvest_pct=40, max_stake=10, min_price=1.3, max_price=5, min_prob=0.2, max_prob=0.5,
+                 bet_style="singles", multi_legs=3, target_odds=15, starting_bet=1, markets=["1x2"],
+                 drawdown_stop_pct=20, pick_by="value", max_bets_per_day=10)
+    assert apply_simple_setup(s)
+    simple = cfg("strategies.simple")
+    assert (s.pick_by, s.kind, s.bet_style, s.markets) == ("chance", "chain", "multi", ["1x2", "ou25", "btts"])
+    assert (s.mode, s.enabled, s.target_odds, s.starting_bet, s.max_bets_per_day) == ("auto", True, 15, 1, 10)
+    assert s.reinvest_pct == simple["default_reinvest_pct"] and s.max_stake == 500
+    assert (s.min_prob, s.max_prob) == (0.0, 1.0)
+    s.target_odds = 20
+    assert not apply_simple_setup(s) and s.target_odds == 20  # the owner's own fields are never touched again
+
+
+def test_models_must_agree() -> None:
+    from backend.core.settings import cfg
+    from backend.strategies.core import Candidate
+    from backend.strategies.engine import models_agree
+
+    gap, need = cfg("strategies.simple.max_disagreement"), cfg("strategies.simple.min_models")
+    base = dict(match_id=1, market="1x2", selection="home", p=0.6, price=1.7, price_source="stake", outcome_id="o")
+    assert models_agree(Candidate(**base, models_low=0.6 - gap, models_high=0.65, models_n=need))
+    assert not models_agree(Candidate(**base, models_low=0.6 - gap - 0.01, models_high=0.65, models_n=need))
+    assert not models_agree(Candidate(**base, models_low=0.6, models_high=0.6, models_n=need - 1))

@@ -25,6 +25,7 @@ from backend.database.models import (
 from backend.execution.guardrails import Limits
 from backend.strategies.core import MARKETS, ladder_simulation, ladder_table
 from backend.strategies.engine import (
+    ensure_simple_setup,
     ladder_stake,
     plan,
     run_cycle,
@@ -51,11 +52,15 @@ async def _ensure_defaults(session) -> None:
     existing = set((await session.execute(select(Strategy.name))).scalars())
     missing = [dict(d) for d in cfg("strategies.starters") if d["name"] not in existing]
     if not missing:
+        if await ensure_simple_setup(session):
+            await session.commit()
         return
     for d in missing:
         d.setdefault("model", cfg("strategies.default_model"))
         session.add(Strategy(**{"mode": "paper", "enabled": False, "markets": ["1x2", "ou25", "btts"], "leagues": [],
                                 **cfg("strategies.starter_defaults"), **d}))
+    await session.flush()
+    await ensure_simple_setup(session)
     await session.commit()
 
 
@@ -75,7 +80,7 @@ async def list_strategies(include_archived: bool = False) -> list[dict[str, Any]
             staked = (await session.execute(select(func.coalesce(func.sum(StrategyBet.stake), 0.0)).where(
                 StrategyBet.strategy_id == s.id, StrategyBet.status.in_(["won", "lost"])))).scalar_one()
             ladder = await ladder_stake(session, s) if s.kind == "compound" else None
-            out.append({**_json(s), "next_ladder_stake": ladder, "bankroll": {
+            out.append({**_json(s), "next_ladder_stake": ladder, "tracker": await tracker(session, s), "bankroll": {
                 "pot": bank.pot, "available": bank.available, "banked": bank.banked, "open_stakes": bank.open_stakes,
                 "profit": bank.profit, "drawdown_pct": round(bank.drawdown_pct, 1),
                 "roi": round(bank.profit / staked, 4) if staked else None,
@@ -83,10 +88,40 @@ async def list_strategies(include_archived: bool = False) -> list[dict[str, Any]
         return out
 
 
+async def tracker(session, s: Strategy) -> dict[str, Any]:
+    """The testing tracker on the strategy card: money in and out, slips by result, compounding chains."""
+    rows = (await session.execute(select(StrategyBet.id, StrategyBet.status, StrategyBet.stake, StrategyBet.profit,
+                                         StrategyBet.chain_from, StrategyBet.price, StrategyBet.created_at)
+                                  .where(StrategyBet.strategy_id == s.id).order_by(StrategyBet.id))).all()
+    placed = [r for r in rows if r.status != "void"]
+    parent = {r.id: r.chain_from for r in placed}
+
+    def step(bet_id: int) -> int:  # 1 = a new chain, 2 = funded by one win, ...
+        n, current = 1, parent.get(bet_id)
+        while current is not None:
+            n, current = n + 1, parent.get(current)
+        return n
+
+    settled = [r for r in placed if r.status in ("won", "lost")]
+    staked = sum(r.stake for r in settled)
+    returned = sum(r.stake + (r.profit or 0.0) for r in settled if r.status == "won")
+    open_bets = [r for r in placed if r.status == "open"]
+    funded_ids = {r.chain_from for r in placed if r.chain_from is not None}
+    return {"slips": len(placed), "open": len(open_bets), "won": sum(r.status == "won" for r in placed),
+            "lost": sum(r.status == "lost" for r in placed), "staked": round(staked, 2),
+            "returned": round(returned, 2), "profit": round(returned - staked, 2),
+            "in_play": round(sum(r.stake for r in open_bets), 2),
+            "in_play_returns": round(sum(r.stake * r.price for r in open_bets), 2),
+            "waiting_to_roll": sum(1 for r in placed if r.status == "won" and r.id not in funded_ids),
+            "longest_chain": max((step(r.id) for r in placed), default=0),
+            "recent": [{"id": r.id, "status": r.status, "stake": r.stake, "price": r.price, "step": step(r.id),
+                        "at": r.created_at.isoformat()} for r in placed[-cfg("strategies.simple.tracker_recent"):]][::-1]}
+
+
 class StrategyFields(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=80)
     model: str | None = Field(None, min_length=1, max_length=32)  # which model's chances it bets with
-    kind: Literal["flat", "kelly", "compound", "fixed"] | None = None  # how stakes are sized (also for multis)
+    kind: Literal["flat", "kelly", "compound", "fixed", "chain"] | None = None  # how stakes are sized (also for multis)
     starting_bet: float | None = Field(None, ge=1)  # compound ladder: first stake; fixed: every stake
     pick_by: Literal["value", "chance"] | None = None  # chance = the simple setup (best chance for the odds)
     archived: bool | None = None

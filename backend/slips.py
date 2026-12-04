@@ -148,17 +148,23 @@ def _rule_text(code: str, c: Candidate, s: Strategy, leg_edge: float) -> str:
         return f"chance {c.p:.0%} is outside this strategy's {s.min_prob:.0%}–{s.max_prob:.0%} band"
     if code == "price":
         return f"price {c.price:.2f} is outside this strategy's {s.min_price:g}–{s.max_price:g} odds range"
+    if code == "agree":
+        if c.models_low is None or c.models_n < cfg("strategies.simple.min_models"):
+            return f"only {c.models_n} model(s) have a chance for it (needs {cfg('strategies.simple.min_models')})"
+        return (f"{s.model} says {c.p:.0%} but another model only {c.models_low:.0%} "
+                f"(at most {cfg('strategies.simple.max_disagreement'):.0%} apart)")
     if code == "outcome":
         return "no Stake outcome to bet on (real money needs one)"
     return code
 
 
 # Selection funnel: rules in the order they are counted (a selection failing several counts at the first).
-RULE_ORDER = ("market", "no_value", "correction", "band", "price", "outcome")
+RULE_ORDER = ("market", "no_value", "correction", "band", "price", "agree", "outcome")
 RULE_LABELS = {"used": "Already bet by this strategy", "unpriced": "No usable price",
                "market": "Market not used by this strategy", "no_value": "No value by the model's chance",
                "correction": "Value removed by the pick correction", "band": "Chance outside the strategy's band",
-               "price": "Odds outside the strategy's range", "outcome": "No Stake outcome (real money)",
+               "price": "Odds outside the strategy's range", "agree": "The other models disagree",
+               "outcome": "No Stake outcome (real money)",
                "not_sure": "Not very sure (only-very-sure mode)", "not_chosen": "Passed, but not chosen"}
 
 
@@ -250,6 +256,9 @@ def _checks(c: Candidate, s: Strategy, leg_edge: float, real: bool, row: dict[st
                else f"{s.model}: {c.p:.0%} (the pick correction left it unchanged)")
     out[-1] += f"; Stake's price says {1 / c.price:.0%}"
     if s.pick_by == "chance":
+        if c.models_low is not None:
+            out.append(f"All {c.models_n} models agree: {c.models_low:.0%}–{c.models_high:.0%} "
+                       f"(none more than {cfg('strategies.simple.max_disagreement'):.0%} below {s.model})")
         out.append(f"Value {c.edge:+.1%} (not required: this strategy picks the best chance for the odds)")
     else:
         out.append(f"Value {c.edge:+.1%} (each {'leg' if s.bet_style == 'multi' else 'bet'} needs {leg_edge:.0%}+)")
@@ -371,7 +380,8 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
          "note": "the simple setup picks by the model's chance, not by value"},
         {"key": "rules", "label": "Pass every rule of the strategy",
          "count": len({c.match_id for c in pool if c.price_source == "stake"}),
-         "note": "markets, chance band, odds range" + (", only-very-sure" if sure else "")},
+         "note": ("odds per match, all models agree" if s.pick_by == "chance" else "markets, chance band, odds range")
+                 + (", only-very-sure" if sure else "")},
         {"key": "chosen", "label": "In the slip" if s.bet_style == "multi" else "Bet",
          "count": len({c.match_id for c in chosen if c.price_source == "stake"}),
          "note": ("the best combination of legs, one per match" if s.bet_style == "multi"

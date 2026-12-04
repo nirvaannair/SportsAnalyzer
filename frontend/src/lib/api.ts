@@ -150,9 +150,17 @@ export type StakeOrder = {
   approved_at: string | null; sent_at: string | null; finished_at: string | null
 }
 
+export type StrategyTracker = {
+  slips: number; open: number; won: number; lost: number; staked: number; returned: number; profit: number
+  in_play: number; in_play_returns: number; waiting_to_roll: number; longest_chain: number
+  recent: { id: number; status: string; stake: number; price: number; step: number; at: string }[]
+}
+
 export type StrategyRow = {
-  id: number; name: string; kind: 'flat' | 'kelly' | 'compound' | 'fixed'; mode: 'paper' | 'approve' | 'auto'; enabled: boolean
+  id: number; name: string; kind: 'flat' | 'kelly' | 'compound' | 'fixed' | 'chain'; mode: 'paper' | 'approve' | 'auto'; enabled: boolean
   starting_bet: number | null; archived: boolean; next_ladder_stake: number | null
+  /** testing tracker: money in and out, slips by result, compounding chains */
+  tracker?: StrategyTracker
   /** value: the biggest edge (advanced rules); chance: the simple setup, the likeliest slip for the odds */
   pick_by: 'value' | 'chance'
   bet_style: 'singles' | 'multi'; target_odds: number | null
