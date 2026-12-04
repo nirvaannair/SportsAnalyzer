@@ -2,7 +2,7 @@
 
 A personal, locally run football analytics and betting system. It pulls in data from several free sports-data APIs and from scraped injury news, reconciles all of it into one consistent model of teams, players and matches, runs statistical and machine-learning models to estimate match probabilities, compares those to bookmaker odds to find value, and places and tracks bets on Stake. Staking strategies such as fractional Kelly and automatic compounding are configurable. A clean, minimal dashboard shows the whole thing.
 
-> **For a new chat / new developer:** start with **Project handover** below. It is kept up to date after every piece of work and says what the owner wants, how everything works, what is done, what is not, and the rules that must not be broken. The numbered sections after it are the original design brief.
+> **For a new chat / new developer:** start with **Project handover** below. It is kept up to date after every piece of work and says what the owner wants, how everything works, what is done, what is not, and the rules that must not be broken. The numbered sections after it are the original design brief. **How the whole system works, from data to settled bet:** [docs/how-it-works.md](docs/how-it-works.md).
 
 ---
 
@@ -37,7 +37,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-04, API-Football Pro used in full, ClubElo collector, pattern finder)
+## Project handover (last updated 2026-12-04, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -113,6 +113,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **API-Football Pro** (until 2027-01-04): every season since 2015/16, batched match details (xG, player ratings and stats, lineups), coach histories, hourly current fixtures, final scores | ✅ collecting (2026-12-04); new input groups "Player ratings" and "Coach" | `backend/collector/af_details.py`, `backend/models/extra_inputs.py` |
 | ClubElo ratings (collector + "ClubElo ratings" input group) | ⏳ built, but api.clubelo.com didn't answer on 2026-12-04, and the input stays blank until its method is checked odds-free | `backend/collector/clubelo.py` |
 | **Pattern finder + corrector**: segments where the betting model is wrong, confirmed out of time, corrector adopted per market only when it wins on held-out seasons; Patterns page | ✅ (2026-12-04; BTTS corrected, 0 patterns confirmed yet) | `backend/models/patterns.py`, `backend/patterns.py`, Patterns page |
+| **Edge reality check**: what bets at each claimed edge did in the backtest (closing prices), shown on Live analysis next to every price | ✅ (2026-12-04): **no edge band made money** (ml_ensemble 0–5% −4.7% … 30–50% −13%) | `backend/evaluation/edge_reality.py`, `[edge_reality]` |
 
 ### Known issues / gaps
 - Models are honest and calibrated but **weaker than the market**; the player layer and injuries are the plan to close the gap. Don't enable auto mode for real money until paper trading shows a calibrated, positive edge.
@@ -798,6 +799,14 @@ earlier seasons, adoption rules, prices refused, season-context features point-i
 when proposed).
 
 ### Next steps (in order)
+0. **Owner's decision (asked 2026-12-04):** Compounder (strategy 2) is enabled in **Auto** with Execution ON. So far
+   it has placed ₹1 test bets only (1 lost, 1 open, 1 void), but the edge reality check says no edge level has made
+   money in the backtest. Options: switch it to paper, or add a gate so strategies only bet edge bands with a
+   positive backtest return (`edge_reality.any_profitable` / `lookup` are ready for that). Don't change modes
+   without the owner.
+0. **The Odds API key** is in `.env` as `THE_ODDS_API_KEY` (the `odds_api` entry in the settings source list) but
+   nothing uses it yet. Planned use: Over/Under and BTTS prices, a sharp reference price, closing-line value.
+   Prices only, never model inputs.
 0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.6**, loaded from
    `C:\Users\Nirvaan\Desktop\SportsAnalyzer\extension`) and keep a logged-in Stake tab open. Until then, Stake
    prices and Stake scores don't refresh and no real bet can go out. Real bets also need a strategy in Auto/Approve
