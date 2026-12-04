@@ -4,7 +4,8 @@ Every 15 minutes: load final scores (ESPN; football-data.co.uk every few hours; 
 helper, backend/results.py), settle finished bets, apply drawdown stops, let enabled strategies place bets.
 Every 6 hours (and at start-up): refresh upcoming fixtures and re-predict them.
 Every cycle: retrain the ML models if the last run is older than training.retrain_every_days, or
-sooner once training.retrain_after_new_results matches have finished since it (new results).
+sooner once training.retrain_after_new_results matches have finished since it (new results), or once the
+API-Football back-fill of the newest seasons has finished (training.retrain_after_new_details).
 Every cycle: forward test (mock bets on upcoming matches, settle finished ones, re-learn calibration),
 then refit the selected-pick correction from every settled pick and bet leg (backend/evaluation/picks.py).
 Every 15 minutes: keep the ESPN scraper going (backend/scraping/auto.py), if its switch is on.
@@ -68,6 +69,27 @@ async def strategy_cycle() -> dict[str, Any]:
     return report
 
 
+async def backfill_finished_since(since: datetime) -> str | None:
+    """A reason to retrain now if the API-Football match details of the newest seasons are all in and at least
+    training.retrain_after_new_details detail requests arrived since the last run (new xG, player ratings)."""
+    from sqlalchemy import text
+
+    enough = cfg("training.retrain_after_new_details")
+    if not enough:
+        return None
+    settings = cfg("collector.providers.api_football")
+    async with AsyncSessionFactory() as session:
+        row = (await session.execute(text("""
+            SELECT count(*) FILTER (WHERE status = 'pending' AND priority < :older),
+                   count(*) FILTER (WHERE status = 'done' AND done_at > :since)
+            FROM collector_tasks WHERE provider = 'api_football' AND kind = :kind
+        """), {"older": settings["older_seasons_after"], "since": since, "kind": settings["details"]["kind"]})).one()
+    pending, done = int(row[0]), int(row[1])
+    if pending == 0 and done >= enough:
+        return f"API-Football back-fill of the newest seasons finished ({done} match-detail batches since the last run)"
+    return None
+
+
 async def retrain_cycle() -> dict[str, Any]:
     """Start a training run (all models, auto-selected data) when the last one is older than
     training.retrain_every_days, or earlier once training.retrain_after_new_results matches have
@@ -90,10 +112,11 @@ async def retrain_cycle() -> dict[str, Any]:
         since = last.finished_at or last.created_at
         new_results = await finished_since(since)
         enough = cfg("training.retrain_after_new_results")
-        if datetime.now(UTC) - since < timedelta(days=days) and not (enough and new_results >= enough):
+        new_data = await backfill_finished_since(since)
+        if datetime.now(UTC) - since < timedelta(days=days) and not (enough and new_results >= enough)                 and not new_data:
             return {"retrain": f"next after {(since + timedelta(days=days)).date()}"
                                f" ({new_results} new results since the last run)"}
-        reason = f"{new_results} new results since run #{last.id}"
+        reason = new_data or f"{new_results} new results since run #{last.id}"
     from backend.models.ml import ML_MODELS
 
     run_id = await asyncio.to_thread(training.create_run, list(ML_MODELS))

@@ -416,3 +416,38 @@ async def test_retrain_starts_early_once_enough_new_results(db_session, monkeypa
     assert (await automation.retrain_cycle())["retrain"].startswith("next after")
     monkeypatch.setattr(automation, "finished_since", _async(250))
     assert "started training run #99" in (await automation.retrain_cycle())["retrain"]
+
+
+async def test_retrain_starts_once_the_api_football_backfill_is_in(db_session, monkeypatch, settings_override) -> None:
+    from backend import automation, training
+    from backend.database.models import CollectorTask
+
+    class Factory:
+        def __call__(self):
+            return self
+
+        async def __aenter__(self):
+            return db_session
+
+        async def __aexit__(self, *exc):
+            return False
+
+    db_session.add(TrainingRun(models=["xgb"], status="finished", finished_at=datetime.now(UTC) - timedelta(days=1)))
+    now = datetime.now(UTC)
+    details = [CollectorTask(provider="api_football", kind="fixture_details", endpoint="fixtures",
+                             params={"ids": str(i)}, label="d", priority=50, status="done", done_at=now)
+               for i in range(3)]
+    waiting = CollectorTask(provider="api_football", kind="fixture_details", endpoint="fixtures",
+                            params={"ids": "x"}, label="d", priority=150, status="pending")
+    db_session.add_all([*details, waiting])
+    await db_session.flush()
+    monkeypatch.setattr(automation, "AsyncSessionFactory", Factory())
+    monkeypatch.setattr(training, "create_run", lambda models: 99)
+    monkeypatch.setattr(training, "launch", lambda run_id: None)
+    monkeypatch.setattr(automation, "finished_since", _async(0))
+    settings_override({"training": {"retrain_every_days": 7, "retrain_after_new_details": 3}})
+    assert (await automation.retrain_cycle())["retrain"].startswith("next after")  # a newest-season batch still waits
+    waiting.status = "done"
+    waiting.done_at = now - timedelta(days=2)  # done before the last run: doesn't count as new
+    await db_session.flush()
+    assert "back-fill" in (await automation.retrain_cycle())["retrain"]
