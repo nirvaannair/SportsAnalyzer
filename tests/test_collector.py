@@ -303,3 +303,29 @@ def test_moved_kickoff_needs_more_than_the_tolerance() -> None:
     assert not moved_kickoff(ours, ours + tolerance, tolerance)
     assert moved_kickoff(None, ours, tolerance)  # ours unknown: take API-Football's
     assert "NS" in cfg("collector.providers.api_football.statuses_upcoming")
+
+
+def test_a_player_listed_twice_in_one_match_is_stored_once() -> None:
+    from backend.collector.af_details import player_rows
+
+    def entry(minutes):
+        return {"player": {"id": 7, "name": "F. Artioli"}, "statistics": [{"games": {"minutes": minutes, "position": "M"}}]}
+
+    item = {"fixture": {"id": 1601617, "date": "2026-11-24T19:30:00+00:00"},
+            "players": [{"team": {"id": 863}, "players": [entry(36), entry(None)]}]}
+    rows = player_rows(item)
+    assert len(rows) == 1 and rows[0]["minutes"] == 36
+
+
+async def test_a_task_that_cannot_be_stored_fails_after_max_attempts(db_session) -> None:
+    from backend.collector.engine import mark_attempt_failed
+    from backend.database.models import CollectorTask
+
+    task = CollectorTask(provider="api_football", kind="fixture_details", endpoint="fixtures", params={"ids": "1"},
+                         label="test", priority=1, status="pending")
+    db_session.add(task)
+    await db_session.flush()
+    for _ in range(cfg("collector.max_attempts")):
+        await mark_attempt_failed(db_session, task.id, "Could not store the answer: DBAPIError")
+    await db_session.refresh(task)
+    assert task.status == "failed" and task.attempts == cfg("collector.max_attempts") and "DBAPIError" in task.error

@@ -907,6 +907,13 @@ from the first matchday after the provider is switched on. Consistently negative
 than the market settles on (no edge yet), whatever the short-run win/loss record says. If 500 credits a month is
 too few (each league-matchday costs ~6–12 credits), the paid plans raise `monthly_quota`; nothing else changes.
 
+**Collector unstuck (found while switching The Odds API on):** since 14:43 UTC on 2026-12-04 no provider had
+collected. API-Football listed one player twice in a Serie B match, the player-stats insert failed ("ON CONFLICT
+cannot affect row a second time"), the task stayed pending, and because the collector runs providers in turn every
+pass hit the same error. Fixed: `af_details.player_rows` keeps one row per player (most minutes), and a task whose
+answer can't be stored now counts as a failed attempt (`mark_attempt_failed`, failed for good after
+`collector.max_attempts`) instead of stopping the loop.
+
 Tests: `tests/test_odds_api.py` (parsing incl. the 2.5 line only and no exchanges, BTTS, refresh tiers, credits
 spread to the reset, costs, only the price provider may ask for odds, quota/key errors, fair chances and CLV; on a
 test database: linking + team memory, prices stored, nothing written after kickoff, closing copied, CLV, unsure

@@ -670,10 +670,20 @@ async def tick(client: httpx.AsyncClient) -> int:
                                      if reserved else "Queue empty"
                                      + (" (the rest is on hold in settings)" if held_kinds(name) else ""))
                 continue
-            outcome = await run_task(session, provider, task, client)
-            await session.commit()
+            task_id, label = task.id, task.label
+            try:
+                outcome = await run_task(session, provider, task, client)
+                await session.commit()
+            except Exception as exc:
+                # One answer we can't parse must never stall the queue (or the other providers behind it):
+                # the task is counted as a failed attempt and the loop moves on.
+                log.exception("collector task %s (%s) failed", task_id, label)
+                await session.rollback()
+                await mark_attempt_failed(session, task_id, f"Could not store the answer: {type(exc).__name__}: {exc}")
+                await session.commit()
+                outcome = "failed"
             ran += 1
-            runtime.update({"last_at": datetime.now(UTC), "last_task": task.label, "last_outcome": outcome,
+            runtime.update({"last_at": datetime.now(UTC), "last_task": label, "last_outcome": outcome,
                             "reason": None, "next_at": datetime.now(UTC) + timedelta(seconds=interval_s(name))})
             if outcome == "quota":
                 runtime["paused_until"], runtime["reason"] = _next_utc_midnight(), "Provider says today's quota is used up"
@@ -683,6 +693,14 @@ async def tick(client: httpx.AsyncClient) -> int:
             elif outcome == "retry":
                 runtime["next_at"] = datetime.now(UTC) + timedelta(seconds=cfg("collector.retry_after_seconds"))
     return ran
+
+
+async def mark_attempt_failed(session: AsyncSession, task_id: int, message: str) -> None:
+    """One more failed attempt for a task (failed for good after collector.max_attempts)."""
+    attempts = CollectorTask.attempts + 1
+    await session.execute(update(CollectorTask).where(CollectorTask.id == task_id).values(
+        attempts=attempts, error=message[:300],
+        status=case((attempts >= cfg("collector.max_attempts"), "failed"), else_="pending")))
 
 
 def task_cost(name: str, kind: str) -> int:
