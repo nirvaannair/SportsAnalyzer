@@ -1629,7 +1629,7 @@ max_matches = 40                # at most this many matches
 top_inputs = 10                 # inputs shown per market in "why the model says this"
 news_days = 7                   # "articles in the last N days" on the data card
 refresh_seconds = 60            # how often the page reloads its data
-stage_seconds = 2.5             # the animated walk-through: seconds per step (5 steps per match)
+stage_seconds = 2.5             # the animated walk-through: seconds per step (6 steps per match)
 
 [analysis]
 live_features_file = "data/live_features.pkl"
