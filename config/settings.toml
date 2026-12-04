@@ -77,7 +77,7 @@ api_football = 141
 espn = "esp.2"
 thesportsdb = 4400
 football_data_org = ""
-stake_names = ["laliga 2", "laliga hypermotion", "segunda division"]
+stake_names = ["laliga 2", "la liga 2", "laliga hypermotion", "segunda division"]  # Stake: "La Liga 2"
 stake_slug = "spain/la-liga-2"          # Stake category/tournament (price refresh)
 timezone = "Europe/London"
 
@@ -1665,6 +1665,10 @@ sent_timeout_minutes = 2
 cashout_leg_factor = 0.9617     # estimate only; calibrated on the owner's screen
 min_team_similarity = 0.45
 min_margin = 0.15
+# Stake's simulated / virtual football (computer-generated games, e.g. "Ligue 1 SRL", "FC Toulouse SRL",
+# country "Simulated Reality League"): never linked, analysed or bet. Whole words, any case, matched in the
+# fixture, tournament, country and team names (backend/execution/stake_parse.py is_simulated).
+simulated_markers = ["srl", "simulated reality", "simulated", "virtual", "esoccer", "e-soccer", "ebasketball"]
 
 [identity]
 min_fixtures = 5
@@ -1708,6 +1712,17 @@ top_inputs = 10                 # inputs shown per market in "why the model says
 news_days = 7                   # "articles in the last N days" on the data card
 refresh_seconds = 60            # how often the page reloads its data
 stage_seconds = 2.5             # the animated walk-through: seconds per step (6 steps per match)
+
+# Bet slips page (/slips, GET /api/slips): how every strategy builds its slip right now, from the Stake
+# fixtures the helper captured down to the legs, with why each match was picked and why others weren't.
+[slips]
+refresh_seconds = 60            # how often the page reloads its data
+stage_seconds = 1.2             # the animated funnel: seconds per stage
+examples = 6                    # example fixture names shown per excluded group
+tournaments = 12                # untracked Stake tournaments listed
+near_misses = 8                 # strongest rejected selections shown per strategy
+reasons_per_leg = 5             # model inputs shown for and against each leg
+history = 15                    # latest slips actually made (all strategies)
 
 [analysis]
 live_features_file = "data/live_features.pkl"

@@ -11,6 +11,7 @@ Prices are bet payouts only; prediction models never read them (README §5.0).
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -27,8 +28,16 @@ def _stake_names() -> dict[tuple[str, str], str]:
 MARKET_1X2, MARKET_TOTAL, MARKET_BTTS = "1", "18", "29"
 
 
+def is_simulated(*names: str | None) -> bool:
+    """True for Stake's simulated / virtual football ("Simulated Reality League", "Ligue 1 SRL",
+    "FC Toulouse SRL"...): computer-generated games, never real matches, so never analysed or bet.
+    Words come from stake.simulated_markers and match whole words only."""
+    pattern = r"\b(" + "|".join(re.escape(m.lower()) for m in cfg("stake.simulated_markers")) + r")\b"
+    return any(re.search(pattern, (name or "").lower()) for name in names)
+
+
 def league_code(country: str | None, tournament: str | None) -> str | None:
-    if not country or not tournament:
+    if not country or not tournament or is_simulated(country, tournament):
         return None
     return _stake_names().get((country.strip().lower(), tournament.strip().lower()))
 

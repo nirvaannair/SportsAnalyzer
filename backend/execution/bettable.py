@@ -2,6 +2,7 @@
 helper sends a real bet (an order approved earlier may have gone stale).
 
 A leg is bettable only if all of these hold:
+  * it is a real match: never Stake's simulated / virtual football (SRL leagues, stake.simulated_markers);
   * the outcome is open on Stake (active) and its price was refreshed recently (real money:
     strategies.real.price_max_age_minutes, i.e. a couple of the helper's price refreshes);
   * Stake's fixture hasn't kicked off (strategies.min_minutes_before_kickoff) and starts when our match does
@@ -25,8 +26,11 @@ from sqlalchemy.orm import aliased
 
 from backend.core.settings import cfg
 from backend.database.models import Competition, Match, StakeFixture, StakeOutcome, Team
+from backend.execution.stake_parse import is_simulated
 from backend.identity.team_resolver import name_similarity
 from backend.team_scope import Division, in_scope, team_divisions
+
+SIMULATED = "simulated (SRL / virtual) fixture, not a real match"
 
 
 @dataclass(frozen=True)
@@ -52,10 +56,14 @@ class LegRow:
     away_id: int
     home: str
     away: str
+    fixture_tournament: str | None = None
+    fixture_country: str | None = None
 
 
 def leg_problem(row: LegRow, now: datetime, max_age: timedelta, divisions: dict[int, Division]) -> str | None:
     """Why this Stake price must not be bet, or None if it is fine."""
+    if is_simulated(row.fixture_name, row.fixture_tournament, row.fixture_country, row.stake_home, row.stake_away):
+        return SIMULATED
     if not row.active or not row.price:
         return "market closed or suspended on Stake"
     if row.seen_at < now - max_age:
@@ -103,7 +111,8 @@ async def leg_rows(session: AsyncSession, *, match_ids: list[int] | None = None,
                    price=o.price, active=o.active, seen_at=o.seen_at, fixture_name=f.name, fixture_start=f.start_time,
                    fixture_league=f.league_code, stake_home=f.home_name, stake_away=f.away_name, match_id=m.id,
                    match_status=m.status, match_date=m.match_date, match_kickoff=m.kickoff_at, match_league=code,
-                   home_id=m.home_team_id, away_id=m.away_team_id, home=h, away=a)
+                   home_id=m.home_team_id, away_id=m.away_team_id, home=h, away=a,
+                   fixture_tournament=f.tournament, fixture_country=f.country)
             for o, f, m, code, h, a in rows]
 
 

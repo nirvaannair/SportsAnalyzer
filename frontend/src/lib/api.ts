@@ -517,6 +517,65 @@ export type LiveExplain = {
   top_1x2: LiveInput[]; top_goals: LiveInput[]; top_btts: LiveInput[]
 }
 
+// Bet slips page (GET /api/slips)
+export type SlipStakeGroup = {
+  key: 'simulated' | 'other_sport' | 'untracked' | 'unlinked'; label: string; why: string; count: number
+  examples: { name: string; tournament: string | null; country: string | null; detail: string | null }[]
+}
+export type SlipStake = {
+  captured: number; groups: SlipStakeGroup[]; real_in_our_leagues: number; linked: number; linked_matches: number
+  untracked_tournaments: { country: string | null; tournament: string | null; count: number }[]
+  prices: {
+    outcomes: number; open: number; newest_minutes: number | null; median_minutes: number | null; oldest_minutes: number | null
+    fresh_real: number; fresh_paper: number; real_limit_minutes: number; paper_limit_minutes: number
+    markets: Record<string, number>; last_refresh: { at: string; fixtures: number; outcomes: number } | null
+  }
+}
+export type SlipReason = { label: string; side: 'home' | 'away' | null; kind: string; value: number | null; push: number }
+export type SlipRow = {
+  match_id: number; home: string; away: string; match: string; league: string; league_name: string
+  kickoff_at: string | null; date: string; stake_name: string | null
+  market: '1x2' | 'ou25' | 'btts'; selection: string; pick: string; price: number; price_source: 'stake' | 'market_avg'
+  price_age_minutes: number | null; implied: number; p_raw: number; p: number; edge: number; edge_raw: number; fair_price: number | null
+}
+export type SlipLegView = SlipRow & {
+  checks: string[]
+  reasons: { variant?: string; for?: SlipReason[]; against?: SlipReason[]; error?: string } | null
+}
+export type SlipBet = {
+  type: 'single' | 'multi'; legs: SlipLegView[]; price: number; p: number; p_raw: number; edge: number
+  stake: number; returns: number; expected_profit: number
+}
+export type SlipFunnelStage = { key: string; label: string; count: number; note: string | null }
+export type SlipStrategy = {
+  id: number; name: string; enabled: boolean; mode: 'paper' | 'approve' | 'auto'; real: boolean; archived: boolean
+  paused: string | null; bet_style: 'singles' | 'multi'; kind: string; model: string; what_happens: string
+  rules: {
+    leg_edge: number; min_edge: number; min_prob: number; max_prob: number; min_price: number; max_price: number
+    markets: string[]; leagues: string[]; max_bets_per_day: number; multi_legs: number; target_odds: number | null
+    target_window: [number, number] | null; stake_pct: number; kelly_fraction: number; starting_bet: number | null
+    reinvest_pct: number; max_stake: number
+  }
+  available: number; wallet: number | null; ladder_stake: number | null; analysed: number; candidates: number
+  funnel: SlipFunnelStage[]; selections: { key: string; label: string; count: number }[]
+  market_avg: { matches: number; candidates: number; chosen: number }
+  bets: SlipBet[]; notes: string[]; skipped: string | null
+  sure_mode: { wallet: number; above: number; min_chance: number; min_edge: number; blocked: string | null } | null
+  rejected_prices: Record<string, number>
+  near_misses: (SlipRow & { reason: string })[]
+}
+export type SlipHistory = {
+  id: number; strategy: string; mode: string; type: 'single' | 'multi'; price: number; p: number; edge: number; stake: number
+  status: string; profit: number | null; order_status: string | null; stake_result: string | null; stake_payout: number | null
+  created_at: string; settled_at: string | null
+  legs: { match_id: number; match: string | null; league: string | null; pick: string; price: number | null; p: number | null
+    p_raw: number | null; price_source: string | null; status: string; score: string | null; stake_result: string | null; mismatch: boolean | null }[]
+}
+export type SlipsView = {
+  at: string; stake: SlipStake; strategies: SlipStrategy[]; history: SlipHistory[]; execution_on: boolean
+  correction: { active: boolean; picks: number }; tracked_leagues: { code: string; name: string }[]; window_days: number
+}
+
 export const api = {
   health: () => request<Health>('/api/health'),
   providers: () => request<Provider[]>('/api/providers'),
@@ -596,6 +655,7 @@ export const api = {
   matchAnalysis: (id: number) => request<MatchAnalysis>(`/api/matches/${id}/analysis`),
   live: () => request<LiveView>('/api/live'),
   liveExplain: (id: number) => request<LiveExplain>(`/api/live/${id}/explain`),
+  slips: () => request<SlipsView>('/api/slips'),
   patterns: () => request<PatternsView>('/api/patterns'),
   startPatternRun: () => post<{ id: number }>('/api/patterns/runs'),
   matchPlayers: (id: number) => request<{ home: TeamPlayers; away: TeamPlayers }>(`/api/matches/${id}/players`),

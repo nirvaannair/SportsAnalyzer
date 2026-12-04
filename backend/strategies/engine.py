@@ -46,7 +46,7 @@ from backend.strategies.core import (
     best_per_market,
     build_multi,
     build_target_multi,
-    eligible,
+    ineligible_reasons,
     ladder_next_stake,
     multi_result,
     settle_profit,
@@ -228,11 +228,15 @@ async def ladder_stake(session: AsyncSession, strategy: Strategy) -> float:
 
 # ----------------------------------------------------------------------------- generation
 
-async def gather_candidates(session: AsyncSession, strategy: Strategy, real: bool) -> dict[str, Any]:
+async def gather_candidates(session: AsyncSession, strategy: Strategy, real: bool,
+                            trace: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Every priced selection on every upcoming match the strategy may bet on, with the model's chance.
 
     Matches (and, for singles, markets) the strategy already has a bet on are left out, so it never
     doubles up. Legs of open multis count as used too.
+
+    `trace` (Bet slips page): when given, one row per selection the model has a chance for, saying what
+    became of it: already bet, no usable price, or priced with the rules it failed (none = a candidate).
     """
     preds = await upcoming_predictions(session, strategy.model)
     if strategy.leagues:
@@ -256,11 +260,23 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
     else:
         leg_edge = strategy.min_edge
     candidates, priced = [], set()
+
+    def note(pred: dict[str, Any], market: str, selection: str, p: float, stage: str, **extra: Any) -> None:
+        if trace is not None:
+            trace.append({"match_id": pred["match_id"], "league": pred["league"], "market": market,
+                          "selection": selection, "p_raw": float(p), "stage": stage, **extra})
+
     for pred in preds:
         if multi and (pred["match_id"] in in_multis or any(m == pred["match_id"] for m, _ in used)):
+            for (market, selection), p in pred["p"].items():
+                if p is not None:
+                    note(pred, market, selection, p, "used")
             continue
         for (market, selection), p in pred["p"].items():
-            if p is None or (pred["match_id"], market) in used:
+            if p is None:
+                continue
+            if (pred["match_id"], market) in used:
+                note(pred, market, selection, p, "used")
                 continue
             key = (pred["match_id"], market, selection)
             if key in stake_px:
@@ -268,16 +284,20 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
             elif key in market_px:
                 price, outcome_id, source = market_px[key], None, "market_avg"
             else:
+                note(pred, market, selection, p, "unpriced")
                 continue
             priced.add(pred["match_id"])
             chance = fix(strategy.model, market, pred["league"], float(p))
             c = Candidate(pred["match_id"], market, selection, chance, price, source, outcome_id, p_raw=float(p))
             # Multis judge value on the whole slip; each leg only has to be fair value or better.
-            if eligible(c, min_edge=leg_edge, min_price=strategy.min_price, max_price=strategy.max_price,
-                        markets=strategy.markets, real_money=real,
-                        min_prob=strategy.min_prob, max_prob=strategy.max_prob):
+            failed = ineligible_reasons(c, min_edge=leg_edge, min_price=strategy.min_price,
+                                        max_price=strategy.max_price, markets=strategy.markets, real_money=real,
+                                        min_prob=strategy.min_prob, max_prob=strategy.max_prob)
+            if not failed:
                 candidates.append(c)
-    return {"candidates": candidates, "analysed": len(preds), "priced": len(priced), "rejected": rejected}
+            note(pred, market, selection, p, "priced", candidate=c, failed=failed)
+    return {"candidates": candidates, "analysed": len(preds), "priced": len(priced), "rejected": rejected,
+            "match_ids": ids, "leg_edge": leg_edge}
 
 
 def choose_multi(strategy: Strategy, candidates: list[Candidate]):
@@ -312,16 +332,21 @@ async def _waiting_note(session: AsyncSession, strategy: Strategy) -> str:
     return f"waiting for bet #{bet.id} to finish{when} (the ladder bets one step at a time)"
 
 
-async def plan(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
+async def plan(session: AsyncSession, strategy: Strategy,
+               trace: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """What the strategy would bet right now (nothing is saved): singles or one multi slip, with stakes
-    sized from the current pot, so compounding applies to multis exactly as to singles."""
+    sized from the current pot, so compounding applies to multis exactly as to singles.
+
+    With `trace` (Bet slips page) every selection's fate is recorded (gather_candidates), and the result
+    also carries `gathered`, the `pool` the bets were chosen from and the picks the very-sure rule removed."""
     real = strategy.mode in REAL_MODES
     limits = Limits.from_env()
     bank = await strategy_bankroll(session, strategy)
     today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     today_count = (await session.execute(select(func.count()).select_from(StrategyBet).where(
         StrategyBet.strategy_id == strategy.id, StrategyBet.created_at >= today_start))).scalar_one()
-    gathered = await gather_candidates(session, strategy, real)
+    gathered = (await gather_candidates(session, strategy, real) if trace is None
+                else await gather_candidates(session, strategy, real, trace=trace))
     candidates = gathered["candidates"]
     cap = min(strategy.max_stake, limits.max_bet) if real else strategy.max_stake
     out: dict[str, Any] = {"real": real, "available": bank.available, "analysed": gathered["analysed"],
@@ -336,14 +361,21 @@ async def plan(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
         if wallet is not None:
             cap = min(cap, wallet)
             out["wallet"] = wallet
+    if trace is not None:
+        out["gathered"] = gathered
     sure = await sure_rule(session)  # big wallet: only selections the models are very sure of
     if sure is not None:
         out["sure_mode"] = sure
         if sure["blocked"]:
             out["notes"].append(sure["blocked"])
             return out
+        before = candidates
         candidates = very_sure(candidates, sure["min_chance"], sure["min_edge"])
         out["candidates"] = len(candidates)
+        if trace is not None:
+            out["not_sure"] = [c for c in before if c not in candidates]
+    if trace is not None:
+        out["pool"] = candidates
     ladder = strategy.kind == "compound"
     if ladder:
         if bank.open_stakes > 0:
