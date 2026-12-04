@@ -449,6 +449,50 @@ export type LiveMatch = {
   id: number; kickoff: string | null; league: string; league_name: string; home: string; away: string; stake_name: string
   models: LiveModel[]; selections: LiveSelection[]; best: LiveSelection | null
   decisions: { strategy: string; mode: string; market: string; selection: string }[]
+  patterns: LiveMatchPatterns | null
+}
+export type PatternProbs = { p_home: number; p_draw: number; p_away: number; p_over25: number; p_btts: number }
+export type LivePatternItem = {
+  key: string; id: number | null; text: string; status: string | null; market: PatternMarket; selection: string
+  weight: number; effect: number; applied: boolean
+}
+export type LiveMatchPatterns = { raw: PatternProbs; corrected: PatternProbs; adopted: PatternMarket[]; items: LivePatternItem[] }
+
+export type PatternMarket = '1x2' | 'ou25' | 'btts'
+export type PatternStats = { n: number; rate: number; mean_p: number; gap: number; z: number; pvalue: number; q?: number; ll_gain?: number }
+export type PatternRow = {
+  id: number; key: string; market: PatternMarket; selection: string; labels: string[]; text: string
+  status: 'confirmed' | 'candidate' | 'faded' | 'dropped'; times_found: number; times_confirmed: number
+  first_found_at: string | null; first_confirmed_at: string | null; last_seen_at: string | null
+  latest: { discovery?: PatternStats; confirmation?: PatternStats; shift?: number }
+  in_corrector: boolean; acted_on: boolean; weight: number | null; columns: string[]
+}
+export type PatternMarketEval = {
+  n: number; logloss_raw: number; logloss_corrected: number; gain: number; ece_raw: number; ece_corrected: number
+  seasons_better: number; seasons: number
+}
+export type PatternRunRow = {
+  id: number; status: string; trigger: string; training_run_id: number | null; model: string
+  created_at: string; started_at: string | null; finished_at: string | null; message: string | null
+  summary: {
+    matches?: number; forward?: number; seasons?: number[]; discovery_seasons?: number[]; confirm_seasons?: number[]
+    tests?: number; found?: number; confirmed?: number; faded?: number; adopted?: PatternMarket[]
+    confirmed_by_market?: Record<PatternMarket, number>
+  }
+  evaluation: { markets?: Partial<Record<PatternMarket, PatternMarketEval>>; seasons?: { season: number; n: number; markets: Record<PatternMarket, { raw: number; corrected: number }> }[] }
+  decision: Partial<Record<PatternMarket, { adopt: boolean; why: string }>>
+  corrector_patterns: Partial<Record<PatternMarket, number>>
+}
+export type PatternProposal = {
+  group: string; patterns: string[]; columns: string[]; first_proposed_at: string; tested_in_run: number | null
+  result: { logloss: number | null; gain: number | null; kept: boolean; why: string } | null
+}
+export type PatternsView = {
+  model: string
+  settings: Record<string, unknown> & { confirm_seasons: number; min_matches: number; fdr: number; eval_seasons: number; adopt: { min_gain: number } }
+  latest: PatternRunRow | null; active: PatternRunRow | null; runs: PatternRunRow[]; patterns: PatternRow[]
+  counts: Record<string, number>; proposals: PatternProposal[]
+  live: { at: string | null; run_id: number | null; adopted: PatternMarket[]; matches: number; with_patterns: number }
 }
 export type LiveSource = { key: string; label: string; source: string; count: number; unit: string; feeds: string }
 export type LiveView = {
@@ -552,6 +596,8 @@ export const api = {
   matchAnalysis: (id: number) => request<MatchAnalysis>(`/api/matches/${id}/analysis`),
   live: () => request<LiveView>('/api/live'),
   liveExplain: (id: number) => request<LiveExplain>(`/api/live/${id}/explain`),
+  patterns: () => request<PatternsView>('/api/patterns'),
+  startPatternRun: () => post<{ id: number }>('/api/patterns/runs'),
   matchPlayers: (id: number) => request<{ home: TeamPlayers; away: TeamPlayers }>(`/api/matches/${id}/players`),
   matchNews: (id: number) => request<MatchNews>(`/api/matches/${id}/news`),
   ledger: (status = '') => request<LedgerBet[]>(`/api/strategies/bets?limit=200${status ? `&status=${status}` : ''}`),

@@ -74,6 +74,8 @@ _WORDS = {
     "rating_xg_away": "expected away goals (ratings)", "rating_sot_home": "expected home shots on target",
     "rating_sot_away": "expected away shots on target", "h2h_n": "previous meetings",
     "h2h_gd": "goal difference in previous meetings", "h2h_goals": "goals per previous meeting",
+    "promoted": "promoted last season", "relegated": "relegated last season",
+    "league_goals_season": "league goals per game this season",
 }
 # Kind of data each input comes from (first match wins), for the "what it is based on" view.
 _KINDS: tuple[tuple[str, str], ...] = (
@@ -81,6 +83,7 @@ _KINDS: tuple[tuple[str, str], ...] = (
     (r"^(xi_|regulars_)", "Players & lineups"), (r"^venue_", "Home / away form"),
     (r"^(elo|att|def|sot_att|sot_def|rating_)", "Team strength"), (r"^h2h_", "Head to head"),
     (r"^(rest_days|played_|season_progress|month)", "Schedule"), (r"^(tier|league_code)", "League"),
+    (r"^(promoted|relegated|league_goals_season)", "Season context"),
     (r".", "Recent form"),
 )
 
@@ -258,6 +261,9 @@ async def overview() -> dict[str, Any]:
         decisions = await _decisions(session)
         sources = await _sources(session)
         models = await _models(session)
+        from backend.patterns import live_record
+
+        pattern_live = await live_record(session)
 
     default = cfg("strategies.default_model")
     value_edge = cfg("forward.value_min_edge")
@@ -289,13 +295,25 @@ async def overview() -> dict[str, Any]:
                         "exp_home_goals": p.exp_home_goals, "exp_away_goals": p.exp_away_goals}
                        for name, p in sorted(by_model.items())],
             "selections": selections, "best": best, "decisions": decisions.get(match.id, []),
+            "patterns": _match_patterns(pattern_live, match.id, default),
         })
     return {
         "at": now, "default_model": default, "value_edge": value_edge,
         "correction": {"active": bool(picks_state.get("active")) and bool(cfg("picks.apply_to_strategies")),
                        "picks": picks_state.get("n_unique", 0), "pooled": picks_state.get("pooled")},
         "sure_mode": sure, "sources": sources, "models": models, "matches": matches,
+        "patterns": {"run_id": pattern_live.get("run_id"), "adopted": pattern_live.get("adopted", []),
+                     "at": pattern_live.get("at"), "model": pattern_live.get("model")},
     }
+
+
+def _match_patterns(record: dict[str, Any], match_id: int, model: str) -> dict[str, Any] | None:
+    """What the pattern corrector did (or would do, where not adopted) to this match's chances."""
+    entry = (record.get("matches") or {}).get(str(match_id))
+    if not entry or record.get("model") != model:
+        return None
+    return {"raw": entry["raw"], "corrected": entry["corrected"], "adopted": record.get("adopted", []),
+            "items": sorted(entry.get("patterns", []), key=lambda p: -abs(p.get("effect", 0)))}
 
 
 # --------------------------------------------------------------------------- why: XGBoost contributions

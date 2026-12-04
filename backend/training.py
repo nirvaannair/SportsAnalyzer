@@ -168,9 +168,13 @@ def _score(metrics: dict[str, Any]) -> dict[str, Any]:
             "ou25_logloss": metrics.get("ou25_logloss"), "btts_logloss": metrics.get("btts_logloss")}
 
 
-def select_feature_groups(all_feats: pd.DataFrame, report: Any) -> tuple[dict[str, bool], dict[str, Any]]:
+def select_feature_groups(all_feats: pd.DataFrame, report: Any,
+                          proposed: set[str] | None = None) -> tuple[dict[str, bool], dict[str, Any]]:
     """Quick XGBoost backtest on the latest seasons with and without each extra input group;
-    keep the groups that lower log loss by at least training.auto_select_min_gain."""
+    keep the groups that lower log loss by at least training.auto_select_min_gain.
+
+    Groups listed in patterns.proposal_groups are candidates from the pattern finder: they are only
+    tested when a confirmed pattern currently points to them (`proposed`, backend/patterns.py)."""
     from backend.models.features import FEATURE_GROUPS, apply_feature_groups
     from backend.models.ml import logloss_1x2, training_rows, walk_forward
 
@@ -189,6 +193,11 @@ def select_feature_groups(all_feats: pd.DataFrame, report: Any) -> tuple[dict[st
               "min_coverage": cfg("training.auto_select_min_coverage")}
     chosen = {}
     for group in FEATURE_GROUPS:
+        if group in cfg("patterns.proposal_groups") and group not in (proposed or set()):
+            chosen[group] = False
+            tested["groups"][group] = {"logloss": None, "gain": None, "kept": False, "coverage": None,
+                                       "why": "not proposed by the pattern finder"}
+            continue
         share = group_coverage(all_feats, group, first)
         if share < cfg("training.auto_select_min_coverage"):
             # Too few tested matches have this data: any difference would be chance, so don't test or keep it.
@@ -266,7 +275,11 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
     all_feats = build_features(matches, lineups, goal_events, news, team_stats, injuries, news_players, europe,
                                extra_inputs)
     if auto_select:
-        feature_groups, results["feature_selection"] = select_feature_groups(all_feats, report)
+        from backend.patterns import proposed_groups
+
+        proposed = await proposed_groups()
+        feature_groups, results["feature_selection"] = select_feature_groups(all_feats, report, proposed)
+        results["feature_selection"]["proposed"] = sorted(proposed)
         _set(run_id, args={"first_test_season": first_test_season, "feature_groups": feature_groups,
                            "auto_select": True})
     feats = apply_feature_groups(all_feats, feature_groups)
@@ -329,9 +342,38 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
     if len(autos_backtest) > 1:
         report.stage("ml_ensemble", "ensemble", "Averaging the models into the ensemble")
         metrics = await store("ml_ensemble", "backtest", ensemble(autos_backtest), {"members": models})
-        await store("ml_ensemble", "live", ensemble(autos_live), {"members": models})
+        live_ensemble = {"ml_ensemble": ensemble(autos_live)}
         results["ml_ensemble"] = {"variants": {"auto": _score(metrics)}}
+        results["patterns"] = await _patterns(run_id, all_feats, live_ensemble, upcoming_rows(all_feats, pd.Timestamp(as_of)),
+                                              report)
+        await store("ml_ensemble", "live", live_ensemble["ml_ensemble"], {"members": models})
     return results
+
+
+async def _patterns(run_id: int, all_feats: pd.DataFrame, live: dict[str, pd.DataFrame], upcoming: pd.DataFrame,
+                    report: Any) -> dict[str, Any]:
+    """After the new backtest: mine patterns in the betting model's mistakes, test the corrector, and run the
+    live ensemble through it (changed only in markets where it was adopted). Never fails the training run."""
+    from backend import patterns
+
+    if not cfg("patterns.enabled"):
+        return {"status": "off"}
+    pattern_run = await asyncio.to_thread(patterns.create_run, "training", run_id)
+    try:
+        report.stage("patterns", "patterns", "Looking for patterns in the betting model's mistakes")
+        summary = await patterns.run(pattern_run, all_feats, progress=lambda m: report.stage("patterns", "patterns", m))
+        applied = await patterns.apply_live(live, upcoming) if cfg("patterns.apply_live") else {}
+        return {"run_id": pattern_run, **summary, "live": applied}
+    except Exception as exc:  # the models are trained and stored either way
+        traceback.print_exc()
+        _set_pattern_failed(pattern_run, exc)
+        return {"run_id": pattern_run, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _set_pattern_failed(pattern_run: int, exc: Exception) -> None:
+    from backend import patterns
+
+    patterns._set(pattern_run, status="failed", finished_at=datetime.now(UTC), message=f"{type(exc).__name__}: {exc}")
 
 
 def execute(run_id: int) -> None:
@@ -419,6 +461,13 @@ async def ml_live_predictions(matches: pd.DataFrame, as_of: date,
         autos.append(preds["auto"])
     if len(autos) > 1:
         out["ml_ensemble"] = ensemble(autos)
+        if cfg("patterns.apply_live"):
+            from backend.patterns import apply_live
+
+            try:  # the pattern corrector, in the markets where it beat the raw model on held-out seasons
+                await apply_live(out, upcoming)
+            except Exception:
+                traceback.print_exc()
     return out
 
 

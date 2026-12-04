@@ -494,6 +494,79 @@ class TrainingRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class PatternRun(Base):
+    """One run of the pattern finder (backend/patterns.py): what it tested, found and confirmed, the
+    walk-forward test of the corrector (raw vs corrected log loss per market and season), the decision
+    per market (adopted or not, with the numbers) and the corrector it fitted for live predictions."""
+
+    __tablename__ = "pattern_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)  # queued running finished failed
+    trigger: Mapped[str] = mapped_column(String(24), nullable=False)  # training automation manual
+    training_run_id: Mapped[int | None] = mapped_column(Integer)
+    model: Mapped[str] = mapped_column(String(48), nullable=False)
+    pid: Mapped[int | None] = mapped_column(Integer)
+    summary: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    evaluation: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    decision: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    correctors: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    proposals: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, server_default="[]")
+    message: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Pattern(Base):
+    """A segment where the betting model was found to be systematically wrong, remembered across runs:
+    when it was first found and confirmed, how often since, its latest numbers, and whether the live
+    corrector acts on it."""
+
+    __tablename__ = "patterns"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(400), unique=True, nullable=False)
+    market: Mapped[str] = mapped_column(String(8), nullable=False)
+    selection: Mapped[str] = mapped_column(String(8), nullable=False)
+    labels: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    conditions: Mapped[list[Any]] = mapped_column(JSONB, nullable=False)
+    columns: Mapped[list[str]] = mapped_column(JSONB, nullable=False, server_default="[]")
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)  # candidate confirmed faded
+    times_found: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    times_confirmed: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    first_found_run_id: Mapped[int | None] = mapped_column(Integer)
+    first_found_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    first_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_run_id: Mapped[int | None] = mapped_column(Integer)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    latest: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    in_corrector: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    acted_on: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    weight: Mapped[float | None] = mapped_column(Float)
+
+    __table_args__ = (Index("ix_patterns_status", "status"),)
+
+
+class PatternFinding(Base):
+    """What one run measured for one pattern (its history over time)."""
+
+    __tablename__ = "pattern_findings"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("pattern_runs.id", ondelete="CASCADE"), nullable=False)
+    pattern_id: Mapped[int] = mapped_column(ForeignKey("patterns.id", ondelete="CASCADE"), nullable=False)
+    confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    discovery: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    confirmation: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    shift: Mapped[float | None] = mapped_column(Float)
+    weight: Mapped[float | None] = mapped_column(Float)
+
+    __table_args__ = (UniqueConstraint("run_id", "pattern_id", name="uq_pattern_findings_run_pattern"),
+                      Index("ix_pattern_findings_pattern", "pattern_id"))
+
+
 # ---------------------------------------------------------------------------
 # Scraper (Scrapy) runs and what they collected
 # ---------------------------------------------------------------------------

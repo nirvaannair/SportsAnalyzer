@@ -24,6 +24,7 @@ from backend.api.routes_data import router as data_router
 from backend.api.routes_forward import router as forward_router
 from backend.api.routes_live import router as live_router
 from backend.api.routes_news import router as news_router
+from backend.api.routes_patterns import router as patterns_router
 from backend.api.routes_players import router as players_router
 from backend.api.routes_scraper import router as scraper_router
 from backend.api.routes_settings import router as settings_router
@@ -81,6 +82,7 @@ app.include_router(analysis_router)
 app.include_router(value_router)
 app.include_router(bet_results_router)
 app.include_router(live_router)
+app.include_router(patterns_router)
 
 
 @app.middleware("http")
