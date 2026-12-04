@@ -155,12 +155,15 @@ def _sides(matches: pd.DataFrame) -> pd.DataFrame:
     ], ignore_index=True)
 
 
-def _asof_before(targets: pd.DataFrame, values: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
-    """For each target (team_id, date): the team's latest `values` row dated strictly before it."""
+def _asof_before(targets: pd.DataFrame, values: pd.DataFrame, columns: list[str],
+                 max_age_days: int | None = None) -> pd.DataFrame:
+    """For each target (team_id, date): the team's latest `values` row dated strictly before it
+    (and no older than max_age_days, when given)."""
     targets = targets.sort_values("date", kind="mergesort")
     values = values.sort_values("date", kind="mergesort")
     out = pd.merge_asof(targets, values[["team_id", "date", *columns]], on="date", by="team_id",
-                        allow_exact_matches=False, direction="backward")
+                        allow_exact_matches=False, direction="backward",
+                        tolerance=pd.Timedelta(days=max_age_days) if max_age_days else None)
     return out
 
 
@@ -186,7 +189,8 @@ def _af_player_features(sides: pd.DataFrame, players: pd.DataFrame, missing: pd.
     weighted = weighted.sort_values(["team_id", "date"], kind="mergesort")
     weighted["afp_rating_l5"] = weighted.groupby("team_id")["team_rating"].transform(
         lambda s: s.rolling(settings["team_window"], min_periods=1).mean())
-    rating_l5 = _asof_before(sides[["match_id", "side", "team_id", "date"]], weighted, ["afp_rating_l5"])
+    max_age = settings["max_age_days"]  # older player data says little about today's side
+    rating_l5 = _asof_before(sides[["match_id", "side", "team_id", "date"]], weighted, ["afp_rating_l5"], max_age)
 
     # Each player's rated appearances (date order) for "rating as of a date".
     by_player: dict[int, tuple[list[Any], np.ndarray]] = {}
@@ -213,7 +217,8 @@ def _af_player_features(sides: pd.DataFrame, players: pd.DataFrame, missing: pd.
             for m in window:
                 total.update(m)
             regulars_rows.append({"team_id": team, "date": day, "regulars": total.most_common()})
-    regulars = _asof_before(sides[["match_id", "side", "team_id", "date"]], pd.DataFrame(regulars_rows), ["regulars"])
+    regulars = _asof_before(sides[["match_id", "side", "team_id", "date"]], pd.DataFrame(regulars_rows), ["regulars"],
+                            max_age)
 
     missing_by = {(m, t): set(g["player"]) for (m, t), g in missing.groupby(["match_id", "team_id"])} \
         if not missing.empty else {}

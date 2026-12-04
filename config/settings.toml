@@ -1425,8 +1425,9 @@ europe = { days_cap = 10, recent_days = 30, form_matches = 6 }
 # API-Football player ratings (backend/models/extra_inputs.py): team rating over the last team_window matches;
 # regulars = most minutes over the last regular_matches; a side = xi_size regulars, each rated by his last
 # player_matches ratings shrunk toward the average as if prior_weight average games were added; players on
-# API-Football's injury list with one of missing_types count as missing.
-af_players = { team_window = 5, regular_matches = 10, xi_size = 11, player_matches = 10, prior_weight = 3, missing_types = ["Missing Fixture"] }
+# API-Football's injury list with one of missing_types count as missing. Player data older than max_age_days
+# (longer than a summer break) is treated as unknown.
+af_players = { max_age_days = 120, team_window = 5, regular_matches = 10, xi_size = 11, player_matches = 10, prior_weight = 3, missing_types = ["Missing Fixture"] }
 # Coach: days in charge stop counting at days_cap; coach starts are counted over changes_window_days.
 coach = { days_cap = 1000, changes_window_days = 365 }
 # ClubElo: the rating as of lag_days before the match.

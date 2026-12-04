@@ -11,7 +11,12 @@ from backend.models.extra_inputs import (
     clubelo_csv,
     extra_features,
 )
-from backend.models.features import FEATURE_COLUMNS, FEATURE_GROUPS, assert_features_odds_free, build_features
+from backend.models.features import (
+    FEATURE_COLUMNS,
+    FEATURE_GROUPS,
+    assert_features_odds_free,
+    build_features,
+)
 from tests.test_models import synthetic_league
 
 
