@@ -31,6 +31,7 @@ from backend.strategies.engine import (
     stake_wallet,
     strategy_bankroll,
     sure_note,
+    target_window,
 )
 
 router = APIRouter(prefix="/api/strategies")
@@ -42,7 +43,7 @@ def _json(s: Strategy) -> dict[str, Any]:
         "id", "name", "kind", "mode", "enabled", "paused_reason", "model", "bankroll_start", "reinvest_pct",
         "stake_pct", "kelly_fraction", "max_stake", "min_edge", "min_price", "max_price", "min_prob", "max_prob",
         "bet_style", "multi_legs", "target_odds", "leg_min_edge", "markets", "leagues",
-        "max_bets_per_day", "drawdown_stop_pct", "starting_bet", "archived", "created_at")}
+        "max_bets_per_day", "drawdown_stop_pct", "starting_bet", "pick_by", "archived", "created_at")}
 
 
 async def _ensure_defaults(session) -> None:
@@ -85,8 +86,9 @@ async def list_strategies(include_archived: bool = False) -> list[dict[str, Any]
 class StrategyFields(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=80)
     model: str | None = Field(None, min_length=1, max_length=32)  # which model's chances it bets with
-    kind: Literal["flat", "kelly", "compound"] | None = None  # how stakes are sized (also for multis)
-    starting_bet: float | None = Field(None, ge=1)  # compound ladder
+    kind: Literal["flat", "kelly", "compound", "fixed"] | None = None  # how stakes are sized (also for multis)
+    starting_bet: float | None = Field(None, ge=1)  # compound ladder: first stake; fixed: every stake
+    pick_by: Literal["value", "chance"] | None = None  # chance = the simple setup (best chance for the odds)
     archived: bool | None = None
     bet_style: Literal["singles", "multi"] | None = None
     mode: Literal["paper", "approve", "auto"] | None = None
@@ -101,7 +103,7 @@ class StrategyFields(BaseModel):
     max_price: float | None = Field(None, gt=1)
     min_prob: float | None = Field(None, ge=0, le=1)
     max_prob: float | None = Field(None, ge=0, le=1)
-    multi_legs: int | None = Field(None, ge=2, le=6)
+    multi_legs: int | None = Field(None, ge=2)  # at most strategies.simple.max_legs (checked below)
     target_odds: float | None = Field(None, ge=0)  # multi: total odds to aim for; 0 = no target (fixed legs)
     leg_min_edge: float | None = Field(None, ge=0, le=1)  # multi: value each leg needs on its own
     markets: list[str] | None = None
@@ -122,6 +124,8 @@ def _validate(fields: StrategyFields, current_mode: str | None) -> dict[str, Any
             raise HTTPException(400, f"Target odds must be between {low} and {high}")
     if fields.target_odds == 0:
         values["target_odds"] = None
+    if fields.multi_legs and fields.multi_legs > cfg("strategies.simple.max_legs"):
+        raise HTTPException(400, f"At most {cfg('strategies.simple.max_legs')} matches per slip")
     if fields.leagues is not None and set(fields.leagues) - set(LEAGUES_BY_CODE):
         raise HTTPException(400, "Unknown league code")
     if fields.mode in ("approve", "auto") and fields.mode != current_mode and not fields.confirm_real_money:
@@ -305,13 +309,11 @@ async def preview(strategy_id: int) -> dict[str, Any]:
                 bets.append({"type": "single", "legs": legs, "price": c.price, "p": round(c.p, 4),
                              "edge": round(c.edge, 4), "stake": item["stake"],
                              "returns": round(item["stake"] * c.price, 2)})
-    tol = cfg("strategies.multi.target_tolerance")
     return {"strategy": _json(strategy), "analysed": planned["analysed"], "priced": planned["priced"],
             "candidates": planned["candidates"], "available": planned["available"],
             "notes": ([sure_note(sure)] if (sure := planned.get("sure_mode")) and not sure["blocked"] else [])
             + planned["notes"],
             "skipped": planned["skipped"], "made_at": datetime.now(UTC).isoformat(),
             "target_odds": strategy.target_odds if strategy.bet_style == "multi" else None,
-            "target_window": [round(strategy.target_odds * (1 - tol), 2), round(strategy.target_odds * (1 + tol), 2)]
-            if strategy.bet_style == "multi" and strategy.target_odds else None,
+            "target_window": target_window(strategy),
             "bets": bets}

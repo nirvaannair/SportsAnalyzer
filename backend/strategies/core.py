@@ -213,11 +213,29 @@ def build_target_multi(candidates: Iterable[Candidate], target_odds: float, *, t
     import math
 
     lo, hi = math.log(target_odds * (1 - tolerance)), math.log(target_odds * (1 + tolerance))
+    states = _slip_states(candidates, hi, max_legs, price_step)
+    best_multi: Multi | None = None
+    for (n, _), (_, legs) in states.items():
+        if n < min_legs:
+            continue
+        multi = Multi(legs)
+        if not lo <= math.log(multi.price) <= hi:
+            continue
+        if best_multi is None or multi.p * multi.price > best_multi.p * best_multi.price:
+            best_multi = multi
+    return best_multi if best_multi is not None and best_multi.edge >= min_edge else None
+
+
+def _slip_states(candidates: Iterable[Candidate], hi: float, max_legs: int,
+                 price_step: float) -> dict[tuple[int, int], tuple[float, tuple[Candidate, ...]]]:
+    """For each number of legs and total-odds level (log odds rounded to `price_step`, at most `hi`), the
+    combination (one leg per match at most) with the highest chance of winning: (sum of log chances, legs)."""
+    import math
+
     by_match: dict[int, list[Candidate]] = {}
     for c in candidates:
         if c.price > 1 and c.p > 0 and math.log(c.price) <= hi:
             by_match.setdefault(c.match_id, []).append(c)
-    # state: (legs, odds level) -> (sum log p, legs chosen)
     states: dict[tuple[int, int], tuple[float, tuple[Candidate, ...]]] = {(0, 0): (0.0, ())}
     for options in by_match.values():
         updates: dict[tuple[int, int], tuple[float, tuple[Candidate, ...]]] = {}
@@ -235,16 +253,41 @@ def build_target_multi(candidates: Iterable[Candidate], target_odds: float, *, t
         for key, value in updates.items():
             if key not in states or value[0] > states[key][0]:
                 states[key] = value
-    best_multi: Multi | None = None
-    for (n, _), (_, legs) in states.items():
+    return states
+
+
+def best_chance_multi(candidates: Iterable[Candidate], target_odds: float, *, max_over: float, min_legs: int,
+                      max_legs: int, price_step: float) -> Multi | None:
+    """The simple setup: the slip with the HIGHEST CHANCE OF WINNING whose total odds are at least `target_odds`
+    (and at most `max_over` above it, so it doesn't overshoot), one leg per match at most, any market.
+
+    Few legs at bigger odds or many at small odds: whichever the models give the better chance. Value (chance x
+    odds) is not required: the owner wants the likeliest slip for the odds they asked for. None when nothing fits.
+    """
+    import math
+
+    lo, hi = math.log(target_odds), math.log(target_odds * (1 + max_over))
+    best: Multi | None = None
+    for (n, _), (_, legs) in _slip_states(candidates, hi, max_legs, price_step).items():
         if n < min_legs:
             continue
         multi = Multi(legs)
-        if not lo <= math.log(multi.price) <= hi:
+        if math.log(multi.price) < lo or math.log(multi.price) > hi:
             continue
-        if best_multi is None or multi.p * multi.price > best_multi.p * best_multi.price:
-            best_multi = multi
-    return best_multi if best_multi is not None and best_multi.edge >= min_edge else None
+        if best is None or multi.p > best.p:
+            best = multi
+    return best
+
+
+def likeliest_multi(candidates: Iterable[Candidate], legs: int) -> Multi | None:
+    """The simple setup with a number of matches instead of odds: the likeliest pick of each match (any market),
+    then the `legs` likeliest of those. None when there aren't enough matches."""
+    best: dict[int, Candidate] = {}
+    for c in candidates:
+        if c.match_id not in best or c.p > best[c.match_id].p:
+            best[c.match_id] = c
+    chosen = sorted(best.values(), key=lambda c: c.p, reverse=True)[:legs]
+    return Multi(tuple(chosen)) if len(chosen) >= max(2, legs) else None
 
 
 # ----------------------------------------------------------------------------- compounding ladder

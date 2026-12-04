@@ -59,6 +59,16 @@ const MARKET_SHORT: Record<string, string> = { '1x2': 'home/draw/away', ou25: 'o
 function summary(s: StrategyRow, limit: number | undefined): string {
   const pct = (v: number) => `${Math.round(v * 100)}%`
   const tol = setting<number>('strategies.multi.target_tolerance')
+  if (s.pick_by === 'chance') {
+    const over = setting<number>('strategies.simple.max_over_target')
+    const slip = s.target_odds
+      ? `Bets multi slips whose odds multiply to at least ${s.target_odds} (up to ${(s.target_odds * (1 + over)).toFixed(1)}), picking the matches and bets that give the slip the best chance of winning by ${modelLabel(s.model)}.`
+      : `Bets multi slips of the ${s.multi_legs} likeliest picks by ${modelLabel(s.model)}.`
+    const stakeText = s.kind === 'fixed' ? `₹${s.starting_bet ?? 1} per slip, up to ${s.max_bets_per_day} slips a day, each from different matches.` : ''
+    const money = s.mode === 'paper' ? 'Pretend money only.'
+      : `Real money${s.mode === 'auto' ? ', sent automatically' : ', each slip waits for your click'}${limit !== undefined ? `; never more than ₹${limit} a slip (your .env limit)` : ''}.`
+    return `${slip} Markets: ${s.markets.map((m) => MARKET_SHORT[m] ?? m).join(', ')}; odds per match ${s.min_price}–${s.max_price}. ${stakeText} ${money}`
+  }
   const what = s.bet_style === 'multi'
     ? s.target_odds
       ? `Bets one multi slip: matches whose odds multiply to about ${s.target_odds} (${(s.target_odds * (1 - tol)).toFixed(1)}–${(s.target_odds * (1 + tol)).toFixed(1)}); every match on it must win.`
@@ -69,6 +79,8 @@ function summary(s: StrategyRow, limit: number | undefined): string {
     + `and pay ${pct(legValue)}+ more than the model's fair price${s.bet_style === 'multi' ? `; the whole slip ${pct(s.min_edge)}+ more` : ''}.`
   const stake = s.kind === 'compound'
     ? `Stake: ₹${s.starting_bet ?? 1}; after a win the next bet is the last one plus ${s.reinvest_pct}% of its profit (the rest is banked); after a loss back to ₹${s.starting_bet ?? 1}. One bet at a time.`
+    : s.kind === 'fixed'
+    ? `Stake: ₹${s.starting_bet ?? 1} on every ${s.bet_style === 'multi' ? 'slip' : 'bet'}.`
     : s.kind === 'kelly'
     ? `Stake: sized by how much value the model sees (${s.kelly_fraction}× Kelly), at most ₹${s.max_stake}.`
     : `Stake: ${s.stake_pct}% of this strategy's pot per ${s.bet_style === 'multi' ? 'slip' : 'bet'}, at most ₹${s.max_stake}.`
@@ -80,7 +92,7 @@ function summary(s: StrategyRow, limit: number | undefined): string {
 // A preview made with any of these different from now is out of date and is hidden.
 const STALE_KEYS: (keyof StrategyRow)[] = ['model', 'mode', 'bet_style', 'kind', 'target_odds', 'multi_legs', 'leg_min_edge',
   'min_edge', 'min_prob', 'max_prob', 'min_price', 'max_price', 'markets', 'leagues', 'starting_bet', 'stake_pct',
-  'kelly_fraction', 'max_stake', 'reinvest_pct', 'max_bets_per_day']
+  'kelly_fraction', 'max_stake', 'reinvest_pct', 'max_bets_per_day', 'pick_by']
 
 const pctText = (v: number) => `${(v * 100).toFixed(1)}%`
 
@@ -125,6 +137,65 @@ function Preview({ data, onOpen }: { data: SlipPreview; onOpen: (matchId: number
           </ul>
         </div>
       ))}
+    </div>
+  )
+}
+
+/** The simple setup: total odds (or a number of matches), stake per slip and slips per day. The app builds each
+ *  slip with the best chance of winning by the model. Changing anything here switches the strategy to it. */
+function SimpleSetup({ s, onSave }: { s: StrategyRow; onSave: (body: Partial<StrategyRow>) => void }) {
+  const inUse = s.pick_by === 'chance' && s.bet_style === 'multi' && s.kind === 'fixed'
+  const by: 'odds' | 'matches' = s.target_odds ? 'odds' : 'matches'
+  const defaultTarget = setting<number>('strategies.simple.default_target_odds')
+  const maxLegs = setting<number>('strategies.simple.max_legs')
+  const over = setting<number>('strategies.simple.max_over_target')
+  const save = (body: Partial<StrategyRow>) => onSave({
+    bet_style: 'multi', pick_by: 'chance', kind: 'fixed',
+    // first switch to the simple setup: every market, and odds per match that suit long slips
+    ...(inUse ? {} : {
+      markets: ['1x2', 'ou25', 'btts'], starting_bet: s.starting_bet ?? 1,
+      min_price: setting<number>('strategies.simple.default_min_price'),
+      max_price: setting<number>('strategies.simple.default_max_price'),
+      ...(s.target_odds || body.target_odds === 0 ? {} : { target_odds: defaultTarget }),
+    }),
+    ...body,
+  })
+  const stake = s.starting_bet ?? 1
+  return (
+    <div className={`mt-3 rounded-lg border p-3 ${inUse ? 'border-emerald-500/40 bg-emerald-500/5' : 'border-zinc-200 dark:border-zinc-800'}`}>
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
+        <span className="font-semibold">Simple setup</span>
+        {inUse
+          ? <Badge tone="accent">in use</Badge>
+          : <span className="text-zinc-500 dark:text-zinc-400">This strategy uses the advanced rules. Change anything here to switch it to the simple setup.</span>}
+      </div>
+      <div className="flex flex-wrap items-end gap-4">
+        <div>
+          <Label text="Build each slip by" hint="Total odds: the app finds the slip that reaches these odds with the best chance of winning (few matches at bigger odds or many at small odds). Number of matches: the likeliest picks." />
+          <Segmented value={inUse ? by : ('' as 'odds')} onChange={(v) => save(v === 'odds' ? { target_odds: s.target_odds || defaultTarget } : { target_odds: 0 })} options={[
+            { value: 'odds', label: 'Total odds', hint: 'Reach at least these odds with the best chance' },
+            { value: 'matches', label: 'Number of matches', hint: 'The likeliest picks, this many matches' },
+          ]} />
+        </div>
+        {by === 'odds'
+          ? <NumberField label="Total odds at least" value={s.target_odds ?? defaultTarget} step={0.5} suffix="×"
+              hint={`All the matches' odds multiplied together. The slip lands between this and ${Math.round(over * 100)}% above it.`}
+              onSave={(v) => save({ target_odds: v })} />
+          : <NumberField label="Matches per slip" value={s.multi_legs} step={1} hint={`2 to ${maxLegs}. Each match's likeliest bet goes on the slip.`}
+              onSave={(v) => save({ multi_legs: v })} />}
+        <NumberField label="Stake per slip" value={stake} step={1} suffix="₹" hint="How much each slip bets. Real bets are also capped by your .env limit (STAKE_MAX_BET)."
+          onSave={(v) => save({ starting_bet: v, max_stake: Math.max(s.max_stake, v) })} />
+        <NumberField label="Slips per day" value={s.max_bets_per_day} step={1} hint="At most this many slips a day; each uses different matches. A new one can be made every 15 minutes."
+          onSave={(v) => save({ max_bets_per_day: v })} />
+      </div>
+      {inUse && (
+        <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
+          {by === 'odds'
+            ? `Each slip: odds ${s.target_odds}–${((s.target_odds ?? defaultTarget) * (1 + over)).toFixed(1)}, from the picks (home/draw/away, over/under 2.5, both teams score) that give it the best chance by ${modelLabel(s.model)}, one per match, each priced ${s.min_price}–${s.max_price}. E.g. 10× ≈ 6 matches at 1.5 or 3–4 at 2.0, whichever is likelier to win.`
+            : `Each slip: the ${s.multi_legs} likeliest picks by ${modelLabel(s.model)}, one per match, each priced ${s.min_price}–${s.max_price}.`}
+          {` ₹${stake} a slip, up to ${s.max_bets_per_day} a day.`}
+        </p>
+      )}
     </div>
   )
 }
@@ -175,54 +246,18 @@ function StrategyRowView({ s, limit, models }: { s: StrategyRow; limit: number |
         </div>
       </div>
 
-      <div className="mt-3 flex flex-wrap items-end gap-4">
-        <label className="block">
-          <Label text="Model" hint="Whose chances this strategy bets with. The Models page compares them; ML ensemble scores best in the backtest." />
-          <select value={s.model} onChange={(e) => update.mutate({ model: e.target.value })}
-            className="mt-0.5 block rounded-md border border-zinc-200 bg-transparent px-2 py-1 text-sm dark:border-zinc-800">
-            {(models.includes(s.model) ? models : [s.model, ...models]).map((m) => <option key={m} value={m}>{modelLabel(m)}</option>)}
-          </select>
-        </label>
-        <div>
-          <Label text="Bet type" hint="Single bets: one bet per match. Multi: one slip combining several matches, all must win." />
-          <Segmented value={s.bet_style} onChange={(v) => update.mutate({ bet_style: v })} options={[
-            { value: 'singles', label: 'Individual bets', hint: 'One bet per pick' },
-            { value: 'multi', label: 'Multi bet', hint: 'One slip combining several matches' },
-          ]} />
-        </div>
-        {s.bet_style === 'multi' && (
-          <NumberField label="Target total odds" value={s.target_odds ?? 0} step={0.5} suffix="×"
-            hint={`The odds of all matches multiplied together. The app accepts slips within ±${Math.round(setting<number>('strategies.multi.target_tolerance') * 100)}% of this. 0 = a fixed number of matches instead.`}
-            onSave={(v) => update.mutate({ target_odds: v })} />
-        )}
-        {s.bet_style === 'multi' && !s.target_odds && (
-          <NumberField label="Matches per slip" value={s.multi_legs} step={1} hint="How many matches go on each slip." onSave={(v) => update.mutate({ multi_legs: v })} />
-        )}
-        {s.bet_style === 'multi' && (
-          <NumberField label="Each match: min value" value={Math.round((s.leg_min_edge ?? 0) * 1000) / 10} step={1} suffix="%"
-            hint="Each match on the slip must pay at least this much more than the model's fair price (5% = the price is 5% better than fair)."
-            onSave={(v) => update.mutate({ leg_min_edge: v / 100 })} />
-        )}
-        <div>
-          <Label text="Stake size" hint="% of pot: a fixed share of this strategy's pot. Kelly: more when the model sees more value. Ladder: start small, roll part of each win into the next bet, back to the start after a loss." />
-          <Segmented value={s.kind} onChange={(v) => update.mutate({ kind: v })} options={[
-            { value: 'flat', label: '% of pot', hint: 'A fixed share of the pot: grows as the pot compounds' },
-            { value: 'kelly', label: 'Kelly', hint: 'Sized by how much value the model sees' },
-            { value: 'compound', label: 'Ladder', hint: 'Starting bet; each win rolls the reinvest % of its profit into the next bet; a loss goes back to the starting bet' },
-          ]} />
-        </div>
-        {s.kind === 'compound' && (
-          <NumberField label="Starting bet" value={s.starting_bet ?? 1} step={1} suffix="₹"
-            hint="The ladder's first bet, and where it goes back to after a loss." onSave={(v) => update.mutate({ starting_bet: v })} />
-        )}
-        <button onClick={() => setShowGrowth(!showGrowth)}
-          className="ml-auto flex items-center gap-1 rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800">
-          <TrendingUp className="size-3.5" /> {showGrowth ? 'Hide growth' : 'Growth'}
-        </button>
+      <SimpleSetup s={s} onSave={(body) => update.mutate(body)} />
+      <div className="mt-3 flex flex-wrap items-center gap-2">
         <button onClick={() => preview.mutate()} disabled={preview.isPending}
           className="flex items-center gap-1 rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-800 dark:hover:bg-zinc-800">
           <Eye className="size-3.5" /> {preview.isPending ? 'Analysing all matches…' : 'Preview bets'}
         </button>
+        {s.kind === 'compound' && (
+          <button onClick={() => setShowGrowth(!showGrowth)}
+            className="flex items-center gap-1 rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800">
+            <TrendingUp className="size-3.5" /> {showGrowth ? 'Hide growth' : 'Growth'}
+          </button>
+        )}
       </div>
       {showGrowth && (
         <GrowthCalculator startingBet={s.starting_bet ?? 1} odds={s.target_odds ?? 5} reinvestPct={s.reinvest_pct}
@@ -234,12 +269,61 @@ function StrategyRowView({ s, limit, models }: { s: StrategyRow; limit: number |
       {preview.error && <p className="mt-2 text-xs text-rose-600">{(preview.error as Error).message}</p>}
       {openMatch !== null && <MatchAnalysisDialog matchId={openMatch} onClose={() => setOpenMatch(null)} />}
 
-      <div className="mt-3 grid gap-4 sm:grid-cols-2">
-        <div>
+      <details className="mt-3 text-sm">
+        <summary className="cursor-pointer text-xs text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200">
+          Advanced settings{s.pick_by === 'chance' ? '' : ' (this strategy uses them)'}
+        </summary>
+        <div className="mt-3 flex flex-wrap items-end gap-4">
+          <label className="block">
+            <Label text="Model" hint="Whose chances this strategy bets with. The Models page compares them; ML ensemble scores best in the backtest." />
+            <select value={s.model} onChange={(e) => update.mutate({ model: e.target.value })}
+              className="mt-0.5 block rounded-md border border-zinc-200 bg-transparent px-2 py-1 text-sm dark:border-zinc-800">
+              {(models.includes(s.model) ? models : [s.model, ...models]).map((m) => <option key={m} value={m}>{modelLabel(m)}</option>)}
+            </select>
+          </label>
+          <div>
+            <Label text="Bet type" hint="Single bets: one bet per match. Multi: one slip combining several matches, all must win." />
+            <Segmented value={s.bet_style} onChange={(v) => update.mutate({ bet_style: v })} options={[
+              { value: 'singles', label: 'Individual bets', hint: 'One bet per pick' },
+              { value: 'multi', label: 'Multi bet', hint: 'One slip combining several matches' },
+            ]} />
+          </div>
+          {s.bet_style === 'multi' && (
+            <NumberField label="Target total odds" value={s.target_odds ?? 0} step={0.5} suffix="×"
+              hint={`The odds of all matches multiplied together. The app accepts slips within ±${Math.round(setting<number>('strategies.multi.target_tolerance') * 100)}% of this. 0 = a fixed number of matches instead.`}
+              onSave={(v) => update.mutate({ target_odds: v })} />
+          )}
+          {s.bet_style === 'multi' && !s.target_odds && (
+            <NumberField label="Matches per slip" value={s.multi_legs} step={1} hint="How many matches go on each slip." onSave={(v) => update.mutate({ multi_legs: v })} />
+          )}
+          {s.bet_style === 'multi' && (
+            <NumberField label="Each match: min value" value={Math.round((s.leg_min_edge ?? 0) * 1000) / 10} step={1} suffix="%"
+              hint="Each match on the slip must pay at least this much more than the model's fair price (5% = the price is 5% better than fair)."
+              onSave={(v) => update.mutate({ leg_min_edge: v / 100 })} />
+          )}
+          <div>
+            <Label text="Stake size" hint="% of pot: a fixed share of this strategy's pot. Kelly: more when the model sees more value. Ladder: start small, roll part of each win into the next bet, back to the start after a loss." />
+            <Segmented value={s.kind} onChange={(v) => update.mutate({ kind: v })} options={[
+              { value: 'flat', label: '% of pot', hint: 'A fixed share of the pot: grows as the pot compounds' },
+              { value: 'kelly', label: 'Kelly', hint: 'Sized by how much value the model sees' },
+              { value: 'compound', label: 'Ladder', hint: 'Starting bet; each win rolls the reinvest % of its profit into the next bet; a loss goes back to the starting bet' },
+              { value: 'fixed', label: 'Fixed ₹', hint: 'The same stake on every bet or slip; several can be open at once' },
+            ]} />
+          </div>
+          {(s.kind === 'compound' || s.kind === 'fixed') && (
+            <NumberField label={s.kind === 'fixed' ? 'Stake' : 'Starting bet'} value={s.starting_bet ?? 1} step={1} suffix="₹"
+              hint={s.kind === 'fixed' ? 'The stake on every bet or slip.' : "The ladder's first bet, and where it goes back to after a loss."} onSave={(v) => update.mutate({ starting_bet: v })} />
+          )}
+        </div>
+        <div className="mt-3 max-w-md">
           <Label text="Reinvest % of winnings (rest is banked)" hint={s.kind === 'compound' ? 'After a win, this share of the profit is added to the next bet; the rest is set aside (banked).' : 'After a win, this share of the profit goes back into the pot it bets from; the rest is set aside (banked).'} />
           <ReinvestSlider value={s.reinvest_pct} onCommit={(v) => v !== s.reinvest_pct && update.mutate({ reinvest_pct: v })} />
         </div>
-        <dl className="grid grid-cols-4 gap-2 text-sm">
+        <StrategySettings s={s} limit={limit} onSave={(body) => update.mutate(body)} />
+      </details>
+
+      <div className="mt-3">
+        <dl className="grid max-w-xl grid-cols-4 gap-2 text-sm">
           {[
             ['Pot', rupees(b.pot), "This strategy's own bookkeeping money (starts at its Starting bankroll). Not your Stake wallet."],
             ['Banked', rupees(b.banked), 'Profit set aside, not bet again.'],
@@ -253,11 +337,6 @@ function StrategyRowView({ s, limit, models }: { s: StrategyRow; limit: number |
           ))}
         </dl>
       </div>
-
-      <details className="mt-3 text-sm">
-        <summary className="cursor-pointer text-xs text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200">Settings</summary>
-        <StrategySettings s={s} limit={limit} onSave={(body) => update.mutate(body)} />
-      </details>
 
       {s.paused_reason && (
         <div className="mt-3 flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-200">

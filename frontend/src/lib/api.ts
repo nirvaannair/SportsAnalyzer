@@ -151,8 +151,10 @@ export type StakeOrder = {
 }
 
 export type StrategyRow = {
-  id: number; name: string; kind: 'flat' | 'kelly' | 'compound'; mode: 'paper' | 'approve' | 'auto'; enabled: boolean
+  id: number; name: string; kind: 'flat' | 'kelly' | 'compound' | 'fixed'; mode: 'paper' | 'approve' | 'auto'; enabled: boolean
   starting_bet: number | null; archived: boolean; next_ladder_stake: number | null
+  /** value: the biggest edge (advanced rules); chance: the simple setup, the likeliest slip for the odds */
+  pick_by: 'value' | 'chance'
   bet_style: 'singles' | 'multi'; target_odds: number | null
   paused_reason: string | null; model: string; bankroll_start: number; reinvest_pct: number; stake_pct: number
   kelly_fraction: number; max_stake: number; min_edge: number; min_price: number; max_price: number
@@ -557,7 +559,7 @@ export type SlipStrategy = {
     leg_edge: number; min_edge: number; min_prob: number; max_prob: number; min_price: number; max_price: number
     markets: string[]; leagues: string[]; max_bets_per_day: number; multi_legs: number; target_odds: number | null
     target_window: [number, number] | null; stake_pct: number; kelly_fraction: number; starting_bet: number | null
-    reinvest_pct: number; max_stake: number
+    reinvest_pct: number; max_stake: number; pick_by: 'value' | 'chance'
   }
   available: number; wallet: number | null; ladder_stake: number | null; analysed: number; candidates: number
   funnel: SlipFunnelStage[]; selections: { key: string; label: string; count: number }[]
