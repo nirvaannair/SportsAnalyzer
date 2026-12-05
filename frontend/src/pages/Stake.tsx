@@ -115,16 +115,21 @@ export default function Stake() {
           <div className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">{h?.error ? h.error.slice(0, 80) : 'Read from your Stake tab'}</div>
         </Card>
         <Card className="px-5 py-4">
-          <div className="text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Test budget left</div>
-          <div className="tabular mt-2 text-2xl font-semibold">{s ? rupees(s.budget_left) : '…'}</div>
+          <div className="text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">{s?.limits.budget == null ? 'Sent to Stake so far' : 'Test budget left'}</div>
+          <div className="tabular mt-2 text-2xl font-semibold">
+            {s ? rupees(s.limits.budget == null ? s.spent_total : (s.budget_left ?? 0)) : '…'}</div>
           <div className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-            {s ? `${rupees(s.spent_total)} of ${rupees(s.limits.budget)} used` : ''}
+            {s ? (s.limits.budget == null ? 'no total limit (none set in .env)' : `${rupees(s.spent_total)} of ${rupees(s.limits.budget)} used`) : ''}
           </div>
         </Card>
         <Card className="px-5 py-4">
           <div className="text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Limits</div>
           <div className="tabular mt-2 text-sm">
-            {s ? `${rupees(s.limits.max_bet)} per bet · ${s.limits.max_bets_per_day}/day · approval above ${rupees(s.limits.approval_above)}` : '…'}
+            {s ? [s.limits.max_bet == null ? 'no per-bet limit' : `${rupees(s.limits.max_bet)} per bet`,
+              s.limits.max_bets_per_day == null ? 'no daily limit' : `${s.limits.max_bets_per_day}/day`,
+              s.limits.approval_above == null ? null : `approval above ${rupees(s.limits.approval_above)}`,
+              s.limits.invalid?.length ? `${s.limits.invalid.join(', ')} in .env is not a number: real bets blocked` : null,
+            ].filter(Boolean).join(' · ') : '…'}
           </div>
           <div className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">{s ? `${s.bets_today} sent today · change in .env` : ''}</div>
         </Card>

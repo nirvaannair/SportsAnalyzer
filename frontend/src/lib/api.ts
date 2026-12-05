@@ -129,10 +129,11 @@ export type StakeStatus = {
             error?: string | null; hook?: { fetchSeen: number; xhrSeen: number; captured: number; unreadable: number } | null; balances?: { available: Record<string, number>; vault: Record<string, number> } | null }
   execution_enabled: boolean
   learn_mode: boolean
-  limits: { max_bet: number; budget: number; max_bets_per_day: number; currency: string; approval_above: number }
+  // null = no such limit in .env (owner removed per-bet, total and daily limits, 2026-12-05)
+  limits: { max_bet: number | null; budget: number | null; max_bets_per_day: number | null; currency: string; approval_above: number | null; invalid: string[] }
   spent_total: number
   bets_today: number
-  budget_left: number
+  budget_left: number | null
   bet_request_learned: boolean
   bet_operation: string | null
   multi_request_learned: boolean
@@ -176,7 +177,7 @@ export type GrowthStep = { step: number; stake: number; returns: number; profit:
   next_stake: number; walk_away: number; chance_to_win_all: number }
 export type Growth = {
   starting_bet: number; odds: number; reinvest_pct: number; chance: number; break_even_chance: number
-  steps: GrowthStep[]; max_bet: number
+  steps: GrowthStep[]; max_bet: number | null
   simulation: { bets: number; runs: number; wallet: number; chance: number; median: number; p10: number; p90: number
     mean: number; chance_up: number; chance_bust: number; median_longest_streak: number; expected_value_per_bet: number }
 }

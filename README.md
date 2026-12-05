@@ -93,7 +93,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 1. **Models never use odds as inputs** or blend toward the market (§5.0). Enforced by `tests/test_odds_firewall.py`. Prices live in `odds_quotes` / `stake_outcomes` and are read only by `backend/evaluation`, `backend/strategies` and `backend/execution`.
 2. **Secrets never go to GitHub** (the repo is public). Keys live in `.env` (git-ignored); only `.env.example` is committed.
 3. **The assistant never places real-money bets itself** and never bypasses Cloudflare or other bot protection (no cf_clearance cookies, no browser impersonation). Real bets go out only from the owner's own Stake tab via the Chrome extension, only when the owner has switched Execution on, and only within the caps in `.env`.
-4. Default money limits: `STAKE_MAX_BET=1`, `STAKE_TEST_BUDGET=20`, `STAKE_MAX_BETS_PER_DAY=10`, `STAKE_APPROVAL_ABOVE=1000` (₹; bets above it always wait for a click, even in Auto). Cash-outs only happen on the owner's click.
+4. Money limits: `STAKE_APPROVAL_ABOVE` (₹3,000 in the owner's `.env`; bets above it always wait for a click, even in Auto; `stake.default_approval_above` = ₹1,000 when missing). `STAKE_MAX_BET`, `STAKE_TEST_BUDGET` and `STAKE_MAX_BETS_PER_DAY` are optional: **the owner removed all three on 2026-12-05**, so real stakes are capped only by the Stake wallet (and each strategy's max stake). A value that isn't a number blocks every real bet. Cash-outs only happen on the owner's click.
 5. Ask before spending the owner's API-Football quota (100 requests/day on the free plan; 2024/25 is the season the plan covers).
 
 ### Status
@@ -133,7 +133,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **Strategies made easy** (owner, 2026-12-04): every strategy shows only total odds (or matches), stake per slip and slips per day; the system sets the rest (`apply_simple_setup`). Every pick is checked by 5 models (`strategies.simple.check_models`, at most 10 points apart). **Compounding chains**: new slips at the stake; a won slip's stake + winnings go on the next slip (`chain_from`), several chains at once. Testing tracker on each card. Stake prices now also fetched for the Total and Both Teams to Score groups | ✅ | `backend/strategies/engine.py`, `StrategyControls.tsx`, `[strategies.simple]`, `stake.price_refresh_groups` |
 | **Matches and total odds together** (owner, 2026-12-04): each strategy asks for matches per slip AND total odds at least (no more "one or the other"); the slip is the likeliest of exactly that many matches reaching the odds (window raised 25% at a time if that many matches can't land near the target); 0 odds = the likeliest picks | ✅ | `best_chance_multi` in `backend/strategies/core.py`, `choose_multi` in `engine.py`, `SimpleSetup` in `StrategyControls.tsx` |
 | **Self-healing training and pattern runs** (owner, 2026-12-04: "everything should be happening automatically"): a run whose process is gone (app restart, crash) no longer stays "running" and blocks retraining; the automation loop marks it failed and starts it again after `training.retry_after_failed_minutes` (30), doubling per failure in a row, capped at `retrain_every_days`. Pattern runs check their process too | ✅ | `fail_dead_training_runs`, `retry_wait` in `backend/automation.py`, `backend/patterns.py`, `tests/test_self_healing.py` |
-| **A chain keeps its own mode** (owner, 2026-12-05: "follow through on all bet slips for what they are"): a won slip's winnings roll on in **that slip's** mode, not the strategy's current one. Real (Stake) slips placed before a switch to paper continue as real slips (same auto/approve), and paper wins stay paper after a switch to real; new chains use the strategy's mode. A real win rolls on only once Stake has reported its payout (`stake_result`), so the next stake is what Stake actually paid. The next real slip is still capped by `STAKE_MAX_BET` in `.env` (₹1 today, so a ₹10 real win rolls on as ₹1) and needs Stake execution on. The Bet slips page and Autopilot say when a slip rolls on in another mode | ✅ | `chain_waiting`, `chain_awaiting_stake`, `slip_mode` in `backend/strategies/engine.py`, `_what_happens` in `backend/slips.py`, `tests/test_chain_modes.py` |
+| **A chain keeps its own mode** (owner, 2026-12-05: "follow through on all bet slips for what they are"): a won slip's winnings roll on in **that slip's** mode, not the strategy's current one. Real (Stake) slips placed before a switch to paper continue as real slips (same auto/approve), and paper wins stay paper after a switch to real; new chains use the strategy's mode. A real win rolls on only once Stake has reported its payout (`stake_result`), so the next stake is what Stake actually paid. The next real slip needs Stake execution on; since the owner removed the per-bet limit (2026-12-05) the whole real win rolls on, capped by the Stake wallet and the strategy's max stake. The Bet slips page and Autopilot say when a slip rolls on in another mode | ✅ | `chain_waiting`, `chain_awaiting_stake`, `slip_mode` in `backend/strategies/engine.py`, `_what_happens` in `backend/slips.py`, `tests/test_chain_modes.py` |
 | **Settings re-read safely**: a running process keeps its last good settings when `config/settings.toml` is missing or half-written for a moment (git pull, editor save); training run #8 crashed on that on 2026-12-04 | ✅ | `settings()` in `backend/core/settings.py`, `tests/test_self_healing.py` |
 
 ### Known issues / gaps
@@ -405,7 +405,7 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
   reinvest %, chance per bet (default = price + `strategies.compound.default_value`) and starting money (default =
   Stake wallet) -> step-by-step table if every bet wins (stake, returns, banked, money if you stop there, chance of
   getting there) and `simulate_runs` simulated runs of `simulate_bets` bets (median, 10th/90th percentile, chance to
-  end up, chance to run out). Amber stakes are above STAKE_MAX_BET. "Use these for the Compounder" saves them.
+  end up, chance to run out). Amber stakes are above STAKE_MAX_BET (only when one is set). "Use these for the Compounder" saves them.
 - **Wallet strip** above the strategies: Stake wallet, money in open Stake bets (and payout if all win), vault,
   per-bet limit and today's count, test budget left.
 
@@ -1180,7 +1180,7 @@ Stake's betting API sits behind Cloudflare, which only lets real browsers throug
 placed from **your own logged-in Stake tab** by a small Chrome extension in `extension/`
 (install steps in `extension/README.md`). The dashboard's **Stake** page has the switches
 (Learn mode, Execution; both off by default) and the approval queue. The app enforces the
-limits in `.env` (`STAKE_MAX_BET`, `STAKE_TEST_BUDGET`, `STAKE_MAX_BETS_PER_DAY`) before any
+limits in `.env` (`STAKE_MAX_BET`, `STAKE_TEST_BUDGET`, `STAKE_MAX_BETS_PER_DAY`, each optional) before any
 bet is handed to the helper.
 
 ### Data notes

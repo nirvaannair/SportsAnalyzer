@@ -1785,6 +1785,10 @@ simulate_seed = 7               # same inputs -> same figures
 default_value = 0.05            # default chance per bet = (1 + this) / odds, i.e. 5% better than the price
 
 [stake]
+# Real bets above this (₹) always wait for your click, even in Auto mode, when STAKE_APPROVAL_ABOVE isn't in .env
+# (.env wins). The per-bet, total and daily limits have no default: missing from .env = no limit (owner, 2026-12-05).
+default_approval_above = 1000
+
 # Price refresh: every N minutes the helper re-sends Stake's own tournament request (learned in Learn
 # mode) for each league from your logged-in Stake tab, so strategies always have fresh Stake prices.
 # Read-only (prices); it never bets. groups = Stake market groups to fetch ("winner" = home/draw/away).

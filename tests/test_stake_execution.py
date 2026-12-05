@@ -1,11 +1,13 @@
 import pytest
 
+from backend.core.settings import cfg
 from backend.execution.guardrails import (
     Exposure,
     GuardrailError,
     Limits,
     check_dispatch,
     check_new_order,
+    needs_approval,
 )
 from backend.execution.stake_requests import (
     TemplateError,
@@ -43,8 +45,31 @@ def test_dispatch_limits() -> None:
 def test_limits_from_env(monkeypatch) -> None:
     monkeypatch.setenv("STAKE_MAX_BET", "2")
     monkeypatch.setenv("STAKE_TEST_BUDGET", "oops")
+    monkeypatch.setenv("STAKE_MAX_BETS_PER_DAY", "4")
+    monkeypatch.setenv("STAKE_APPROVAL_ABOVE", "3000")
     limits = Limits.from_env()
-    assert limits.max_bet == 2.0 and limits.budget == 20.0 and limits.currency == "inr"
+    assert (limits.max_bet, limits.budget, limits.max_bets_per_day) == (2.0, None, 4)
+    assert limits.approval_above == 3000 and limits.currency == "inr"
+    # A limit that isn't a number blocks every real bet instead of being ignored.
+    assert limits.invalid == ("STAKE_TEST_BUDGET",)
+    with pytest.raises(GuardrailError, match="STAKE_TEST_BUDGET"):
+        check_new_order(1.0, "inr", limits)
+
+
+def test_missing_limits_are_not_applied(monkeypatch) -> None:
+    """Owner, 2026-12-05: per-bet, total and daily limits removed from .env = no such limit (the wallet caps)."""
+    for name in ("STAKE_MAX_BET", "STAKE_TEST_BUDGET", "STAKE_MAX_BETS_PER_DAY", "STAKE_APPROVAL_ABOVE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("STAKE_MAX_BET", "")  # blank counts as missing
+    limits = Limits.from_env()
+    assert (limits.max_bet, limits.budget, limits.max_bets_per_day, limits.invalid) == (None, None, None, ())
+    check_dispatch(2500.0, "inr", limits, Exposure(spent_total=100_000, bets_today=500), enabled=True)
+    assert limits.budget_left(15.0) is None
+    with pytest.raises(GuardrailError, match="switched off"):
+        check_dispatch(1.0, "inr", limits, Exposure(spent_total=0, bets_today=0), enabled=False)
+    # The approval rule is never dropped: without STAKE_APPROVAL_ABOVE the settings default applies.
+    assert limits.approval_above == cfg("stake.default_approval_above")
+    assert needs_approval(limits.approval_above + 1, limits) and not needs_approval(limits.approval_above, limits)
 
 
 SAMPLE = {

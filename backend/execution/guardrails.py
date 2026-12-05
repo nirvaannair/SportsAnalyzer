@@ -3,11 +3,14 @@
 Every check runs again at the moment a bet is handed to the helper, so a stale approval
 or a changed setting can never push a bet past the limits.
 
-Limits come from .env (defaults are deliberately tiny for the testing phase):
+Optional limits from .env. A limit that is missing (or blank) is not applied; the owner removed the per-bet, total and
+daily limits on 2026-12-05, so real stakes are capped only by the Stake wallet and STAKE_APPROVAL_ABOVE:
     STAKE_MAX_BET=1              per bet, in STAKE_CURRENCY
     STAKE_TEST_BUDGET=20         total that may ever be sent to Stake
     STAKE_MAX_BETS_PER_DAY=10
-    STAKE_APPROVAL_ABOVE=1000    bets above this always wait for your click, even in Auto mode
+    STAKE_APPROVAL_ABOVE=3000    bets above this always wait for your click, even in Auto mode; when missing,
+                                 stake.default_approval_above in config/settings.toml applies (never "no approval")
+A value that isn't a number blocks every real bet (with a message saying which) rather than being ignored.
 """
 
 from __future__ import annotations
@@ -15,30 +18,49 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from backend.core.settings import cfg
+
+LIMIT_NAMES = {"max_bet": "STAKE_MAX_BET", "budget": "STAKE_TEST_BUDGET", "max_bets_per_day": "STAKE_MAX_BETS_PER_DAY",
+               "approval_above": "STAKE_APPROVAL_ABOVE"}
+
 
 @dataclass(frozen=True)
 class Limits:
-    max_bet: float
-    budget: float
-    max_bets_per_day: int
+    max_bet: float | None  # None = no per-bet limit
+    budget: float | None  # None = no total limit
+    max_bets_per_day: int | None  # None = no daily limit
     currency: str
-    approval_above: float = 1000.0
+    approval_above: float | None = None  # from .env, else stake.default_approval_above
+    invalid: tuple[str, ...] = ()  # .env names whose value isn't a number
 
     @classmethod
     def from_env(cls) -> Limits:
-        def number(name: str, default: float) -> float:
-            try:
-                return float(os.getenv(name, "") or default)
-            except ValueError:
-                return default
+        invalid: list[str] = []
 
+        def number(field: str) -> float | None:
+            name = LIMIT_NAMES[field]
+            raw = os.getenv(name, "").strip()
+            if not raw:
+                return None
+            try:
+                return float(raw)
+            except ValueError:
+                invalid.append(name)
+                return None
+
+        per_day = number("max_bets_per_day")
         return cls(
-            max_bet=number("STAKE_MAX_BET", 1.0),
-            budget=number("STAKE_TEST_BUDGET", 20.0),
-            max_bets_per_day=int(number("STAKE_MAX_BETS_PER_DAY", 10)),
+            max_bet=number("max_bet"),
+            budget=number("budget"),
+            max_bets_per_day=int(per_day) if per_day is not None else None,
             currency=(os.getenv("STAKE_CURRENCY", "inr").strip().lower() or "inr"),
-            approval_above=number("STAKE_APPROVAL_ABOVE", 1000.0),
+            approval_above=approval if (approval := number("approval_above")) is not None
+            else float(cfg("stake.default_approval_above")),
+            invalid=tuple(invalid),
         )
+
+    def budget_left(self, spent_total: float) -> float | None:
+        return None if self.budget is None else max(0.0, self.budget - spent_total)
 
 
 @dataclass(frozen=True)
@@ -52,11 +74,13 @@ class GuardrailError(ValueError):
 
 
 def check_new_order(amount: float, currency: str, limits: Limits) -> None:
+    if limits.invalid:
+        raise GuardrailError(f"{', '.join(limits.invalid)} in .env is not a number: fix or remove it.")
     if amount <= 0:
         raise GuardrailError("Stake must be more than zero.")
     if currency.lower() != limits.currency:
         raise GuardrailError(f"Only {limits.currency.upper()} bets are allowed.")
-    if amount > limits.max_bet:
+    if limits.max_bet is not None and amount > limits.max_bet:
         raise GuardrailError(f"₹{amount:g} is above the per-bet limit of ₹{limits.max_bet:g}.")
 
 
@@ -65,13 +89,13 @@ def check_dispatch(amount: float, currency: str, limits: Limits, exposure: Expos
     if not enabled:
         raise GuardrailError("Execution is switched off on the Stake page.")
     check_new_order(amount, currency, limits)
-    if exposure.spent_total + amount > limits.budget + 1e-9:
+    if limits.budget is not None and exposure.spent_total + amount > limits.budget + 1e-9:
         raise GuardrailError(
             f"Budget reached: ₹{exposure.spent_total:g} of ₹{limits.budget:g} already used.")
-    if exposure.bets_today >= limits.max_bets_per_day:
+    if limits.max_bets_per_day is not None and exposure.bets_today >= limits.max_bets_per_day:
         raise GuardrailError(f"Daily limit reached ({limits.max_bets_per_day} bets).")
 
 
 def needs_approval(amount: float, limits: Limits) -> bool:
     """Large bets always wait for a human click, whatever the strategy's mode."""
-    return amount > limits.approval_above
+    return limits.approval_above is not None and amount > limits.approval_above

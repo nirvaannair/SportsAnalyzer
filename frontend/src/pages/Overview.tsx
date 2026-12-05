@@ -138,8 +138,10 @@ export default function Overview() {
           hint={helper?.connected ? `Live from your Stake tab · ${ago(helper.last_seen)}` : `Last known · helper offline since ${ago(helper?.last_seen)}`} />
         <Stat label="On Stake now" value={real ? rs(real.stake) : '…'}
           hint={real ? `${real.bets} open bets · pays ${rs(real.potential_payout)} if all win` : undefined} />
-        <Stat label="Sent by the system today" value={st ? `${st.bets_today} / ${st.limits.max_bets_per_day}` : '…'}
-          hint={st ? `${rs(st.budget_left, 0)} of ${rs(st.limits.budget, 0)} test budget left · max ${rs(st.limits.max_bet, 0)} a bet` : undefined} />
+        <Stat label="Sent by the system today" value={st ? `${st.bets_today}${st.limits.max_bets_per_day == null ? '' : ` / ${st.limits.max_bets_per_day}`}` : '…'}
+          hint={st ? [st.limits.budget == null ? 'no total limit' : `${rs(st.budget_left ?? 0, 0)} of ${rs(st.limits.budget, 0)} test budget left`,
+            st.limits.max_bet == null ? 'no per-bet limit' : `max ${rs(st.limits.max_bet, 0)} a bet`,
+            st.limits.max_bets_per_day == null ? 'no daily limit' : null].filter(Boolean).join(' · ') : undefined} />
         <Stat label="Strategies on" value={strategies.data ? `${live.length} / ${all.length}` : '…'}
           hint={live.length ? `${realModes.length} real · ${live.length - realModes.length} paper · P&L ${pnl >= 0 ? '+' : ''}${rs(pnl)}` : 'None switched on yet'} />
       </div>
