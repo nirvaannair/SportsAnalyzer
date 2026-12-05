@@ -108,6 +108,12 @@ export default function Stake() {
           <div className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
             {h?.connected ? `${h.host} · v${h.version}` : 'Open stake.com in Chrome with the helper installed'}
           </div>
+          {h?.connected && h.outdated && (
+            <div className="mt-1 text-xs text-amber-600 dark:text-amber-400">
+              v{h.latest_version} is ready: helpers from v0.1.8 reload themselves; an older one needs one reload in
+              chrome://extensions (or restart Chrome)
+            </div>
+          )}
         </Card>
         <Card className="px-5 py-4">
           <div className="text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Stake balance</div>

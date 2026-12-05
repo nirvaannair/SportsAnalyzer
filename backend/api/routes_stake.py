@@ -11,6 +11,7 @@ only while execution is switched on, and only for orders the user approved.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from datetime import UTC, datetime, timedelta
@@ -23,6 +24,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.core.config import PROJECT_ROOT
 from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
 from backend.database.models import (
@@ -130,7 +132,8 @@ async def status() -> dict[str, Any]:
     connected = bool(last_seen) and (
         datetime.now(UTC) - datetime.fromisoformat(last_seen)).total_seconds() < cfg("stake.helper_stale_seconds")
     return {
-        "helper": {**helper, "connected": connected},
+        "helper": {**helper, "connected": connected, "latest_version": (latest := helper_latest_version()),
+                   "outdated": helper_outdated(helper.get("version"), latest)},
         "execution_enabled": enabled, "learn_mode": learn,
         "limits": vars(limits), "spent_total": exposure.spent_total, "bets_today": exposure.bets_today,
         "budget_left": limits.budget_left(exposure.spent_total),  # None = no total limit
@@ -258,6 +261,33 @@ class Heartbeat(BaseModel):
     hook: dict[str, int] | None = None  # in-page listener counters (diagnostics only)
 
 
+def helper_latest_version() -> str | None:
+    """The helper version on disk (extension/manifest.json), i.e. what Chrome loads when the extension reloads."""
+    try:
+        return json.loads((PROJECT_ROOT / "extension" / "manifest.json").read_text(encoding="utf-8")).get("version")
+    except (OSError, ValueError):
+        return None
+
+
+def version_tuple(version: str | None) -> tuple[int, ...]:
+    try:
+        return tuple(int(part) for part in (version or "").split("."))
+    except ValueError:
+        return ()
+
+
+def helper_outdated(running: str | None, latest: str | None) -> bool:
+    return bool(running and latest) and version_tuple(running) < version_tuple(latest)
+
+
+def _self_update_flags() -> dict[str, Any]:
+    """What the helper needs to update itself (stake.helper_self_update)."""
+    if not cfg("stake.helper_self_update"):
+        return {"latest_version": None}
+    return {"latest_version": helper_latest_version(), "update_reload_seconds": cfg("stake.helper_update_reload_seconds"),
+            "update_retry_minutes": cfg("stake.helper_update_retry_minutes")}
+
+
 def _log_helper_changes(before: dict[str, Any], body: Heartbeat) -> None:
     """Helper connects, upgrades, starts or stops reporting an error: one event each (not one per heartbeat)."""
     log = logging.getLogger("sportsanalyzer.helper")
@@ -298,7 +328,7 @@ async def heartbeat(body: Heartbeat) -> dict[str, Any]:
         await session.commit()
     return {"learn_mode": learn, "execution_enabled": enabled, "poll_seconds": 5,
             "bet_list_request": bet_list_request, "bet_list_every_seconds": 60,
-            "price_requests": price_requests, "result_requests": result_requests}
+            "price_requests": price_requests, "result_requests": result_requests, **_self_update_flags()}
 
 
 async def bet_list_ops(session: AsyncSession) -> tuple[StakeOperation | None, StakeOperation | None]:

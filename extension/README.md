@@ -17,8 +17,11 @@ The local app (API on port 8000) must be running.
   name, query, variables) and the markets shown on the page. Request headers, which hold your
   login token, are never read.
 - **Execution (switch on the dashboard, off by default):** asks the app for the next bet **you
-  approved**, and places it from your Stake tab. The app re-checks every limit first:
-  ₹1 per bet, ₹20 total, 10 bets a day (change them in `.env`).
+  approved**, and places it from your Stake tab. The app re-checks every limit first: the
+  optional per-bet, total and daily limits in `.env` (none set since 2026-12-05) and the approval amount.
+- **Updates itself (since v0.1.8):** when the app has a newer helper in this folder, the helper reloads the
+  extension and then the Stake tab, so no click in `chrome://extensions` is needed. (Versions before 0.1.8 can't
+  do this: reload them once by hand, or restart Chrome.)
 
 ## What it never does
 - Place a bet you didn't approve, or anything while Execution is off.
