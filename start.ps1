@@ -162,8 +162,14 @@ function UpdatePackages {
     Done "up to date"
 }
 
+# A server that stops by itself (crash) is started again in its window after startup.restart_after_seconds;
+# stop.ps1 closes the windows first, so a stop on purpose stays stopped.
+function KeepRunning($command, $name) {
+    "while (`$true) { $command; Write-Host ('$name stopped by itself (exit ' + `$LASTEXITCODE + '): starting it again in $($s.restart_after_seconds) s') -ForegroundColor Yellow; Start-Sleep -Seconds $($s.restart_after_seconds) }"
+}
+
 function StartDashboard($style) {
-    $web = "`$host.UI.RawUI.WindowTitle = 'SportsAnalyzer dashboard'; Set-Location '$root'; `$env:SA_DASHBOARD_PORT = '$webPort'; `$env:SA_API_PORT = '$apiPort'; npm.cmd --prefix frontend run dev"
+    $web = "`$host.UI.RawUI.WindowTitle = 'SportsAnalyzer dashboard'; Set-Location '$root'; `$env:SA_DASHBOARD_PORT = '$webPort'; `$env:SA_API_PORT = '$apiPort'; " + (KeepRunning 'npm.cmd --prefix frontend run dev' 'The dashboard')
     # npm.cmd, not npm: Windows PowerShell may refuse the unsigned npm.ps1 (execution policy AllSigned).
     Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-Command', $web -WindowStyle $style
 }
@@ -224,7 +230,7 @@ Step "API server"
 if (Listening $apiPort) {
     Done "already running on port $apiPort"
 } else {
-    $api = "`$host.UI.RawUI.WindowTitle = 'SportsAnalyzer API'; Set-Location '$root'; & '$venv\uvicorn.exe' backend.api.main:app --port $apiPort"
+    $api = "`$host.UI.RawUI.WindowTitle = 'SportsAnalyzer API'; Set-Location '$root'; " + (KeepRunning "& '$venv\uvicorn.exe' backend.api.main:app --port $apiPort" 'The API')
     Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-Command', $api -WindowStyle Minimized
     Done "starting (minimised window 'SportsAnalyzer API')"
 }

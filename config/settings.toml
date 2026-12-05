@@ -2169,6 +2169,10 @@ autostart_retry_seconds = 120
 autostart_log = "data/logs/autostart.log"
 api_port = 8000
 dashboard_port = 5173
+# The API and dashboard windows start their server again this many seconds after it stops by itself (crash), so the
+# app never stays down until someone notices (2026-12-05: the dashboard server died 40 s after start-up). stop.ps1
+# closes the windows first, so stopping on purpose stays stopped.
+restart_after_seconds = 5
 # One shortcut for everything (2026-12-05): if the app is already running, the start window asks
 # "open / restart with the newest version / stop" and opens the dashboard after menu_seconds without a key.
 menu_seconds = 15

@@ -22,6 +22,11 @@ function Log($level, $message) {
 }
 Log 'info' 'stopping the API and dashboard'
 
+# The PowerShell windows the start script opened go first: they start a stopped server again by themselves
+# (startup.restart_after_seconds), so they must not see it stop. /T also ends uvicorn and the dashboard inside them.
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+    Where-Object { $_.CommandLine -match 'SportsAnalyzer (API|dashboard)' } |
+    ForEach-Object { taskkill /PID $_.ProcessId /T /F *> $null }
 foreach ($port in $s.api_port, $s.dashboard_port) {
     $owners = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
         Select-Object -ExpandProperty OwningProcess -Unique
@@ -31,9 +36,9 @@ foreach ($port in $s.api_port, $s.dashboard_port) {
         Log 'info' "stopped the process on port $port (pid $id)"
     }
 }
-# uvicorn's parent process and the PowerShell windows the start script opened
-Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='powershell.exe'" |
-    Where-Object { $_.CommandLine -match 'backend\.api\.main|backend\.scraping\.run|backend\.training|SportsAnalyzer (API|dashboard)' } |
+# Anything left: uvicorn's parent process, a scrape or training run
+Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+    Where-Object { $_.CommandLine -match 'backend\.api\.main|backend\.scraping\.run|backend\.training' } |
     ForEach-Object { taskkill /PID $_.ProcessId /T /F *> $null }
 
 if ($Database) {
