@@ -17,6 +17,8 @@ const LEAGUE_NAME: Record<string, string> = {
   ENG1: 'Premier League', ENG2: 'Championship', ESP1: 'La Liga', ESP2: 'Segunda', ITA1: 'Serie A',
   ITA2: 'Serie B', GER1: 'Bundesliga', GER2: '2. Bundesliga', FRA1: 'Ligue 1', FRA2: 'Ligue 2',
 }
+// Markets the auto-selection scores (labels only; which ones decide comes from the run's results).
+const MARKETS: [string, string][] = [['1x2', '1X2'], ['ou25', 'O/U 2.5'], ['btts', 'BTTS']]
 const isActive = (r?: TrainingRun) => Boolean(r && ['queued', 'running'].includes(r.status))
 const num = (v: number | null | undefined, d = 4) => (v === null || v === undefined ? '—' : v.toFixed(d))
 
@@ -254,11 +256,17 @@ function Results({ run }: { run: TrainingRun }) {
           <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
             <th className="px-5 py-2 font-medium">Inputs</th>
             <th className="px-3 py-2 text-right font-medium" title="Share of the tested matches that had this data at all">Matches with this data</th>
-            <th className="px-3 py-2 text-right font-medium">Log loss</th>
+            <th className="px-3 py-2 text-right font-medium" title={selection.markets ? `Average over ${selection.markets.join(', ')}` : '1X2'}>Log loss</th>
             <th className="px-3 py-2 text-right font-medium">Change</th>
+            {selection.baseline_markets && MARKETS.map(([m, label]) => (
+              <th key={m} className="px-2 py-2 text-right font-medium" title={`Held-out log loss change, ${label}`}>{label}</th>
+            ))}
             <th className="px-5 py-2" />
           </tr>
-          <tr><td className="px-5 py-2 text-zinc-500">Without any extra group</td><td /><td className="tabular px-3 py-2 text-right">{num(selection.baseline)}</td><td /><td /></tr>
+          <tr><td className="px-5 py-2 text-zinc-500">Without any extra group</td><td /><td className="tabular px-3 py-2 text-right">{num(selection.baseline)}</td><td />
+            {selection.baseline_markets && MARKETS.map(([m]) => (
+              <td key={m} className="tabular px-2 py-2 text-right text-xs text-zinc-500">{num(selection.baseline_markets![m])}</td>
+            ))}<td /></tr>
           {Object.entries(selection.groups).map(([g, r]) => (
             <tr key={g}>
               <td className="px-5 py-2">With {g.replaceAll('_', ' ')}</td>
@@ -267,7 +275,14 @@ function Results({ run }: { run: TrainingRun }) {
               <td className="tabular px-3 py-2 text-right">{r.logloss === null ? 'not tested' : num(r.logloss)}</td>
               <td className={`tabular px-3 py-2 text-right ${r.gain === null ? '' : r.gain > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                 {r.gain === null ? '' : `${r.gain > 0 ? '−' : '+'}${Math.abs(r.gain).toFixed(4)}`}</td>
-              <td className="px-5 py-2 text-right" title={r.why}><Badge tone={r.kept ? 'accent' : 'neutral'}>{r.kept ? 'kept' : r.why === 'too little data' ? 'too little data' : 'left out'}</Badge></td>
+              {selection.baseline_markets && MARKETS.map(([m]) => {
+                const g = r.markets?.[m]?.gain
+                return (
+                  <td key={m} className={`tabular px-2 py-2 text-right text-xs ${g === undefined ? '' : g > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                    {g === undefined ? '' : `${g > 0 ? '−' : '+'}${Math.abs(g).toFixed(4)}`}</td>
+                )
+              })}
+              <td className="px-5 py-2 text-right" title={r.why}><Badge tone={r.kept ? 'accent' : 'neutral'}>{r.kept ? 'kept' : r.why === 'too little data' ? 'too little data' : r.report_only ? 'tested only' : 'left out'}</Badge></td>
             </tr>
           ))}
         </tbody>

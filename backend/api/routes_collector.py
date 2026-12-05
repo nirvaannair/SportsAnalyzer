@@ -72,3 +72,12 @@ async def retry_failed(name: str) -> dict[str, Any]:
         n = await engine.reset_failed(session, name)
         await session.commit()
     return {"requeued": n}
+
+
+@router.get("/api-football/coverage")
+async def api_football_coverage(fresh: bool = False) -> dict[str, Any]:
+    """What API-Football has given us per league and season, and identity problems (af_coverage)."""
+    from backend.collector.af_coverage import cached_coverage
+
+    async with AsyncSessionFactory() as session:
+        return await cached_coverage(session, fresh)

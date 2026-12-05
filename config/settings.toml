@@ -1247,6 +1247,7 @@ replan_minutes = 20             # how often the queue is re-planned (new fixture
 # Data sources page: a provider with requests waiting and budget left that fetched nothing for this long (while
 # the collector has been running at least as long) is shown as "Stalled".
 health = { stalled_minutes = 15 }
+coverage_cache_minutes = 10     # "What API-Football has collected" page: the per-league x season count is rebuilt this often
 
 [collector.providers.api_football]
 label = "API-Football"
@@ -1422,7 +1423,8 @@ league_switch_min_rows = 200    # "auto" only switches a league to its own model
 # (quick XGBoost backtest on the latest seasons, with and without it) and kept if log loss drops.
 auto_select = true
 auto_select_seasons = 3         # seasons used for the quick test
-auto_select_min_gain = 0.0003   # log-loss improvement a group must bring to be kept
+auto_select_min_gain = 0.0003   # log-loss improvement a group must bring to be kept (mean over auto_select_markets)
+auto_select_markets = ["1x2", "ou25", "btts"]  # markets whose held-out log loss decides (the strategies bet all three)
 auto_select_min_coverage = 0.2  # share of the tested matches that must have the group's data; below it
                                 # the group is left out untested (a gain on mostly blank data is chance)
 retrain_every_days = 7          # the app retrains itself this often (0 = never automatically)
@@ -1472,6 +1474,27 @@ about = "ClubElo's rating of each club the day before the match. Blank until Clu
 default = false
 label = "Season context"
 about = "Promoted / relegated sides and the league's goals per game so far this season. Proposed by the pattern finder; only tested when a confirmed pattern points to it."
+
+[training.feature_groups.af_stats]
+default = false
+label = "Match stats form (API-Football)"
+about = "Recent shots inside the box, all shots, possession and pass accuracy, for and against, from API-Football's match stats (every league and season since 2015/16)."
+
+[training.feature_groups.af_xg]
+default = false
+label = "xG form"
+about = "Recent expected goals (xG) for and against, and goals minus xG scored and conceded (finishing and goalkeeping), from API-Football (xG since 2022/23)."
+
+[training.feature_groups.af_absences]
+default = false
+label = "Missing key players"
+about = "Regulars on API-Football's injury list for the match, ruled out or doubtful, and how good they are (rating above average, weighted by playing time). Blank where a league season has no injury lists."
+
+[training.feature_groups.af_lineup]
+default = false
+label = "Announced lineup"
+about = "The starting XI as announced about an hour before kickoff: its players' ratings compared with the usual XI, and regulars left out. Tested and reported only: live predictions are made before lineups are out."
+report_only = true              # tested and reported by auto-selection, never kept (no confirmed lineups before predicting)
 
 [training.feature_groups.team_stats]
 default = false
@@ -1531,6 +1554,17 @@ europe = { days_cap = 10, recent_days = 30, form_matches = 6 }
 af_players = { max_age_days = 120, team_window = 5, regular_matches = 10, xi_size = 11, player_matches = 10, prior_weight = 3, missing_types = ["Missing Fixture"] }
 # Coach: days in charge stop counting at days_cap; coach starts are counted over changes_window_days.
 coach = { days_cap = 1000, changes_window_days = 365 }
+# API-Football match stats as form (af_stats group; every league and season since 2015/16): exponentially
+# weighted average (half-life in matches) of each stat for the team and conceded to its opponents, earlier
+# matches only; unknown when the team's last match with stats is older than max_age_days. stats: feature
+# name -> API-Football's stat name in team_match_stats.
+af_stats = { halflife_matches = 6, max_age_days = 120, stats = { box_shots = "af_shots_insidebox", shots = "af_total_shots", possession = "af_ball_possession", pass_acc = "af_passes_%" } }
+# xG form (af_xg group; API-Football has xG from 2022/23): xG for and against, goals minus xG scored and
+# conceded, weighted the same way over the team's earlier matches with xG.
+af_xg = { halflife_matches = 6, max_age_days = 120 }
+# Absences (af_absences group): regulars (as in af_players) on API-Football's injury list for the fixture,
+# ruled out (af_players.missing_types) or doubtful (doubtful_types).
+af_absences = { doubtful_types = ["Questionable"] }
 # ClubElo: the rating as of lag_days before the match.
 clubelo = { lag_days = 1 }
 # API-Football injury list types -> our two injury features
@@ -1785,6 +1819,10 @@ simulated_markers = ["srl", "simulated reality", "simulated", "virtual", "esocce
 min_fixtures = 5
 auto_accept = 0.80
 max_runner_up = 0.40
+# One club split into two teams of ours (football-data.co.uk renamed it between seasons, e.g. "Leonesa" ->
+# "Cultural Leonesa"): merged when at least this many of API-Football's finished fixtures prove it
+# (same day, same opponent, same score; backend/identity/team_merge.py).
+split_min_matches = 5
 
 # ---------------------------------------------------------------------------------------------
 # Plain-English guide verdicts (good / medium / needs work)
@@ -2096,6 +2134,9 @@ digits = 2
 # ---------------------------------------------------------------------------------------------
 [ui]
 wide_screen_px = 1536           # the plain-English guide becomes a side column at this width
+
+[ui.coverage]                   # "What API-Football has collected" page
+full_share = 0.95               # a cell is green ("complete") at this share of the season's finished matches, amber below
 
 [ui.refresh_seconds]            # how often pages re-ask the API for fresh numbers
 live = 3

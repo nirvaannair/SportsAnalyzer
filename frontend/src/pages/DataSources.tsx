@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ExternalLink, RotateCcw } from 'lucide-react'
+import { ArrowRight, ExternalLink, RotateCcw } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Guide } from '../components/Guide'
 import { Badge, Card, CardHeader, PageHeader, StatusDot } from '../components/ui'
 import { api, type Collector, type CollectorProvider } from '../lib/api'
@@ -25,11 +26,13 @@ function Switch({ on, onChange, disabled, label }: { on: boolean; onChange: (v: 
   )
 }
 
-function Meter({ used, budget }: { used: number; budget: number }) {
+/** A filling bar. Full = amber for a budget (used up, waits until tomorrow); for a queue, `fullIsDone` keeps it
+ * green, since a full queue bar means everything asked for has been fetched. */
+function Meter({ used, budget, fullIsDone = false }: { used: number; budget: number; fullIsDone?: boolean }) {
   const share = budget > 0 ? Math.min(1, used / budget) : 0
   return (
     <div className="h-1.5 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
-      <div className={`h-full rounded-full ${share >= 1 ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: `${share * 100}%` }} />
+      <div className={`h-full rounded-full ${share >= 1 && !fullIsDone ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: `${share * 100}%` }} />
     </div>
   )
 }
@@ -87,10 +90,10 @@ function ProviderCard({ p, masterOn, onChange }: {
         </div>
         <div>
           <div className="mb-1 flex justify-between text-xs">
-            <span className="text-zinc-500 dark:text-zinc-400">Queue</span>
-            <span className="tabular">{(q.done ?? 0).toLocaleString('en-IN')} of {total.toLocaleString('en-IN')} collected</span>
+            <span className="text-zinc-500 dark:text-zinc-400" title="Requests the collector has planned (one request can bring many matches: API-Football's match details come 20 at a time). Collected = fetched and stored; waiting = still to fetch. A full bar means nothing is left to fetch, not an overflow. New requests are added as matches finish.">Queue (requests)</span>
+            <span className="tabular">{(q.done ?? 0).toLocaleString('en-IN')} of {total.toLocaleString('en-IN')} collected{total > 0 && (q.done ?? 0) >= total ? ' · all done' : ''}</span>
           </div>
-          <Meter used={q.done ?? 0} budget={total} />
+          <Meter used={q.done ?? 0} budget={total} fullIsDone />
           <div className="mt-1.5 flex flex-wrap gap-1.5 text-xs">
             <Badge>{((q.pending ?? 0) - held).toLocaleString('en-IN')} waiting</Badge>
             {p.on_hold.map((h) => (
@@ -112,9 +115,14 @@ function ProviderCard({ p, masterOn, onChange }: {
                  onChange={(e) => setBudget(e.target.value)}
                  onBlur={() => { const n = Number(budget); if (Number.isFinite(n) && n !== p.daily_budget) onChange({ daily_budget: n }) }}
                  className="tabular w-20 rounded-md border border-zinc-200 bg-white px-2 py-1 dark:border-zinc-800 dark:bg-zinc-900" />
-          {p.plan_daily_limit !== null && <span className="text-zinc-400">max {p.plan_daily_limit} on the free plan</span>}
+          {p.plan_daily_limit !== null && <span className="text-zinc-400">max {p.plan_daily_limit} on the current plan</span>}
         </div>
         <div className={`text-xs ${h?.state === 'failing' || h?.state === 'stalled' ? 'font-medium text-rose-600 dark:text-rose-400' : h?.state === 'paused' ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-500 dark:text-zinc-400'}`}>{status}</div>
+        {p.name === 'api_football' && (
+          <Link to="/sources/api-football" className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:underline dark:text-emerald-400">
+            See everything it has collected, per league and season <ArrowRight className="size-3" />
+          </Link>
+        )}
         {!p.configured && p.signup_url && (
           <a href={p.signup_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:underline dark:text-emerald-400">
             Get a free key <ExternalLink className="size-3" />
@@ -225,8 +233,13 @@ export default function DataSources() {
           verdict: 'info',
         },
         {
+          title: 'The queue bar',
+          body: 'Counts requests, not matches: the collector plans each request once (a fixture list, an injury list, the details of 20 matches at once, a club\'s coach history...). "3,854 of 3,854 collected, 0 waiting" with a full bar means every planned request has been fetched and stored: the back-fill is finished. New requests join the queue as matches finish, and the current season is re-fetched hourly. It never overflows; the daily budget meter above is what stops requests.',
+          verdict: 'info',
+        },
+        {
           title: 'API-Football',
-          body: 'The richest source: injuries and per-match team stats with expected goals (xG), which the models use. Its free plan allows 100 requests a day, so the queue takes weeks. That is expected and fine. Per-match player stats stay queued "on hold" until a parser reads them, so no requests are spent on data nothing uses yet.',
+          body: 'The richest source: fixtures, team stats with expected goals (xG), every player\'s rating and stats, lineups, injury lists, coaches, squads and transfers, for all 10 leagues since 2015/16. On the Pro plan until 2027-01-04 (not renewed); afterwards the free plan has no current season and the other sources take over. "See everything it has collected" on its card opens a page with every league and season.',
           verdict: af?.enabled && c?.enabled ? 'good' : 'medium',
           verdictLabel: af?.enabled && c?.enabled ? 'Collecting' : 'Off: switch on to start',
         },

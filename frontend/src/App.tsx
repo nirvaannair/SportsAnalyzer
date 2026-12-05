@@ -8,6 +8,7 @@ import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import { GUIDE_RAIL_ID } from './components/Guide'
 import { StatusDot } from './components/ui'
 import { api } from './lib/api'
+import ApiFootballData from './pages/ApiFootballData'
 import Autopilot from './pages/Autopilot'
 import BetSlips from './pages/BetSlips'
 import DataSources from './pages/DataSources'
@@ -166,6 +167,7 @@ export default function App() {
             <Route path="/slips" element={<BetSlips />} />
             <Route path="/autopilot" element={<Autopilot />} />
             <Route path="/sources" element={<DataSources />} />
+            <Route path="/sources/api-football" element={<ApiFootballData />} />
             <Route path="/matches" element={<Matches />} />
             <Route path="/value" element={<ValueBets />} />
             <Route path="/models" element={<Models />} />

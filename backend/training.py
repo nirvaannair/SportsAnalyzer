@@ -24,6 +24,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from sqlalchemy import select, update
 
@@ -168,30 +169,54 @@ def _score(metrics: dict[str, Any]) -> dict[str, Any]:
             "ou25_logloss": metrics.get("ou25_logloss"), "btts_logloss": metrics.get("btts_logloss")}
 
 
+def market_loglosses(preds: pd.DataFrame, data: pd.DataFrame) -> dict[str, float]:
+    """Held-out log loss per market (1X2, Over/Under 2.5, BTTS) of one set of predictions."""
+    from backend.evaluation.metrics import _binary_logloss
+    from backend.models.ml import logloss_1x2
+
+    binary = {"ou25": ("p_over25", "y_over25"), "btts": ("p_btts", "y_btts")}
+    targets = ["y_1x2", *(y for prob, y in binary.values() if y in data and prob in preds)]
+    p = preds.merge(data[["match_id", *targets]], on="match_id")
+    out = {"1x2": float(logloss_1x2(p, p["y_1x2"]).mean())}
+    for market, (prob, y) in binary.items():  # markets the data has outcomes for
+        if y in targets:
+            out[market] = _binary_logloss(p[prob].to_numpy(float), p[y].to_numpy(float))
+    return out
+
+
 def select_feature_groups(all_feats: pd.DataFrame, report: Any,
                           proposed: set[str] | None = None) -> tuple[dict[str, bool], dict[str, Any]]:
     """Quick XGBoost backtest on the latest seasons with and without each extra input group;
-    keep the groups that lower log loss by at least training.auto_select_min_gain.
+    keep the groups that lower held-out log loss by at least training.auto_select_min_gain, averaged over
+    the markets in training.auto_select_markets (each market's log loss is reported too).
 
     Groups listed in patterns.proposal_groups are candidates from the pattern finder: they are only
-    tested when a confirmed pattern currently points to them (`proposed`, backend/patterns.py)."""
+    tested when a confirmed pattern currently points to them (`proposed`, backend/patterns.py).
+    Groups with report_only in settings are tested and reported but never kept (their data isn't there
+    yet when live predictions are made, e.g. announced lineups)."""
     from backend.models.features import FEATURE_GROUPS, apply_feature_groups
-    from backend.models.ml import logloss_1x2, training_rows, walk_forward
+    from backend.models.ml import training_rows, walk_forward
 
     seasons = sorted(training_rows(all_feats)["season"].unique())
     first = int(seasons[-cfg("training.auto_select_seasons")]) if len(seasons) > cfg("training.auto_select_seasons") else int(seasons[0])
+    markets = list(cfg("training.auto_select_markets"))
 
-    def score(groups: dict[str, bool], label: str) -> float:
+    def score(groups: dict[str, bool], label: str) -> dict[str, float]:
         report.stage("selection", "selection", f"Testing which data helps: {label}")
         data = apply_feature_groups(all_feats, groups)
         preds, _ = walk_forward(data, "xgb", first, report, per_league=False)
-        p = preds["global"].merge(data[["match_id", "y_1x2"]], on="match_id")
-        return float(logloss_1x2(p, p["y_1x2"]).mean())
+        return market_loglosses(preds["global"], data)
 
-    baseline = score({}, "without extra groups")
+    def decisive(losses: dict[str, float]) -> float:
+        return float(np.mean([losses[m] for m in markets if m in losses]))
+
+    base = score({}, "without extra groups")
+    baseline = decisive(base)
     tested = {"baseline": round(baseline, 5), "first_season": first, "groups": {},
+              "markets": markets, "baseline_markets": {m: round(v, 5) for m, v in base.items()},
               "min_coverage": cfg("training.auto_select_min_coverage")}
     chosen = {}
+    group_settings = cfg("training.feature_groups")
     for group in FEATURE_GROUPS:
         if group in cfg("patterns.proposal_groups") and group not in (proposed or set()):
             chosen[group] = False
@@ -205,11 +230,17 @@ def select_feature_groups(all_feats: pd.DataFrame, report: Any,
             tested["groups"][group] = {"logloss": None, "gain": None, "kept": False, "coverage": round(share, 4),
                                        "why": "too little data"}
             continue
-        with_group = score({group: True}, f"with {group}")
+        losses = score({group: True}, f"with {group}")
+        with_group = decisive(losses)
         gain = baseline - with_group
-        chosen[group] = gain >= cfg("training.auto_select_min_gain")
-        tested["groups"][group] = {"logloss": round(with_group, 5), "gain": round(gain, 5), "kept": chosen[group],
-                                   "coverage": round(share, 4), "why": "helped" if chosen[group] else "did not help"}
+        report_only = bool((group_settings.get(group) or {}).get("report_only"))
+        chosen[group] = gain >= cfg("training.auto_select_min_gain") and not report_only
+        why = ("helped, but only tested: its data isn't there before live predictions" if report_only and gain
+               >= cfg("training.auto_select_min_gain") else "helped" if chosen[group] else "did not help")
+        tested["groups"][group] = {
+            "logloss": round(with_group, 5), "gain": round(gain, 5), "kept": chosen[group],
+            "coverage": round(share, 4), "why": why, "report_only": report_only,
+            "markets": {m: {"logloss": round(v, 5), "gain": round(base[m] - v, 5)} for m, v in losses.items()}}
     report.finish_model()
     return chosen, tested
 

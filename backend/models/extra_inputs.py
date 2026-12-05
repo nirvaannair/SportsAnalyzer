@@ -12,9 +12,21 @@
   * clubelo: ClubElo's rating for each side as of the day before the match and the difference.
     Blank until settings say ClubElo's method was checked to be odds-free
     (collector.providers.clubelo.verified_odds_free).
+  * af_stats: API-Football's match stats as form (every league and season since 2015/16): shots inside
+    the box, all shots, possession and pass accuracy, for the team and conceded to its opponents,
+    exponentially weighted over its earlier matches (names in settings features.af_stats.stats).
+  * af_xg: expected goals (xG) for and against, and goals minus xG scored (finishing) and conceded
+    (goalkeeping), exponentially weighted over earlier matches with xG (API-Football has xG from 2022/23).
+  * af_absences: who the missing players are, not just how many: regulars (af_players) on API-Football's
+    injury list for this fixture ruled out / doubtful, the minutes-weighted rating they take away and the
+    best of them. Blank (unknown, not zero) in league seasons without injury lists.
+  * af_lineup: the starting XI as announced (about an hour before kickoff): its players' ratings before the
+    match, compared with the usual XI, and how many regulars are on the bench or not in the squad. Live
+    predictions are made earlier than that, so the group is tested and reported but never kept
+    (training.feature_groups.af_lineup.report_only) until confirmed lineups are fetched before kickoff.
 
-Everything is point-in-time: a match only sees ratings, minutes, coach starts and Elo values from before
-its date; injury lists are published before kickoff. Nothing here reads or uses bookmaker odds.
+Everything is point-in-time: a match only sees ratings, minutes, stats, coach starts and Elo values from
+before its date; injury lists and lineups are published before kickoff. Nothing here reads or uses odds.
 """
 
 from __future__ import annotations
@@ -35,7 +47,14 @@ AF_PLAYER_FEATURES: tuple[str, ...] = ("afp_rating_l5", "afp_squad_rating", "afp
 COACH_FEATURES: tuple[str, ...] = ("coach_days", "coach_changes_year")
 CLUBELO_SIDE_FEATURES: tuple[str, ...] = ("ce_elo",)
 CLUBELO_MATCH_FEATURES: tuple[str, ...] = ("ce_elo_diff",)
-EXTRA_SIDE_FEATURES: tuple[str, ...] = (*AF_PLAYER_FEATURES, *COACH_FEATURES, *CLUBELO_SIDE_FEATURES)
+AF_STATS_FEATURES: tuple[str, ...] = tuple(f"afs_{name}_{side}" for name in cfg("features.af_stats.stats")
+                                           for side in ("for", "against"))
+AF_XG_FEATURES: tuple[str, ...] = ("afx_xg_for", "afx_xg_against", "afx_finish", "afx_keep")
+AF_ABSENCE_FEATURES: tuple[str, ...] = ("afa_missing_n", "afa_doubtful_n", "afa_missing_quality", "afa_best_missing")
+AF_LINEUP_FEATURES: tuple[str, ...] = ("afl_xi_rating", "afl_xi_vs_usual", "afl_regulars_benched")
+EXTRA_SIDE_FEATURES: tuple[str, ...] = (*AF_PLAYER_FEATURES, *COACH_FEATURES, *CLUBELO_SIDE_FEATURES,
+                                        *AF_STATS_FEATURES, *AF_XG_FEATURES, *AF_ABSENCE_FEATURES,
+                                        *AF_LINEUP_FEATURES)
 EXTRA_MATCH_FEATURES: tuple[str, ...] = CLUBELO_MATCH_FEATURES
 
 
@@ -47,8 +66,13 @@ EXTRA_GROUPS: dict[str, tuple[str, ...]] = {
     "af_players": _sided(AF_PLAYER_FEATURES),
     "coach": _sided(COACH_FEATURES),
     "clubelo": (*_sided(CLUBELO_SIDE_FEATURES), *CLUBELO_MATCH_FEATURES),
+    "af_stats": _sided(AF_STATS_FEATURES),
+    "af_xg": _sided(AF_XG_FEATURES),
+    "af_absences": _sided(AF_ABSENCE_FEATURES),
+    "af_lineup": _sided(AF_LINEUP_FEATURES),
 }
 EXTRA_COLUMNS: tuple[str, ...] = tuple(c for cols in EXTRA_GROUPS.values() for c in cols)
+XG_KEY = "af_expected_goals"  # API-Football's xG in team_match_stats (a stat name, not a tunable)
 
 
 # ---------------------------------------------------------------------------
@@ -69,25 +93,29 @@ async def _af_maps(session: AsyncSession) -> dict[str, dict[str, int]]:
 
 
 async def load_af_players(session: AsyncSession, maps: dict[str, dict[str, int]]) -> pd.DataFrame:
-    """One row per player per match: team_id (ours), date, player, minutes, rating."""
+    """One row per player per match: team_id and match_id (ours; match_id NaN where the fixture isn't
+    mapped), date, player, minutes, rating, started."""
     from backend.database.models import AfPlayerMatch
 
     rows = (await session.execute(select(
         AfPlayerMatch.af_team_id, AfPlayerMatch.match_date, AfPlayerMatch.af_fixture_id, AfPlayerMatch.af_player_id,
-        AfPlayerMatch.minutes, AfPlayerMatch.rating))).all()
-    frame = pd.DataFrame(rows, columns=["af_team", "date", "fixture", "player", "minutes", "rating"])
+        AfPlayerMatch.minutes, AfPlayerMatch.rating, AfPlayerMatch.started))).all()
+    frame = pd.DataFrame(rows, columns=["af_team", "date", "fixture", "player", "minutes", "rating", "started"])
     frame["team_id"] = frame["af_team"].astype(str).map(maps["team"])
+    frame["match_id"] = frame["fixture"].astype(str).map(maps["match"])
     frame = frame.dropna(subset=["team_id"])
     frame["team_id"] = frame["team_id"].astype(int)
     frame["date"] = pd.to_datetime(frame["date"])
     return frame.drop(columns=["af_team"])
 
 
-async def load_af_missing(session: AsyncSession, maps: dict[str, dict[str, int]]) -> pd.DataFrame:
-    """Players API-Football lists as missing for a fixture: (match_id, team_id, player)."""
+async def load_af_missing(session: AsyncSession, maps: dict[str, dict[str, int]],
+                          types: list[str] | None = None) -> pd.DataFrame:
+    """Players API-Football lists for a fixture with one of `types` (default: the missing types):
+    (match_id, team_id, player)."""
     from backend.database.models import RawProviderObservation
 
-    wanted = set(cfg("features.af_players.missing_types"))
+    wanted = set(types if types is not None else cfg("features.af_players.missing_types"))
     payloads = (await session.execute(select(RawProviderObservation.payload).where(
         RawProviderObservation.provider_name == "api_football", RawProviderObservation.endpoint == "injuries",
         RawProviderObservation.status.in_(("stored", "success"))))).scalars().all()
@@ -137,9 +165,24 @@ async def load_clubelo(session: AsyncSession) -> pd.DataFrame:
     return await load_ratings(session)
 
 
+async def load_af_team_stats(session: AsyncSession) -> pd.DataFrame:
+    """API-Football team stats per (match, team) of ours: the stats named in features.af_stats.stats and
+    xG (af_expected_goals). Rows without any of them are left out."""
+    from sqlalchemy import text
+
+    keys = [*cfg("features.af_stats.stats").values(), XG_KEY]
+    columns = ", ".join(f"(stats->>:k{i})::float AS c{i}" for i in range(len(keys)))
+    rows = (await session.execute(text(
+        f"SELECT match_id, team_id, {columns} FROM team_match_stats WHERE stats ?| :keys"),
+        {"keys": keys, **{f"k{i}": k for i, k in enumerate(keys)}})).all()
+    return pd.DataFrame(rows, columns=["match_id", "team_id", *keys])
+
+
 async def load_extra_inputs(session: AsyncSession) -> dict[str, pd.DataFrame]:
     maps = await _af_maps(session)
     return {"af_players": await load_af_players(session, maps), "af_missing": await load_af_missing(session, maps),
+            "af_doubtful": await load_af_missing(session, maps, list(cfg("features.af_absences.doubtful_types"))),
+            "af_team_stats": await load_af_team_stats(session),
             "coaches": await load_coach_starts(session, maps), "clubelo": await load_clubelo(session)}
 
 
@@ -167,10 +210,22 @@ def _asof_before(targets: pd.DataFrame, values: pd.DataFrame, columns: list[str]
     return out
 
 
-def _af_player_features(sides: pd.DataFrame, players: pd.DataFrame, missing: pd.DataFrame) -> pd.DataFrame:
+def _player_sets(frame: pd.DataFrame) -> dict[tuple[int, int], set[int]]:
+    """(match_id, team_id) -> players, from a (match_id, team_id, player) frame."""
+    if frame is None or frame.empty:
+        return {}
+    return {(int(m), int(t)): set(g["player"].astype(int)) for (m, t), g in frame.groupby(["match_id", "team_id"])}
+
+
+def _af_player_features(sides: pd.DataFrame, players: pd.DataFrame, missing: pd.DataFrame,
+                        doubtful: pd.DataFrame | None = None, covered: set[int] | None = None) -> pd.DataFrame:
+    """af_players, af_absences and af_lineup columns per (match, side).
+
+    `covered` = matches in league seasons with injury lists: elsewhere the absence counts are unknown (NaN),
+    not zero."""
     settings = cfg("features.af_players")
     out = sides[["match_id", "side"]].copy()
-    for f in AF_PLAYER_FEATURES:
+    for f in (*AF_PLAYER_FEATURES, *AF_ABSENCE_FEATURES, *AF_LINEUP_FEATURES):
         out[f] = np.nan
     if players.empty:
         return out
@@ -220,30 +275,48 @@ def _af_player_features(sides: pd.DataFrame, players: pd.DataFrame, missing: pd.
     regulars = _asof_before(sides[["match_id", "side", "team_id", "date"]], pd.DataFrame(regulars_rows), ["regulars"],
                             max_age)
 
-    missing_by = {(m, t): set(g["player"]) for (m, t), g in missing.groupby(["match_id", "team_id"])} \
-        if not missing.empty else {}
+    missing_by = _player_sets(missing)
+    doubtful_by = _player_sets(doubtful) if doubtful is not None else {}
+    covered = covered if covered is not None else set()
+    starters_by: dict[tuple[int, int], set[int]] = {}
+    if {"started", "match_id"} <= set(players.columns):
+        started = players[players["started"].fillna(False).astype(bool) & players["match_id"].notna()]
+        starters_by = _player_sets(started.assign(match_id=started["match_id"].astype(int)))
     size = settings["xi_size"]
-    squad, avail, share = [], [], []
+    names = ("afp_squad_rating", "afp_avail_rating", "afp_missing_share", *AF_ABSENCE_FEATURES, *AF_LINEUP_FEATURES)
+    values: dict[str, list[float]] = {name: [] for name in names}
     for match_id, team, day, ranked in zip(regulars["match_id"], regulars["team_id"], regulars["date"],
                                            regulars["regulars"], strict=True):
-        if not isinstance(ranked, list) or not ranked:
-            for column in (squad, avail, share):
-                column.append(np.nan)
-            continue
-        day64 = np.datetime64(day, "ns")
-        out_players = missing_by.get((match_id, team), set())
-        top = [p for p, _ in ranked[:size]]
-        available = [p for p, _ in ranked if p not in out_players][:size]
-        top_minutes = sum(m for _, m in ranked[:size])
-        squad.append(np.mean([player_rating(p, day64) for p in top]))
-        avail.append(np.mean([player_rating(p, day64) for p in available]) if available else np.nan)
-        lost = sum(m for p, m in ranked[:size] if p in out_players)
-        share.append(lost / top_minutes if top_minutes else np.nan)
-    regulars = regulars.assign(afp_squad_rating=squad, afp_avail_rating=avail, afp_missing_share=share)
+        row = dict.fromkeys(names, np.nan)
+        if isinstance(ranked, list) and ranked:
+            day64 = np.datetime64(day, "ns")
+            out_players = missing_by.get((match_id, team), set())
+            top = ranked[:size]
+            rating = {p: player_rating(p, day64) for p, _ in top}
+            available = [p for p, _ in ranked if p not in out_players][:size]
+            top_minutes = sum(m for _, m in top)
+            row["afp_squad_rating"] = float(np.mean(list(rating.values())))
+            row["afp_avail_rating"] = np.mean([player_rating(p, day64) for p in available]) if available else np.nan
+            lost = sum(m for p, m in top if p in out_players)
+            row["afp_missing_share"] = lost / top_minutes if top_minutes else np.nan
+            if match_id in covered:  # absences: who the missing regulars are (rating above the average, playing time)
+                gone = [(p, m) for p, m in top if p in out_players]
+                row["afa_missing_n"] = float(len(gone))
+                row["afa_doubtful_n"] = float(sum(p in doubtful_by.get((match_id, team), set()) for p, _ in top))
+                row["afa_missing_quality"] = float(sum(m / top_minutes * (rating[p] - prior) for p, m in gone)) \
+                    if top_minutes else np.nan
+                row["afa_best_missing"] = float(max((rating[p] - prior for p, _ in gone), default=0.0))
+            xi = starters_by.get((match_id, team))
+            if xi:  # the announced starting XI vs the usual one
+                row["afl_xi_rating"] = float(np.mean([player_rating(p, day64) for p in xi]))
+                row["afl_xi_vs_usual"] = row["afl_xi_rating"] - row["afp_squad_rating"]
+                row["afl_regulars_benched"] = float(sum(p not in xi for p, _ in top))
+        for name in names:
+            values[name].append(row[name])
+    regulars = regulars.assign(**values)
     out = out[["match_id", "side"]].merge(rating_l5[["match_id", "side", "afp_rating_l5"]], on=["match_id", "side"],
                                           how="left")
-    return out.merge(regulars[["match_id", "side", "afp_squad_rating", "afp_avail_rating", "afp_missing_share"]],
-                     on=["match_id", "side"], how="left")
+    return out.merge(regulars[["match_id", "side", *names]], on=["match_id", "side"], how="left")
 
 
 def _coach_features(sides: pd.DataFrame, coaches: pd.DataFrame) -> pd.DataFrame:
@@ -284,13 +357,78 @@ def _clubelo_features(sides: pd.DataFrame, ratings: pd.DataFrame) -> pd.DataFram
                      how="left", suffixes=("_x", "")).drop(columns=["ce_elo_x"])
 
 
+def _ewm_before(grouped: Any, column: str, halflife: float) -> pd.Series:
+    """Exponentially weighted average of the team's earlier values (missing ones skipped), shifted one
+    match so a match never sees itself."""
+    return grouped[column].transform(lambda s: s.ewm(halflife=halflife, ignore_na=True).mean().shift(1))
+
+
+def _last_seen_before(grouped: Any, dates: pd.Series, present: pd.Series) -> pd.Series:
+    """Date of the team's latest earlier match where `present` is true."""
+    return dates.where(present).groupby(grouped.ngroup()).transform(lambda s: s.ffill().shift(1))
+
+
+def _af_form_features(matches: pd.DataFrame, stats: pd.DataFrame) -> pd.DataFrame:
+    """af_stats and af_xg columns per (match, side), from strictly earlier matches of the same team."""
+    out_columns = ["match_id", "side", *AF_STATS_FEATURES, *AF_XG_FEATURES]
+    if stats is None or stats.empty:
+        return pd.DataFrame(columns=out_columns)
+    form, xg_settings = cfg("features.af_stats"), cfg("features.af_xg")
+    named = dict(cfg("features.af_stats.stats"))
+    keys = [*named.values(), XG_KEY]
+    stats = stats.groupby(["match_id", "team_id"], as_index=False)[keys].mean()
+    long = pd.concat([
+        matches[["match_id", "date", "home_id", "away_id", "home_goals", "away_goals"]].set_axis(
+            ["match_id", "date", "team_id", "opp_id", "goals_for", "goals_against"], axis=1).assign(side="home"),
+        matches[["match_id", "date", "away_id", "home_id", "away_goals", "home_goals"]].set_axis(
+            ["match_id", "date", "team_id", "opp_id", "goals_for", "goals_against"], axis=1).assign(side="away"),
+    ], ignore_index=True)
+    long["date"] = pd.to_datetime(long["date"])
+    long = long.merge(stats, on=["match_id", "team_id"], how="left").merge(
+        stats.rename(columns={"team_id": "opp_id", **{k: f"{k}__opp" for k in keys}}), on=["match_id", "opp_id"],
+        how="left")
+    long = long.sort_values(["team_id", "date", "match_id"], kind="mergesort").reset_index(drop=True)
+    long["finish"] = long["goals_for"] - long[XG_KEY]
+    long["keep"] = long["goals_against"] - long[f"{XG_KEY}__opp"]
+    grouped = long.groupby("team_id", sort=False)
+    out = long[["match_id", "side"]].copy()
+    for name, key in named.items():
+        out[f"afs_{name}_for"] = _ewm_before(grouped, key, form["halflife_matches"])
+        out[f"afs_{name}_against"] = _ewm_before(grouped, f"{key}__opp", form["halflife_matches"])
+    for column, source in (("afx_xg_for", XG_KEY), ("afx_xg_against", f"{XG_KEY}__opp"),
+                           ("afx_finish", "finish"), ("afx_keep", "keep")):
+        out[column] = _ewm_before(grouped, source, xg_settings["halflife_matches"])
+    # Stale form (the team's last match with these stats long ago, e.g. back from a lower division) is unknown.
+    for columns, present, max_age in (
+            (list(AF_STATS_FEATURES), long[list(named.values())].notna().any(axis=1), form["max_age_days"]),
+            (list(AF_XG_FEATURES), long[XG_KEY].notna(), xg_settings["max_age_days"])):
+        last = _last_seen_before(grouped, long["date"], present)
+        stale = last.isna() | ((long["date"] - last) > pd.Timedelta(days=max_age))
+        out.loc[stale.to_numpy(), columns] = np.nan
+    return out[out_columns]
+
+
+def injury_covered(matches: pd.DataFrame, *lists: pd.DataFrame) -> set[int]:
+    """Matches in league seasons where API-Football's injury lists name at least one player."""
+    listed = set().union(*(set(f["match_id"].astype(int)) for f in lists if f is not None and not f.empty))
+    if not listed:
+        return set()
+    seasons = matches.loc[matches["match_id"].isin(listed), ["league", "season"]].drop_duplicates()
+    inside = matches.merge(seasons, on=["league", "season"])
+    return set(inside["match_id"].astype(int))
+
+
 def extra_features(matches: pd.DataFrame, inputs: dict[str, pd.DataFrame]) -> pd.DataFrame:
     """match_id + EXTRA_COLUMNS for every match in `matches` (NaN where the data doesn't reach)."""
     sides = _sides(matches)
     sides["date"] = pd.to_datetime(sides["date"])
     per_side = sides[["match_id", "side"]]
     empty = pd.DataFrame()
-    for part in (_af_player_features(sides, inputs.get("af_players", empty), inputs.get("af_missing", empty)),
+    covered = injury_covered(matches, inputs.get("af_missing", empty), inputs.get("af_doubtful", empty)) \
+        if {"league", "season"} <= set(matches.columns) else set()
+    for part in (_af_player_features(sides, inputs.get("af_players", empty), inputs.get("af_missing", empty),
+                                     inputs.get("af_doubtful", empty), covered),
+                 _af_form_features(matches, inputs.get("af_team_stats", empty)),
                  _coach_features(sides, inputs.get("coaches", empty)),
                  _clubelo_features(sides, inputs.get("clubelo", empty))):
         per_side = per_side.merge(part, on=["match_id", "side"], how="left")

@@ -557,6 +557,9 @@ async def _after_store(session: AsyncSession, provider: Provider, task: Collecto
             await register_fixtures(session, league, int(task.params["season"]), parse_fixtures(payload))
             await resolve_unresolved_teams(session)
             await link_fixtures_to_matches(session)
+            from backend.identity.team_merge import merge_split_teams
+
+            await merge_split_teams(session)  # one club split in two by a renamed team (football-data.co.uk)
         await session.flush()
         await expand_followups(session)  # this season's match details and clubs, queued straight away
 
