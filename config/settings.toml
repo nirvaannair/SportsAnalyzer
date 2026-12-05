@@ -2165,6 +2165,20 @@ autostart_retry_seconds = 120
 autostart_log = "data/logs/autostart.log"
 api_port = 8000
 dashboard_port = 5173
+# One shortcut for everything (2026-12-05): if the app is already running, the start window asks
+# "open / restart with the newest version / stop" and opens the dashboard after menu_seconds without a key.
+menu_seconds = 15
+# On a fresh start: update to the newest version from GitHub (fast-forward only, and only on a clean checkout of
+# update_branch, so local work is never touched), then reinstall Python / dashboard packages whose lists changed
+# (hashes kept in stamp_dir).
+update_on_start = true
+update_branch = "main"
+stamp_dir = "data/startup"
+# Stake: the helper needs a logged-in stake.com tab in Chrome. Start-up waits helper_wait_seconds for an open tab
+# to check in (Chrome runs background timers about once a minute); if none does, it opens stake_url in Chrome.
+open_stake = true
+stake_url = "https://stake.com/sports/soccer"
+helper_wait_seconds = 75
 
 # ---------------------------------------------------------------------------------------------
 # Forward test: mock bets on every upcoming match (inside the app only, never sent to Stake)
