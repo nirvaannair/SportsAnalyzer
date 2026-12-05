@@ -931,6 +931,10 @@ answer can't be stored now counts as a failed attempt (`mark_attempt_failed`, fa
   **Failed**. "Pages refused" counts HTTP 4xx answers (news sites blocking feed readers, normal); redirects don't count.
 - **ClubElo (checked 2026-12-04, evening):** clubelo.com answers, but api.clubelo.com (the CSV API) times out on
   http and https. Its card now shows "Failing: Network error…". Nothing to fix on our side; it retries daily.
+  **Re-checked 2026-12-05:** still no answer from the owner's PC (37.128.134.74:80 times out), and from outside
+  the owner's network the connection is refused too, so the service itself is down, not blocked here. The C#
+  library the owner found (github.com/19bibo85/ClubElo.API) calls the same `http://api.clubelo.com/API` address,
+  so it can't help while the server is down. Our own Elo (`backend/models/elo.py`) covers the same idea meanwhile.
 
 Tests: `tests/test_odds_api.py` (parsing incl. the 2.5 line only and no exchanges, BTTS, refresh tiers, credits
 spread to the reset, costs, only the price provider may ask for odds, quota/key errors, fair chances and CLV; on a
@@ -954,8 +958,11 @@ matches not linked, prices queued by kickoff with no key in the stored parameter
    training run with auto-selection** so the new groups and the full xG history are tested straight away. This now
    happens by itself: `training.retrain_after_new_details` starts a run once the newest seasons' match details are
    all in (`backend/automation.py`, `backfill_finished_since`).
-1. **Before 2027-01-04** (Pro ends): decide whether to renew. If not, set the API-Football settings back to the
-   free plan (see Known issues). Optional while Pro lasts: fetch **confirmed lineups** about 50 minutes before
+1. **Before 2027-01-04** (Pro ends): **the owner decided on 2026-12-04 not to renew.** So API-Football is not
+   made the only source (the owner had asked about dropping the others to end team-name collisions): until then,
+   use Pro to back-fill history with API-Football IDs mapped to ours; afterwards ESPN, football-data.org,
+   OpenLigaDB and football-data.co.uk keep the current season coming. On 2027-01-04 set the API-Football settings
+   back to the free plan (see Known issues). Optional while Pro lasts: fetch **confirmed lineups** about 50 minutes before
    kickoff (`fixtures?ids=` for upcoming matches) and re-predict with the real XI.
 1. **ClubElo:** retry api.clubelo.com; once it answers, check its method page for odds. If it uses results only,
    set `collector.providers.clubelo.verified_odds_free = true`, check `unmatched_clubs()`, and A/B test the group.
