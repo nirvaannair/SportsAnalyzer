@@ -423,6 +423,35 @@ export type TrainingInfo = {
   models: { name: string; label: string; description: string; saved: boolean }[]
 }
 
+export type LogEvent = {
+  id: number
+  at: string
+  level: 'debug' | 'info' | 'warning' | 'error' | 'critical'
+  level_no: number
+  component: string
+  message: string
+  logger: string | null
+  process: string | null
+  pid: number | null
+  run_id: number | null
+  order_id: number | null
+  match_id: number | null
+  bet_id: number | null
+  context: Record<string, unknown> | null
+  exception: string | null
+}
+export type LogFilter = { level: string; component: string; since: string; q: string; regex: boolean; errors: boolean }
+export type LogProblem = { level: 'error' | 'warning' | 'info'; what: string; detail: string; run_id?: number; order_id?: number }
+export type LogSummary = {
+  hours: number
+  now: string
+  last_cycle_at: string | null
+  stall_minutes: number
+  components: { component: string; errors: number; warnings: number; events: number; last_error_at: string | null; last_error: string | null }[]
+  steps: { step: string; component: string; last_ok: string | null; last_failed: string | null; last_error: string | null }[]
+  problems: LogProblem[]
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
   if (!response.ok) {
@@ -721,4 +750,13 @@ export const api = {
   identityReview: () => request<IdentityReview>('/api/identity/review'),
   resolveMapping: (id: number, teamId: number) => post(`/api/identity/${id}/resolve`, { team_id: teamId }),
   rejectMapping: (id: number) => post(`/api/identity/${id}/reject`),
+  logs: (f: LogFilter, beforeId?: number) =>
+    request<{ events: LogEvent[]; limit: number }>(`/api/logs?${new URLSearchParams(
+      Object.entries({ ...f, before_id: beforeId ?? '' })
+        .filter(([, v]) => v !== '' && v !== false)
+        .map(([k, v]) => [k, String(v)]),
+    )}`),
+  logSummary: () => request<LogSummary>('/api/logs/summary'),
+  logComponents: () => request<string[]>('/api/logs/components'),
+  openLogWindow: () => post<{ ok: boolean; title: string }>('/api/logs/open-window'),
 }

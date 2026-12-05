@@ -1019,3 +1019,35 @@ class StakeBet(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
+
+
+class LogEvent(Base):
+    """One event from any part of the app (backend/core/eventlog.py): the single place to see what went wrong.
+
+    Written by a background thread in every process (API, training, patterns, scraper) and by start.ps1/stop.ps1
+    through the spool file. Read by the Logs page (/api/logs) and the salog terminal tool (tools/salog).
+    """
+
+    __tablename__ = "log_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    level: Mapped[str] = mapped_column(String(10), nullable=False)  # debug | info | warning | error | critical
+    level_no: Mapped[int] = mapped_column(SmallInteger, nullable=False)  # Python's number: 10 .. 50
+    component: Mapped[str] = mapped_column(String(40), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    logger: Mapped[str | None] = mapped_column(String(120))
+    process: Mapped[str | None] = mapped_column(String(60))  # api | training#12 | start.ps1 ...
+    pid: Mapped[int | None] = mapped_column(Integer)
+    run_id: Mapped[int | None] = mapped_column(Integer)  # training / pattern / scrape run
+    order_id: Mapped[int | None] = mapped_column(Integer)  # stake_orders.id
+    match_id: Mapped[int | None] = mapped_column(Integer)
+    bet_id: Mapped[int | None] = mapped_column(Integer)  # strategy_bets.id
+    context: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    exception: Mapped[str | None] = mapped_column(Text)  # the traceback, for errors
+
+    __table_args__ = (
+        Index("ix_log_events_at", "at"),
+        Index("ix_log_events_component_at", "component", "at"),
+        Index("ix_log_events_level_at", "level_no", "at"),
+    )

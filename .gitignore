@@ -61,3 +61,6 @@ data/startup/
 data/live_features.pkl
 data/players_table.pkl
 config/settings.local.json
+
+# salog build output (tools/salog)
+tools/salog/target/

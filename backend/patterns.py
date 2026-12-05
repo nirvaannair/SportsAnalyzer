@@ -21,10 +21,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import os
 import subprocess
 import sys
-import traceback
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -48,6 +48,7 @@ from backend.database.models import (
 
 LOG_DIR = PROJECT_ROOT / "data" / "patterns"
 ACTIVE = ("queued", "running")
+log = logging.getLogger("sportsanalyzer.patterns")
 LIVE_KEY = "pattern_live"
 PROPOSALS_KEY = "pattern_proposals"
 
@@ -279,14 +280,15 @@ def execute(run_id: int) -> None:
         from backend.database.engine import dispose_database_engine
 
         try:
-            await run(run_id, progress=lambda m: print(m, flush=True))
+            await run(run_id, progress=lambda m: log.info("%s", m))
         finally:
             await dispose_database_engine()
 
     try:
         asyncio.run(go())
+        log.info("pattern run #%s finished", run_id)
     except Exception as exc:
-        traceback.print_exc()
+        log.exception("pattern run #%s failed: %s: %s", run_id, type(exc).__name__, exc)
         _set(run_id, status="failed", finished_at=datetime.now(UTC), message=f"{type(exc).__name__}: {exc}")
         raise
 
@@ -431,7 +433,10 @@ def main() -> None:
     parser.add_argument("--run-id", type=int, help="run a job created by the API / automation loop")
     args = parser.parse_args()
     run_id = args.run_id or create_run("manual")
-    print(f"Pattern run #{run_id}", flush=True)
+    from backend.core import eventlog
+
+    eventlog.setup("patterns", process=f"patterns#{run_id}", console="info", run_id=run_id)
+    log.info("pattern run #%s started (pid %s)", run_id, os.getpid())
     execute(run_id)
 
 

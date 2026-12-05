@@ -11,6 +11,7 @@ only while execution is switched on, and only for orders the user approved.
 
 from __future__ import annotations
 
+import logging
 import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -257,9 +258,24 @@ class Heartbeat(BaseModel):
     hook: dict[str, int] | None = None  # in-page listener counters (diagnostics only)
 
 
+def _log_helper_changes(before: dict[str, Any], body: Heartbeat) -> None:
+    """Helper connects, upgrades, starts or stops reporting an error: one event each (not one per heartbeat)."""
+    log = logging.getLogger("sportsanalyzer.helper")
+    seen = before.get("last_seen")
+    gone = not seen or datetime.now(UTC) - datetime.fromisoformat(seen) > timedelta(minutes=cfg("logs.helper_silent_minutes"))
+    if gone or before.get("version") != body.version:
+        log.info("Stake helper connected (version %s, %s)", body.version, body.host,
+                 extra={"context": {"version": body.version, "host": body.host, "token_source": body.token_source}})
+    if body.error and body.error != before.get("error"):
+        log.warning("Stake helper reports: %s", body.error)
+    elif before.get("error") and not body.error:
+        log.info("Stake helper error cleared (was: %s)", before.get("error"))
+
+
 @router.post("/helper/heartbeat")
 async def heartbeat(body: Heartbeat) -> dict[str, Any]:
     async with AsyncSessionFactory() as session:
+        _log_helper_changes(await _get(session, "stake_helper", {}) or {}, body)
         await _put(session, "stake_helper", {
             "last_seen": datetime.now(UTC).isoformat(), "version": body.version, "host": body.host,
             "balances": body.balances, "token_source": body.token_source, "error": body.error,

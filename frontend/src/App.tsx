@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import {
   Activity, Bot, Brain, Bug, CalendarDays, FlaskConical, Database, GitMerge, GraduationCap, LayoutDashboard,
-  Newspaper, Power, Receipt, ReceiptText, ScanSearch, Settings, Sparkles, Target, Users, Wallet,
+  Newspaper, Power, Receipt, ReceiptText, ScanSearch, ScrollText, Settings, Sparkles, Target, Users, Wallet,
 } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
@@ -16,6 +16,7 @@ import ForwardTest from './pages/ForwardTest'
 import IdentityReview from './pages/IdentityReview'
 import Ledger from './pages/Ledger'
 import LiveAnalysis from './pages/LiveAnalysis'
+import Logs from './pages/Logs'
 import Matches from './pages/Matches'
 import Models from './pages/Models'
 import Scraper from './pages/Scraper'
@@ -71,6 +72,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
       { to: '/sources', label: 'Data sources', icon: Database },
       { to: '/scraper', label: 'Scraper', icon: Bug },
       { to: '/identity', label: 'Identity review', icon: GitMerge },
+      { to: '/logs', label: 'Logs', icon: ScrollText },
       { to: '/settings', label: 'Settings', icon: Settings },
     ],
   },
@@ -183,6 +185,7 @@ export default function App() {
             <Route path="/results" element={<Results />} />
             <Route path="/strategies" element={<Navigate to="/" replace />} />
             <Route path="/identity" element={<IdentityReview />} />
+            <Route path="/logs" element={<Logs />} />
             {placeholders.map((item) => (
               <Route
                 key={item.to}

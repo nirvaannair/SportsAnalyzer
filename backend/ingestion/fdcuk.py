@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -360,6 +361,8 @@ async def import_all(session_factory: Callable[[], AsyncSession], leagues: Itera
                                                      competition_ids, teams, force)
                         await session.commit()
                     except Exception as exc:  # one bad file must not stop the run
+                        logging.getLogger("sportsanalyzer.results").exception(
+                            "football-data.co.uk %s %s failed", league.code, start_year)
                         await session.rollback()
                         await teams.load(session)  # drop cached ids from the rolled-back transaction
                         result = ImportResult(league.code, start_year, "failed", detail=f"{type(exc).__name__}: {exc}")
