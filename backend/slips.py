@@ -314,19 +314,24 @@ def leg_reasons(explained: dict[str, Any] | None, market: str, selection: str) -
             "for": [{**e, "push": round(v, 4)} for e, v in pro], "against": [{**e, "push": round(v, 4)} for e, v in con]}
 
 
-def _what_happens(s: Strategy, execution_on: bool) -> str:
+def _what_happens(s: Strategy, execution_on: bool, mode: str | None = None, chain_from: int | None = None) -> str:
+    """What becomes of the slip shown. `mode` is the slip's own mode: a chain keeps the mode its slips were made
+    in (engine.slip_mode), so it can differ from the strategy's current mode."""
     if s.archived:
         return "archived: never bets"
     if not s.enabled:
         return "switched off: this is only what it would build, nothing is bet"
     if s.paused_reason:
         return f"paused: {s.paused_reason}"
-    if s.mode == "paper":
-        return "paper: recorded as a pretend bet, never sent to Stake"
-    if s.mode == "approve":
-        return "approve: real money, waits for your click on the Stake page"
-    return ("auto: real money, sent by the Stake helper without a click (bets above the approval amount still wait)"
-            + ("" if execution_on else "; Stake execution is OFF, so nothing goes out until you switch it on"))
+    mode = mode or s.mode
+    rolled = (f"rolls on the winnings of slip #{chain_from} in that slip's own mode; "
+              if chain_from is not None and mode != s.mode else "")
+    if mode == "paper":
+        return rolled + "paper: recorded as a pretend bet, never sent to Stake"
+    if mode == "approve":
+        return rolled + "approve: real money, waits for your click on the Stake page"
+    return (rolled + "auto: real money, sent by the Stake helper without a click (bets above the approval amount "
+            "still wait)" + ("" if execution_on else "; Stake execution is OFF, so nothing goes out until you switch it on"))
 
 
 async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int], execution_on: bool,
@@ -436,7 +441,7 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
     return {
         "id": s.id, "name": s.name, "enabled": s.enabled, "mode": s.mode, "real": real, "archived": s.archived,
         "paused": s.paused_reason, "bet_style": s.bet_style, "kind": s.kind, "model": s.model,
-        "what_happens": _what_happens(s, execution_on),
+        "what_happens": _what_happens(s, execution_on, planned.get("mode"), planned.get("chain_from")),
         "rules": {"leg_edge": leg_edge, "min_edge": s.min_edge, "min_prob": s.min_prob, "max_prob": s.max_prob,
                   "min_price": s.min_price, "max_price": s.max_price, "markets": s.markets, "leagues": s.leagues,
                   "max_bets_per_day": s.max_bets_per_day, "multi_legs": s.multi_legs, "target_odds": s.target_odds,
