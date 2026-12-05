@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, text
 
+from backend.api import keep_listening
 from backend.api.routes_analysis import router as analysis_router
 from backend.api.routes_bet_results import router as bet_results_router
 from backend.api.routes_collector import router as collector_router
@@ -43,6 +44,9 @@ from backend.database.models import RawProviderObservation
 
 # Provider adapters read os.environ directly, so expose .env to them.
 load_dotenv(ENV_FILE)
+
+# Windows: a client dropping its connection mid-accept must not close the API's listening socket (keep_listening).
+keep_listening.install()
 
 
 
