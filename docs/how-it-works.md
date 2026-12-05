@@ -267,7 +267,27 @@ compared with our own score.
 | 700 matches on Stake, ~40 analysed | Only our 10 leagues are fetched and only linked upcoming ones are shown | By design |
 | No simulated SRL games appear | SRL fixtures are in other tournaments and are never fetched | Checked: all linked fixtures are real league matches |
 
-## 9. Where to look in the code
+## 9. Seeing what went wrong: the log
+
+Every part of the app writes to one log, the `log_events` table (`backend/core/eventlog.py`). Each event has
+a time, a level, the part it comes from (component), a message, the run / order / match / bet it concerns,
+details and, for errors, the traceback. Secrets are masked before anything is saved.
+
+- The automation loop writes one event per step per cycle (`results`, `strategies`, `retrain`, `forward`,
+  `patterns`, `edge_reality`, `scraper`...), so "when did settling last work?" has an answer.
+- Every Stake order and strategy bet status change is an event, with its order and match id.
+- Training, pattern and scraper processes log with their run id; start.ps1 and stop.ps1 log their steps.
+- The Stake helper reports its failed requests; its heartbeat shows when it connects or reports an error.
+
+Writing never waits: events go on a queue and a background thread saves them. If the database is away they wait
+in `data/logs/spool.jsonl`. Old events are deleted by the automation loop (`[logs]` in the settings).
+
+Read it on the **Logs** page (with a health strip that flags a stalled automation cycle, failed steps, training
+runs whose process died, approved orders that were never sent) or in the **log window**: `salog`, a Rust tool in
+`tools/salog/`, opened by start-up and by the Logs page, or by hand with `.\salog.ps1 follow`,
+`.\salog.ps1 summary` or `.\salog.ps1 errors --since 1d`.
+
+## 10. Where to look in the code
 
 | Step | Code | Page |
 |---|---|---|
@@ -282,3 +302,4 @@ compared with our own score.
 | Strategies | `backend/strategies/` | Overview, Autopilot, Bet ledger |
 | Stake | `backend/execution/`, `backend/api/routes_stake.py`, `extension/` | Stake |
 | Automation loop | `backend/automation.py` | Overview → System |
+| Log | `backend/core/eventlog.py`, `logstore.py`, `tools/salog/` | Logs, log window |

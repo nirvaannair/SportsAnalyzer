@@ -13,12 +13,26 @@ $root = $PSScriptRoot
 $venv = Join-Path $root '.venv\Scripts'
 Set-Location $root
 
-function Step($text) { Write-Host "`n> $text" -ForegroundColor Cyan }
-function Done($text) { Write-Host "  $text" -ForegroundColor Green }
+function Step($text) { $script:step = $text; Write-Host "`n> $text" -ForegroundColor Cyan }
+function Done($text) { Write-Host "  $text" -ForegroundColor Green; Log 'info' "$($script:step): $text" }
+# Each step also goes to the app's log (Logs page, salog), through the spool file the API moves into the database.
+# Never fatal: a log line must not stop anything.
+function Log($level, $message) {
+    try {
+        if (-not $s -or -not $s.log_spool) { return }
+        $line = [ordered]@{ at = (Get-Date).ToString('o'); level = $level; component = 'startup'; message = $message;
+                            process = 'start.ps1'; pid = $PID } | ConvertTo-Json -Compress
+        $path = Join-Path $root $s.log_spool
+        New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
+        Add-Content -Path $path -Value $line -Encoding utf8
+    } catch { }
+}
+
 function Listening($port) { [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) }
 function EndLog { if ($Unattended) { try { Stop-Transcript | Out-Null } catch {} } }
 function Fail($text) {
     Write-Host "`n  $text" -ForegroundColor Red
+    Log 'error' "$($script:step): $text"
     if ($Unattended) {
         if ($s -and $Attempt -lt $s.autostart_attempts) {
             Write-Host "  Trying again in $($s.autostart_retry_seconds) seconds (attempt $($Attempt + 1) of $($s.autostart_attempts))..."
@@ -59,11 +73,12 @@ if (-not (Test-Path (Join-Path $root 'frontend\node_modules'))) {
 
 # Settings (single source: config/settings.toml + your Settings-page changes)
 function ReadSettings {
-    $json = & (Join-Path $venv 'python.exe') -c "import json; from backend.core.settings import cfg; print(json.dumps(cfg('startup')))"
+    $json = & (Join-Path $venv 'python.exe') -c "import json; from backend.core.settings import cfg; print(json.dumps(dict(cfg('startup'), log_spool=cfg('logs.spool_file'), log_window=cfg('logs.window'))))"
     if ($LASTEXITCODE -ne 0) { Fail "Could not read config/settings.toml (see the error above)." }
     return ($json | ConvertFrom-Json)
 }
 $s = ReadSettings
+Log 'info' "start-up begins$(if ($Unattended) { " (unattended, attempt $Attempt)" })"
 $apiPort = [int]$s.api_port
 $webPort = [int]$s.dashboard_port
 $dockerWait = if ($Unattended) { $s.autostart_docker_wait_seconds } else { $s.docker_wait_seconds }
@@ -268,6 +283,20 @@ if (-not $s.open_stake) {
     }
 }
 
+# 8. The log window: every event from every part of the app, live, in its own console window (salog follow)
+Step "Log window"
+if (-not $s.open_log_window) {
+    Done "not opened (startup.open_log_window is off)"
+} elseif (Get-Process salog -ErrorAction SilentlyContinue) {
+    Done "already open"
+} else {
+    $view = @(-split $s.log_window.command)
+    Start-Process powershell -ArgumentList (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-File',
+        (Join-Path $root 'salog.ps1'), '-Window') + $view)
+    Done "opened '$($s.log_window.title)' (first time: it builds the log tool, about a minute)"
+}
+
+Log 'info' 'start-up finished: all running'
 Write-Host "`nAll running. The dashboard is open in your browser." -ForegroundColor Green
 Write-Host "To stop or restart: double-click the SportsAnalyzer shortcut again."
 EndLog

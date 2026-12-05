@@ -2183,6 +2183,9 @@ stamp_dir = "data/startup"
 open_stake = true
 stake_url = "https://stake.com/sports/soccer"
 helper_wait_seconds = 75
+# The log window (salog follow, see [logs]): start-up opens it at the end, in its own console window titled
+# logs.window.title, unless one is already open. start.ps1 / stop.ps1 also write their steps to the log.
+open_log_window = true
 
 # ---------------------------------------------------------------------------------------------
 # Forward test: mock bets on every upcoming match (inside the app only, never sent to Stake)

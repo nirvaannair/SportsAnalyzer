@@ -22,6 +22,9 @@ A personal, locally run football analytics and betting system. It pulls in data 
    **http://localhost:5173**;
 7. waits up to 75 s for the **Stake helper** to check in; if no Stake tab does, it opens Stake in Chrome (log in
    there if asked).
+8. opens the **log window** *SportsAnalyzer logs*: a normal console window that shows every event from every
+   part of the app live, errors in red with their tracebacks (switch: `startup.open_log_window`). The first time it
+   builds the log tool (about a minute). Closing it changes nothing; the **Logs** page shows the same events.
 
 **Clicked while the app is running**, the same shortcut asks: **Enter** = open the dashboard (also after 15 s
 without a key), **R** = restart with the newest version, **S** = stop everything. If a training run is going it
@@ -36,6 +39,12 @@ after a stop; that's fine. `Stop SportsAnalyzer.cmd` in this folder still works 
 | **API server** (port 8000) | The engine behind the dashboard. It answers the dashboard's questions and runs the background jobs: settling bets and running strategies every 15 min, re-predicting matches every 6 h, the free-API collector, the always-on scraper, and training runs | The dashboard shows "API offline" and nothing updates |
 | Dashboard (port 5173) | The website you look at | The page doesn't load |
 | Chrome + Stake Helper extension + logged-in stake.com tab | Reads your Stake balance/bets and places approved bets | "Stake helper offline"; no bets can be placed (everything else works) |
+| Log window *SportsAnalyzer logs* (optional) | Shows the app's log live: what each part did and every error | Nothing changes; open it again from the Logs page or with `.\salog.ps1 follow` |
+
+**Where to see what went wrong:** the **Logs** page (health strip at the top: stalled automation, failed steps,
+dead training runs, stuck Stake orders), or in PowerShell in this folder:
+`.\salog.ps1 summary` (health), `.\salog.ps1 errors --since 1d` (errors with tracebacks), `.\salog.ps1 follow`
+(live), `.\salog.ps1 -c stake,helper --since 2h`, `.\salog.ps1 -g timeout`, `.\salog.ps1 --help`.
 
 **One-time setup on a new computer** (already done on this laptop): install Docker Desktop, Python 3.12 and Node.js;
 then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .venv`,
@@ -48,7 +57,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-05, one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-05, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -134,6 +143,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **Matches and total odds together** (owner, 2026-12-04): each strategy asks for matches per slip AND total odds at least (no more "one or the other"); the slip is the likeliest of exactly that many matches reaching the odds (window raised 25% at a time if that many matches can't land near the target); 0 odds = the likeliest picks | ✅ | `best_chance_multi` in `backend/strategies/core.py`, `choose_multi` in `engine.py`, `SimpleSetup` in `StrategyControls.tsx` |
 | **Self-healing training and pattern runs** (owner, 2026-12-04: "everything should be happening automatically"): a run whose process is gone (app restart, crash) no longer stays "running" and blocks retraining; the automation loop marks it failed and starts it again after `training.retry_after_failed_minutes` (30), doubling per failure in a row, capped at `retrain_every_days`. Pattern runs check their process too | ✅ | `fail_dead_training_runs`, `retry_wait` in `backend/automation.py`, `backend/patterns.py`, `tests/test_self_healing.py` |
 | **A chain keeps its own mode** (owner, 2026-12-05: "follow through on all bet slips for what they are"): a won slip's winnings roll on in **that slip's** mode, not the strategy's current one. Real (Stake) slips placed before a switch to paper continue as real slips (same auto/approve), and paper wins stay paper after a switch to real; new chains use the strategy's mode. A real win rolls on only once Stake has reported its payout (`stake_result`), so the next stake is what Stake actually paid. The next real slip needs Stake execution on; since the owner removed the per-bet limit (2026-12-05) the whole real win rolls on, capped by the Stake wallet and the strategy's max stake. The Bet slips page and Autopilot say when a slip rolls on in another mode | ✅ | `chain_waiting`, `chain_awaiting_stake`, `slip_mode` in `backend/strategies/engine.py`, `_what_happens` in `backend/slips.py`, `tests/test_chain_modes.py` |
+| **One log for the whole app** (owner, 2026-12-04/05: find what went wrong without asking anyone): every event from every process in the `log_events` table; Logs page with filters and a health strip; **salog** (Rust) in a normal terminal window, opened by start-up and by the Logs page | ✅ (2026-12-05) | `backend/core/eventlog.py`, `logstore.py`, `backend/api/routes_logs.py`, `frontend/src/pages/Logs.tsx`, `tools/salog/`, `salog.ps1`, `[logs]` |
 | **Settings re-read safely**: a running process keeps its last good settings when `config/settings.toml` is missing or half-written for a moment (git pull, editor save); training run #8 crashed on that on 2026-12-04 | ✅ | `settings()` in `backend/core/settings.py`, `tests/test_self_healing.py` |
 
 ### Known issues / gaps
@@ -1056,6 +1066,53 @@ spread to the reset, costs, only the price provider may ask for odds, quota/key 
 test database: linking + team memory, prices stored, nothing written after kickoff, closing copied, CLV, unsure
 matches not linked, prices queued by kickoff with no key in the stored parameters).
 
+### One log for the whole app: Logs page and the salog log window (2026-12-05)
+The owner wants to see where things go wrong without anyone digging through console windows or database rows.
+- **Store: the `log_events` table** (migration `d1e3f5a7b9c2`). One row per event: time, level, component
+  (api, automation, results, strategies, stake, helper, training, patterns, scraper, collector, forward,
+  predictions, evaluation, startup, logs, database...), message, process and pid, run / order / match / bet ids,
+  extra details (JSON) and the traceback. Chosen over log files because every process (API, training, pattern
+  and scrape subprocesses, start.ps1/stop.ps1, the Stake helper) writes to one place, and the Logs page, salog
+  and the health checks filter it with plain SQL next to the tables it describes (training_runs, stake_orders).
+- **Writing** (`backend/core/eventlog.py`): a logging handler installed once per process (`eventlog.setup`): at
+  API start-up (lifespan, plus an asyncio handler for errors in unawaited tasks and a watch on the automation
+  and collector loops), and in the training, pattern and scraper subprocesses (with their run id on every event).
+  `emit` only puts the event on an in-memory queue; a daemon thread writes batches. A full queue drops events
+  (counted) instead of blocking, and nothing in it can raise, so **logging never slows or stops betting
+  automation**. Uncaught exceptions (main thread and threads) are logged with their traceback.
+- **When the database is away**, batches go to `data/logs/spool.jsonl` and are moved into the table on the next
+  successful write (start.ps1 and stop.ps1 write their steps there too, before the API is up). Rotated above
+  `logs.spool_max_mb`.
+- **Secrets are masked before saving**: values of env/.env variables whose name looks secret
+  (`logs.secret_env_pattern`: keys, the Stake access token, the database URL and its password), plus anything
+  shaped like a Bearer token, `token=...` or a URL password (`logs.redact_patterns`). Tested.
+- **What is recorded**: every automation step, every cycle, as its own event (success with a short summary and
+  duration, or the error with traceback): `refresh`, `results`, `strategies`, `retrain`, `forward`, `patterns`,
+  `edge_reality`, `scraper`, `log_retention`, and a `cycle` event; every Stake order and strategy bet status
+  change (a session hook, wherever in the code it happens); Stake helper connects / errors / recoveries (from its
+  heartbeat, and helper v0.1.7 reports failed price, bet-list, result and order requests itself:
+  `POST /api/logs/helper`); collector requests that fail, hit the quota or have their key refused;
+  football-data.co.uk files that fail; training / pattern / scrape run start, finish and failure.
+- **Retention** runs from the automation loop every `logs.prune_every_hours`: info after `logs.keep_days` (14),
+  everything after `logs.keep_error_days` (90), never more than `logs.max_rows`.
+- **Logs page** (`/logs`, System section): health strip (last automation cycle, problems), errors per part
+  (click to filter), last success / failure of each automation step, then the events with filters (level, part,
+  time, text or regex, errors only); click an event for its details and traceback. **Open log window** starts
+  salog in a console window on this PC (`POST /api/logs/open-window`).
+- **salog** (`tools/salog/`, Rust): `.\salog.ps1` builds it on first use (needs Rust: `winget install
+  Rustlang.Rustup`, installed on this laptop 2026-12-05) and runs it. Commands: `follow` (live; waits for the
+  database and reconnects), `tail` (default), `errors` (with tracebacks), `summary` (API on/off, errors per
+  part, each automation step's last success, stalled things: no cycle for `logs.stall_cycles` cycles, a run
+  marked running whose process is gone, an approved order not sent after `logs.order_stuck_minutes`, the
+  helper silent while Execution is on, events waiting in the spool), `show <id>`, `components`. Filters:
+  `-l warning`, `-c stake,helper`, `--since 2h` / `--until`, `-g text` (`-r` for a regex), `--run`, `--order`,
+  `--match`, `-n 100`, `--tb`, `--json`. Reads `.env` and `config/settings.toml` (+ your Settings-page changes);
+  `cargo test` in `tools/salog` runs its tests.
+- **Start-up** opens the log window at the end (`startup.open_log_window`, skipped if one is already open).
+- To change: limits, levels, noisy-library levels and component names are all in `[logs]`.
+- The Stake helper's own reports need helper **v0.1.7**: reload the extension once in `chrome://extensions`.
+  Its heartbeat-based events (connects, errors) work with the old version too.
+
 ### Next steps (in order)
 0. **Owner's decision (2026-12-04): Compounder (strategy 2) stays on Auto**, with Execution ON, even though the
    edge reality check shows no edge level has made money in the backtest (its bets are ₹1 test bets within the
@@ -1115,7 +1172,7 @@ Python 3.12 (`.venv`), FastAPI + uvicorn, SQLAlchemy 2 (async with asyncpg; psyc
 4. For Stake: Chrome with the **SportsAnalyzer Stake Helper** extension loaded from `extension/` and a logged-in stake.com tab.
 
 ### Dashboard pages
-Live analysis (animated walk-through of the analysis of every Stake-linked match, incl. the patterns that apply) · Bet slips (how each strategy narrows Stake down to its slip, why each leg, why not the near-misses, slips made) · Patterns (what the pattern finder found, confirmed and adopted, with the held-out numbers) · Players (impact ratings, squads, best XI) · Team news (7-day mood, scored headlines, injuries) · Training (start/stop runs, live loss curve per season fold, global-vs-league table, backtest scores, which data helped per market) · Data sources (collector switches, budgets, quota meters, queue) · What API-Football has collected (`/sources/api-football`: league × season coverage, identity checks) · Overview (top row: live Stake balance, money on Stake now with payout if all win, bets sent by the system today versus caps, strategies on; System card: helper, execution, learned requests, automation, predictions, scraper; In-play payout card; strategy controls: on/off, paper/approve/auto, reinvest %, settings incl. confidence band and multi legs) · Bet ledger (each leg's result) · Results (legs won/lost by model, strategy, market, league, price; the selected-pick correction) · Matches (model probabilities vs prices) · Stake (helper, balance, switches, learned requests, approvals, Your Stake bets + cash-out, outcomes) · Models (backtest metrics, calibration, simulated bets) · Data sources · Scraper (runs, live log, items) · Identity review. Pages marked P2–P4 in the sidebar are not built yet.
+Live analysis (animated walk-through of the analysis of every Stake-linked match, incl. the patterns that apply) · Bet slips (how each strategy narrows Stake down to its slip, why each leg, why not the near-misses, slips made) · Patterns (what the pattern finder found, confirmed and adopted, with the held-out numbers) · Players (impact ratings, squads, best XI) · Team news (7-day mood, scored headlines, injuries) · Training (start/stop runs, live loss curve per season fold, global-vs-league table, backtest scores, which data helped per market) · Data sources (collector switches, budgets, quota meters, queue) · What API-Football has collected (`/sources/api-football`: league × season coverage, identity checks) · Logs (every event from every part, health strip, filters, open the log window) · Overview (top row: live Stake balance, money on Stake now with payout if all win, bets sent by the system today versus caps, strategies on; System card: helper, execution, learned requests, automation, predictions, scraper; In-play payout card; strategy controls: on/off, paper/approve/auto, reinvest %, settings incl. confidence band and multi legs) · Bet ledger (each leg's result) · Results (legs won/lost by model, strategy, market, league, price; the selected-pick correction) · Matches (model probabilities vs prices) · Stake (helper, balance, switches, learned requests, approvals, Your Stake bets + cash-out, outcomes) · Models (backtest metrics, calibration, simulated bets) · Data sources · Scraper (runs, live log, items) · Identity review. Pages marked P2–P4 in the sidebar are not built yet.
 
 ---
 
