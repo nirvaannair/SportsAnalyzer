@@ -23,14 +23,14 @@ function Switch({ on, onChange }: { on: boolean; onChange: (v: boolean) => void 
 }
 
 /** The whole strategy in plain words. */
-function summary(s: StrategyRow, limit: number | undefined): string {
+function summary(s: StrategyRow, limit: number | null | undefined): string {
   const matches = s.multi_legs ? `${s.multi_legs} matches` : 'any number of matches'
   const slip = s.target_odds
     ? `Builds multi slips of ${matches} with total odds of at least ${s.target_odds}: the matches and bets (home/draw/away, over/under 2.5, both teams score) that give the slip the best chance of winning, checked by every model.`
     : `Builds multi slips of the ${s.multi_legs} likeliest picks (no minimum total odds), checked by every model.`
   const stake = `New slips ₹${s.starting_bet ?? 1}; when a slip wins, its stake${s.reinvest_pct >= 100 ? ' and all its winnings go' : ` plus ${s.reinvest_pct}% of its winnings goes`} on the next slip. Up to ${s.max_bets_per_day} slips a day.`
   const money = s.mode === 'paper' ? 'Pretend money only.'
-    : `Real money${s.mode === 'auto' ? ', sent automatically' : ', each slip waits for your click'}${limit !== undefined ? `; never more than ₹${limit} a slip (your .env limit)` : ''}.`
+    : `Real money${s.mode === 'auto' ? ', sent automatically' : ', each slip waits for your click'}${limit != null ? `; never more than ₹${limit} a slip (your .env limit)` : ''}.`
   return `${slip} ${stake} ${money}`
 }
 
@@ -104,7 +104,7 @@ function SimpleSetup({ s, onSave }: { s: StrategyRow; onSave: (body: Partial<Str
         <div className="pb-1 text-xs text-zinc-500 dark:text-zinc-400">≈ {perMatch.toFixed(2)} odds a match on average</div>
       )}
       <NumberField label="Stake per slip" value={s.starting_bet ?? 1} step={1} suffix="₹"
-        hint="What each new slip bets. When a slip wins, its winnings go on the next slip. Real bets are also capped by your .env limit (STAKE_MAX_BET)."
+        hint="What each new slip bets. When a slip wins, its winnings go on the next slip. Real bets are also capped by your Stake wallet (and a per-bet limit, if you set one in .env)."
         onSave={(v) => onSave({ starting_bet: v })} />
       <NumberField label="Slips per day" value={s.max_bets_per_day} step={1} hint="At most this many slips a day; each uses different matches. A new one can be made every 15 minutes."
         onSave={(v) => onSave({ max_bets_per_day: v })} />
@@ -150,7 +150,7 @@ function Tracker({ s }: { s: StrategyRow }) {
   )
 }
 
-function StrategyRowView({ s, limit }: { s: StrategyRow; limit: number | undefined }) {
+function StrategyRowView({ s, limit }: { s: StrategyRow; limit: number | null | undefined }) {
   const queryClient = useQueryClient()
   const [openMatch, setOpenMatch] = useState<number | null>(null)
   const preview = useMutation({ mutationFn: () => api.previewStrategy(s.id) })
@@ -292,8 +292,11 @@ export default function StrategyControls() {
           ['In open Stake bets', exposure.data ? rupees(exposure.data.real.stake) : '…',
             exposure.data ? `pays ${rupees(exposure.data.real.potential_payout)} if all win` : ''],
           ['Vault', vault === undefined ? '—' : rupees(vault), 'not used for bets'],
-          ['Per-bet limit', st ? rupees(st.limits.max_bet) : '…', `${st?.bets_today ?? 0}/${st?.limits.max_bets_per_day ?? '…'} real bets today`],
-          ['Test budget left', st ? rupees(st.budget_left) : '…', st ? `${rupees(st.spent_total)} of ${rupees(st.limits.budget)} used` : ''],
+          ['Per-bet limit', st ? (st.limits.max_bet == null ? 'None' : rupees(st.limits.max_bet)) : '…',
+            st ? `${st.bets_today}${st.limits.max_bets_per_day == null ? '' : `/${st.limits.max_bets_per_day}`} real bets today` : ''],
+          st?.limits.budget == null
+            ? ['Sent to Stake so far', st ? rupees(st.spent_total) : '…', st ? 'no total limit' : '']
+            : ['Test budget left', rupees(st.budget_left ?? 0), `${rupees(st.spent_total)} of ${rupees(st.limits.budget)} used`],
         ].map(([k, v, hint]) => (
           <div key={k}>
             <div className="text-xs text-zinc-500 dark:text-zinc-400">{k}</div>

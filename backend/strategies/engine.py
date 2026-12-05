@@ -479,7 +479,8 @@ async def plan(session: AsyncSession, strategy: Strategy,
     gathered = (await gather_candidates(session, strategy, real) if trace is None
                 else await gather_candidates(session, strategy, real, trace=trace))
     candidates = gathered["candidates"]
-    cap = min(strategy.max_stake, limits.max_bet) if real else strategy.max_stake
+    cap = (min(strategy.max_stake, limits.max_bet) if real and limits.max_bet is not None  # no .env limit: none
+           else strategy.max_stake)
     out: dict[str, Any] = {"real": real, "mode": mode, "available": bank.available, "analysed": gathered["analysed"],
                            "priced": gathered["priced"], "candidates": len(candidates), "bets": [], "notes": [],
                            "skipped": None}
@@ -532,7 +533,7 @@ async def plan(session: AsyncSession, strategy: Strategy,
             stake = float(int(min(wanted_fixed, cap, available)))
             if stake < wanted_fixed:
                 out["notes"].append(f"stake ₹{wanted_fixed:g} trimmed to ₹{stake:g} "
-                                    f"({'per-bet limit STAKE_MAX_BET in .env, or the wallet' if real else 'max stake or pot'})")
+                                    f"({'the Stake wallet, max stake or a per-bet limit in .env' if real else 'max stake or pot'})")
             return stake if stake >= cfg("strategies.min_stake") else 0.0
         if not ladder:
             return stake_size(strategy.kind, available, p, price, stake_pct=strategy.stake_pct,
@@ -540,7 +541,7 @@ async def plan(session: AsyncSession, strategy: Strategy,
         stake = float(int(min(wanted, cap, available)))
         if stake < wanted:
             out["notes"].append(f"ladder stake ₹{wanted:g} trimmed to ₹{stake:g} "
-                                f"({'per-bet limit STAKE_MAX_BET in .env, or the wallet' if real else 'max stake or pot'})")
+                                f"({'the Stake wallet, max stake or a per-bet limit in .env' if real else 'max stake or pot'})")
         return stake if stake >= cfg("strategies.min_stake") else 0.0
     if strategy.bet_style == "multi":
         if today_count >= strategy.max_bets_per_day:

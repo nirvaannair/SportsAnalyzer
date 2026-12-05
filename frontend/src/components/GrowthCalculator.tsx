@@ -85,7 +85,7 @@ export default function GrowthCalculator({ startingBet, odds, reinvestPct, onApp
                 {g.steps.map((r) => (
                   <tr key={r.step} className="border-t border-zinc-100 dark:border-zinc-800">
                     <td className="py-1">{r.step}</td>
-                    <td className={`py-1 text-right ${r.stake > g.max_bet ? 'text-amber-600 dark:text-amber-400' : ''}`}>{rupees(r.stake)}</td>
+                    <td className={`py-1 text-right ${g.max_bet != null && r.stake > g.max_bet ? 'text-amber-600 dark:text-amber-400' : ''}`}>{rupees(r.stake)}</td>
                     <td className="py-1 text-right">{rupees(r.returns)}</td>
                     <td className="py-1 text-right">{rupees(r.banked)}</td>
                     <td className="py-1 text-right font-medium">{rupees(r.walk_away)}</td>
@@ -99,7 +99,7 @@ export default function GrowthCalculator({ startingBet, odds, reinvestPct, onApp
               Each win: the stake returns × odds; {reinvest}% of the profit rides on the next bet, the rest is banked.
               A loss costs that stake and the ladder starts again from {rupees(bet)}. "Chance" = winning every step up to there.
             </p>
-            {maxStake > g.max_bet && (
+            {g.max_bet != null && maxStake > g.max_bet && (
               <p className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-200">
                 Your real-money limit is {rupees(g.max_bet)} per bet (STAKE_MAX_BET in .env), so in Auto/Approve mode stakes in
                 amber are cut to {rupees(g.max_bet)}. Raise that limit in .env to let the ladder grow with real money.

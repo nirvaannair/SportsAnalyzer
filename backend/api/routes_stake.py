@@ -132,7 +132,7 @@ async def status() -> dict[str, Any]:
         "helper": {**helper, "connected": connected},
         "execution_enabled": enabled, "learn_mode": learn,
         "limits": vars(limits), "spent_total": exposure.spent_total, "bets_today": exposure.bets_today,
-        "budget_left": max(0.0, limits.budget - exposure.spent_total),
+        "budget_left": limits.budget_left(exposure.spent_total),  # None = no total limit
         "bet_request_learned": bet_op is not None,
         "bet_operation": bet_op.operation_name if bet_op else None,
         "multi_request_learned": multi_op is not None,
