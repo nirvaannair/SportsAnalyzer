@@ -37,7 +37,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-05, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-05, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -111,7 +111,8 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **Live analysis page**: animated walk-through of every Stake-linked upcoming match (data → reasons → models → correction vs Stake price → decision) | ✅ (2026-12-04) | `backend/api/routes_live.py`, `frontend/src/pages/LiveAnalysis.tsx` |
 | **Bet slips page**: animated funnel from the Stake fixtures captured to each strategy's legs, why each leg was picked, why near-misses weren't; SRL games excluded explicitly; La Liga 2 linking fixed | ✅ (2026-12-04) | `backend/slips.py`, `backend/api/routes_slips.py`, `frontend/src/pages/BetSlips.tsx` |
 | football-data.org match lists: fast final scores + Champions League "European games" input group | ✅ (2026-12-04) | `backend/collector/fdorg_matches.py` |
-| **API-Football Pro** (until 2027-01-04): every season since 2015/16, batched match details (xG, player ratings and stats, lineups), coach histories, hourly current fixtures, final scores | ✅ collecting (2026-12-04); new input groups "Player ratings" and "Coach" | `backend/collector/af_details.py`, `backend/models/extra_inputs.py` |
+| **API-Football Pro** (until 2027-01-04): every season since 2015/16, batched match details (xG, player ratings and stats, lineups), coach histories, hourly current fixtures, final scores | ✅ back-fill **finished 2026-12-05** (3,854 requests, 0 waiting); new input groups "Player ratings" and "Coach" | `backend/collector/af_details.py`, `backend/models/extra_inputs.py` |
+| **What API-Football has collected** page (per league × season: linked fixtures, team stats, xG, player ratings, lineups, injuries, clubs; identity problems), data checked; split-club merge; new input groups **match stats form** (kept: best held-out gain), xG form, missing key players, announced lineup | ✅ (2026-12-05) | `backend/collector/af_coverage.py`, `backend/identity/team_merge.py`, `frontend/src/pages/ApiFootballData.tsx`, `backend/models/extra_inputs.py` |
 | ClubElo ratings (collector + "ClubElo ratings" input group) | ⏳ built, but api.clubelo.com didn't answer on 2026-12-04, and the input stays blank until its method is checked odds-free | `backend/collector/clubelo.py` |
 | **Pattern finder + corrector**: segments where the betting model is wrong, confirmed out of time, corrector adopted per market only when it wins on held-out seasons; Patterns page | ✅ (2026-12-04; BTTS corrected, 0 patterns confirmed yet) | `backend/models/patterns.py`, `backend/patterns.py`, Patterns page |
 | **The Odds API** (prices only): O/U 2.5 and BTTS market prices, Pinnacle sharp price on Live analysis, closing prices and CLV on Results; quota-aware, refreshed towards kickoff | ✅ (2026-12-04) | `backend/collector/odds_api.py`, `backend/evaluation/reference_prices.py` |
@@ -749,6 +750,107 @@ pattern-finder migration `f9b1d3e5a7c2` (PR #48). `start.ps1` runs `alembic upgr
 Tests: `tests/test_collector.py` (seasons and kinds, batching, superseding, reserve, details parsing, CSV),
 `tests/test_extra_inputs.py` (point in time, missing players, shrinkage, coach, ClubElo lag and gate).
 
+### API-Football: what it collected, is it right, and the models using it (2026-12-05)
+The owner asked about the API-Football card ("Queue 3,854 of 3,854 collected, 0 waiting", full yellow bar): what a
+full queue means, how to see everything collected, whether it is right, and to make the models use it best.
+
+**The card.** The queue counts *requests* the collector planned (`collector_tasks`: a fixture list, an injury list,
+one batch of 20 matches' details, a club's coach history...): total = pending + done + failed + unavailable; skipped
+(no coverage, club not in our leagues) and superseded (the free plan's 22,760 per-match tasks, replaced by batches)
+are left out. **A full bar = everything planned has been fetched, the back-fill is finished**, not an overflow. It
+was amber only because it reused the daily-budget meter (amber = budget used up); the queue bar now stays green and
+says "all done". New tasks join as matches finish. "max 7500 on the free plan" now says "current plan".
+
+**Coverage page** (`/sources/api-football`, link "See everything it has collected" on the card; API
+`GET /api/collector/api-football/coverage[?fresh=true]`, `backend/collector/af_coverage.py`, cached
+`collector.coverage_cache_minutes`): a league × season grid per kind of data (linked to our matches, team stats, xG,
+player ratings, full lineups, injury lists; green complete at `ui.coverage.full_share`, amber partial, grey none,
+"—" no such season), a season-by-season table per league (incl. coach/squad/transfers per club), totals, and
+"Is it landing on the right teams?" (duplicates, split clubs, our teams without an API-Football club, provider clubs
+not linked). Counted straight from the database, ~4 s.
+
+**Data check (2026-12-05), all 10 leagues 2015/16 to now:**
+- 43,320 finished API-Football fixtures; every one of our finished matches has its fixture except ESP2 and ITA2
+  2015/16 (API-Football has no such season: their fixture lists come back empty) and 42 ESP2 2017/18 matches (see
+  Leonesa below). Unlinked API-Football fixtures are promotion/relegation play-offs we don't hold.
+- Team stats (shots, shots inside the box, possession, passes, corners): ~100% of matches since 2015/16 except
+  ITA2 2016–2018 and ESP2 2015 (gaps of API-Football's). Player ratings and stats: 41,012 matches, 1.47M
+  player-match rows, 20,183 players; none for Ligue 2 / 2. Bundesliga 2015/16 and Serie B 2016–2018 (API-Football
+  says it has none), partial Ligue 2 2016/17. Full lineups (22 starters) for most matches. **xG only from 2022/23**
+  (half that season) in the top divisions and the Championship; second divisions only from 2025/26 (part).
+  Injury lists from 2020/21 in the top divisions and the Championship; second divisions only in 2025/26 (part)
+  and **none for their current season**. Coaches, squads and transfers: 100% of the clubs of the 3 newest seasons
+  (6,901 squad players, 4,071 injury-history entries).
+- **No duplicates**: no match of ours linked to two fixtures, no team of ours to two API-Football clubs, no player
+  twice in a match. The 4 refused API-Football clubs (Saarbrücken, Rot-Weiß Essen, Rouen, Villefranche) are
+  third-division play-off opponents, correctly not linked.
+- **Spot checks** against known matches: Man City 3-1 West Ham (2024-05-19: Ortega in goal, Foden 2 goals,
+  rating 9.9, xG 2.04–0.36), Real Madrid 0-4 Barcelona (2024-10-26: Lunin and Iñaki Peña in goal, Lewandowski and
+  Raphinha 8.5), Leverkusen 2-1 Augsburg (2024-05-18): scores, starting XIs and xG all right.
+- **One real collision: "Leonesa" (team 108, ESP2 2017/18) and "Cultural Leonesa" (125, 2025/26) are one club**,
+  stored twice because football-data.co.uk renamed it. Its 2017/18 history was cut off from the club (Elo, form) and
+  its 42 API-Football fixtures were unlinked. **New self-healing** (`backend/identity/team_merge.py`): after every
+  API-Football fixture list, unlinked finished fixtures are compared with our matches (same day ±1, same opponent,
+  same score); a team of ours with ≥ `identity.split_min_matches` (5) such votes for one API-Football club, no
+  API-Football club of its own and never in the same competition season as that club is merged into it (matches,
+  lineups, stats, news, player clubs, provider mappings; the old name's football-data.co.uk mapping now points to
+  the kept team, so re-imports land there), then the waiting fixtures are linked. Found exactly this one pair
+  (42 of 42 votes). The live merge was left to the app (the session's direct database write was refused by
+  the permission check); it runs at the next hourly current-fixture refresh after the restart, and the coverage
+  page shows "Being fixed" until then.
+
+**New input groups** (`backend/models/extra_inputs.py`; settings `features.af_stats`, `features.af_xg`,
+`features.af_absences`; Training page switches; point-in-time: every value from strictly earlier matches, injury
+lists and lineups are published before kickoff; never odds):
+- `af_stats` "Match stats form (API-Football)": exponentially weighted (half-life 6 matches) shots inside the box,
+  all shots, possession and pass accuracy, for and against. Blank when the last match with stats is > 120 days old.
+- `af_xg` "xG form": xG for/against and goals − xG scored (finishing) and conceded (goalkeeping), same weighting.
+- `af_absences` "Missing key players": regulars (as in `af_players`) on the fixture's injury list, out and doubtful,
+  the minutes-weighted rating above average they take away and the best of them. **Blank, not zero**, in league
+  seasons without injury lists and after a league season's last listed fixture (e.g. once Pro ends).
+- `af_lineup` "Announced lineup": the announced XI's pre-match ratings vs the usual XI and regulars left out.
+  Lineups come out ~1 h before kickoff, after our live predictions, so it has `report_only = true`: auto-selection
+  tests and reports it but never keeps it. Fetching confirmed lineups before kickoff would change that (Pro only).
+- `coach` (coach changes / days in charge) already existed and was kept by run #9.
+
+**Auto-selection now scores every market:** `select_feature_groups` reports held-out log loss for 1X2, O/U 2.5 and
+BTTS per group and keeps a group when the mean gain over `training.auto_select_markets` reaches
+`auto_select_min_gain` (before: 1X2 only, though the strategies bet all three). The Training page's "Which data
+helped" table shows the three columns.
+
+**Held-out result (2026-12-05; XGBoost global, walk-forward, seasons 2024/25 to now, 44,200 matches, each group
+alone vs no extra group; lower is better; changes under ~0.001 are within chance):**
+
+| Group | Coverage | 1X2 | O/U 2.5 | BTTS | Mean change | Kept |
+|---|---|---|---|---|---|---|
+| none (baseline) | | 1.01745 | 0.68399 | 0.68728 | | |
+| **af_stats** (new) | 100% | 1.01719 (−0.0003) | **0.68205 (−0.0019)** | 0.68636 (−0.0009) | **−0.0010** | **yes** |
+| players | 98% | 1.01687 (−0.0006) | 0.68349 (−0.0005) | 0.68696 (−0.0003) | −0.0005 | yes |
+| coach | 99% | 1.01661 (−0.0009) | 0.68360 (−0.0004) | 0.68710 (−0.0002) | −0.0005 | yes |
+| af_lineup (new, report only) | 100% | 1.01714 (−0.0003) | 0.68339 (−0.0006) | 0.68739 (+0.0001) | −0.0003 | never |
+| af_players | 100% | 1.01740 (−0.0001) | 0.68356 (−0.0004) | 0.68723 (−0.0001) | −0.0002 | no |
+| af_xg (new) | 78% | 1.01711 (−0.0003) | 0.68391 (−0.0001) | 0.68722 (−0.0001) | −0.0002 | no |
+| af_absences (new) | 77% | 1.01753 (+0.0001) | 0.68383 (−0.0002) | 0.68705 (−0.0002) | −0.0001 | no |
+| news | 100% | 1.01733 | 0.68388 | 0.68724 | −0.0001 | no |
+| europe | 95% | 1.01732 | 0.68399 | 0.68728 | −0.0000 | no |
+| injuries | 66% | 1.01771 (+0.0003) | 0.68383 | 0.68745 | +0.0001 | no |
+| team_stats (ESPN + xG) | 100% | 1.01984 (+0.0024) | 0.68417 | 0.68711 | +0.0008 | no |
+
+Together: players + coach 1.01689 / 0.68352 / 0.68685 → **+ af_stats 1.01585 / 0.68150 / 0.68663** (−0.0010 1X2,
+−0.0020 O/U, −0.0002 BTTS); + af_xg on top 1.01518 / 0.68198 / 0.68661 (1X2 better, O/U worse: a wash). The real
+training run decides with the same test. xG adds little over shots inside the box, probably because it exists for
+only 3–4 seasons; re-test as it grows. Market (closing prices) is still ~1.006 on 1X2, so this narrows the gap but
+doesn't close it.
+
+**After Pro ends (2027-01-04):** all these inputs come from data already stored, so history stays. For the current
+season the free plan returns nothing: `af_stats`, `af_xg`, `af_players` and `af_absences` go blank (NaN; the models
+handle missing values) for new matches once a team's last API-Football match is older than `max_age_days`, and
+auto-selection drops them when their coverage of the tested seasons falls. Nothing crashes. Keeping them alive
+needs another source of team stats (ESPN's scraper has shots/possession for some leagues).
+
+Tests: `tests/test_af_data.py` (point in time, stale/blank cases, absences unknown without lists, lineup vs usual
+XI, per-market selection and report-only, split-club merge and its same-season guard, coverage counts, route).
+
 ### Pattern finder: the models learning from their own mistakes (2026-12-04)
 Owner's request: "make the ML models self improve over time by making a model which goes through all the matches and
 finds patterns". Built end to end; **Patterns** page (Analysis section) and a new step on Live analysis.
@@ -1001,7 +1103,7 @@ Python 3.12 (`.venv`), FastAPI + uvicorn, SQLAlchemy 2 (async with asyncpg; psyc
 4. For Stake: Chrome with the **SportsAnalyzer Stake Helper** extension loaded from `extension/` and a logged-in stake.com tab.
 
 ### Dashboard pages
-Live analysis (animated walk-through of the analysis of every Stake-linked match, incl. the patterns that apply) · Bet slips (how each strategy narrows Stake down to its slip, why each leg, why not the near-misses, slips made) · Patterns (what the pattern finder found, confirmed and adopted, with the held-out numbers) · Players (impact ratings, squads, best XI) · Team news (7-day mood, scored headlines, injuries) · Training (start/stop runs, live loss curve per season fold, global-vs-league table, backtest scores) · Data sources (collector switches, budgets, quota meters, queue) · Overview (top row: live Stake balance, money on Stake now with payout if all win, bets sent by the system today versus caps, strategies on; System card: helper, execution, learned requests, automation, predictions, scraper; In-play payout card; strategy controls: on/off, paper/approve/auto, reinvest %, settings incl. confidence band and multi legs) · Bet ledger (each leg's result) · Results (legs won/lost by model, strategy, market, league, price; the selected-pick correction) · Matches (model probabilities vs prices) · Stake (helper, balance, switches, learned requests, approvals, Your Stake bets + cash-out, outcomes) · Models (backtest metrics, calibration, simulated bets) · Data sources · Scraper (runs, live log, items) · Identity review. Pages marked P2–P4 in the sidebar are not built yet.
+Live analysis (animated walk-through of the analysis of every Stake-linked match, incl. the patterns that apply) · Bet slips (how each strategy narrows Stake down to its slip, why each leg, why not the near-misses, slips made) · Patterns (what the pattern finder found, confirmed and adopted, with the held-out numbers) · Players (impact ratings, squads, best XI) · Team news (7-day mood, scored headlines, injuries) · Training (start/stop runs, live loss curve per season fold, global-vs-league table, backtest scores, which data helped per market) · Data sources (collector switches, budgets, quota meters, queue) · What API-Football has collected (`/sources/api-football`: league × season coverage, identity checks) · Overview (top row: live Stake balance, money on Stake now with payout if all win, bets sent by the system today versus caps, strategies on; System card: helper, execution, learned requests, automation, predictions, scraper; In-play payout card; strategy controls: on/off, paper/approve/auto, reinvest %, settings incl. confidence band and multi legs) · Bet ledger (each leg's result) · Results (legs won/lost by model, strategy, market, league, price; the selected-pick correction) · Matches (model probabilities vs prices) · Stake (helper, balance, switches, learned requests, approvals, Your Stake bets + cash-out, outcomes) · Models (backtest metrics, calibration, simulated bets) · Data sources · Scraper (runs, live log, items) · Identity review. Pages marked P2–P4 in the sidebar are not built yet.
 
 ---
 

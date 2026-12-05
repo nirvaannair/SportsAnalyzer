@@ -312,6 +312,26 @@ export type CollectorProvider = {
   health?: { state: 'off' | 'working' | 'idle' | 'paused' | 'failing' | 'stalled'; text: string }
 }
 export type CollectorLoop = { started_at: string | null; last_pass_at: string | null; last_error: string | null; last_error_at: string | null }
+export type AfCoverageSeason = {
+  league: string; season: number; label: string
+  fixtures?: number; finished?: number; mapped?: number; team_stats?: number; xg?: number; players?: number
+  ratings?: number; lineups?: number; player_rows?: number; injury_entries?: number; injury_fixtures?: number
+  ours_finished?: number; ours_with_fixture?: number
+  provider?: { team_stats: boolean; player_stats: boolean; lineups: boolean; injuries: boolean }
+  clubs?: { clubs: number; coaches: number; squads: number; transfers: number }
+}
+export type AfCoverage = {
+  checked_at: string
+  leagues: { code: string; name: string; tier: number }[]
+  seasons: AfCoverageSeason[]
+  totals: { player_rows: number; players: number; answers: number; sidelined: number; squad_players: number }
+  issues: {
+    unmapped_teams: { id: number; name: string; leagues: string; matches: number; first: string; last: string }[]
+    provider_teams_not_mapped: { provider_entity_id: string; provider_label: string; status: string; seen_in: string | null }[]
+    split_teams: { drop_id: number; keep_id: number; votes: number; drop_name: string; keep_name: string }[]
+    matches_mapped_twice: number; teams_mapped_twice: number
+  }
+}
 export type Collector = { enabled: boolean; providers: CollectorProvider[]; loop?: CollectorLoop }
 export type ScraperJob = { job: string; label: string; every_minutes: number; last_at: string | null; status: string | null
   items: number | null; refused: number; state: 'off' | 'ok' | 'running' | 'late' | 'failed'; text: string }
@@ -381,7 +401,9 @@ export type TrainingRun = {
   results: {
     data?: { matches: number; training_rows: number; features: number; upcoming: number }
     ml_ensemble?: { variants: Record<string, TrainingScore> }
-    feature_selection?: { baseline: number; first_season: number; min_coverage?: number; groups: Record<string, { logloss: number | null; gain: number | null; kept: boolean; coverage?: number; why?: string }> }
+    feature_selection?: { baseline: number; first_season: number; min_coverage?: number; markets?: string[]; baseline_markets?: Record<string, number>
+      groups: Record<string, { logloss: number | null; gain: number | null; kept: boolean; coverage?: number; why?: string; report_only?: boolean
+        markets?: Record<string, { logloss: number; gain: number }> }> }
   } & Record<string, {
     variants?: Record<string, TrainingScore>
     leagues?: Record<string, TrainingLeague>
@@ -629,6 +651,7 @@ export const api = {
   setCollector: (body: { enabled?: boolean; providers?: Record<string, { enabled?: boolean; daily_budget?: number }> }) =>
     patch<Collector>('/api/collector', body),
   retryCollector: (name: string) => post(`/api/collector/providers/${name}/retry-failed`),
+  afCoverage: (fresh = false) => request<AfCoverage>(`/api/collector/api-football/coverage${fresh ? '?fresh=true' : ''}`),
   players: (params: { league?: string; team_id?: number; q?: string; season?: string; min_minutes?: number; current?: boolean; scope?: string }) => {
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]))
     return request<{ total: number; players: PlayerRow[]; rated_players: number; seasons: string[]; season: string | null; min_minutes: number }>(`/api/players?${qs}`)
