@@ -164,7 +164,8 @@ pub fn latest(db: &mut Client, f: &Filter, limit: i64) -> Result<Vec<Event>> {
     let sql = format!("SELECT {COLUMNS} FROM log_events WHERE {clause} ORDER BY id DESC LIMIT ${}", params.len());
     let refs: Vec<&(dyn ToSql + Sync)> = params.iter().map(|p| p.as_ref()).collect();
     let mut events: Vec<Event> = db.query(&sql, &refs)?.iter().map(from_row).collect();
-    events.reverse();
+    // in time order: events that waited in the spool file arrive with a later id than their time says
+    events.sort_by_key(|e| (e.at, e.id));
     Ok(events)
 }
 

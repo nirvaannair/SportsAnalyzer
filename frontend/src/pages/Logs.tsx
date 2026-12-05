@@ -124,8 +124,8 @@ function HealthStrip({ onComponent }: { onComponent: (c: string) => void }) {
               <li key={c.component}>
                 <button type="button" onClick={() => onComponent(c.component)} className="flex w-full items-center gap-3 px-5 py-2 text-left text-sm hover:bg-zinc-50 dark:hover:bg-zinc-800/50">
                   <span className="w-24 shrink-0 font-mono text-xs">{c.component}</span>
-                  <span className="tabular w-20 shrink-0">{c.errors ? <Badge tone="bad">{c.errors} errors</Badge> : <span className="text-xs text-zinc-400">0 errors</span>}</span>
-                  <span className="tabular w-24 shrink-0">{c.warnings ? <Badge tone="warn">{c.warnings} warnings</Badge> : null}</span>
+                  <span className="tabular w-20 shrink-0">{c.errors ? <Badge tone="bad">{c.errors} error{c.errors > 1 ? 's' : ''}</Badge> : <span className="text-xs text-zinc-400">0 errors</span>}</span>
+                  <span className="tabular w-24 shrink-0">{c.warnings ? <Badge tone="warn">{c.warnings} warning{c.warnings > 1 ? 's' : ''}</Badge> : null}</span>
                   <span className="min-w-0 flex-1 truncate text-xs text-zinc-500" title={c.last_error ?? ''}>
                     {c.last_error ? `${ago(c.last_error_at)}: ${c.last_error}` : `${c.events} events`}
                   </span>

@@ -90,7 +90,7 @@ async def helper_event(body: HelperEvent) -> dict[str, bool]:
 
 def window_command() -> list[str]:
     """The log window: salog in its own PowerShell console (salog.ps1 builds it first if needed)."""
-    return ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-File",
+    return ["powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-File",
             str(PROJECT_ROOT / "salog.ps1"), "-Window", *str(cfg("logs.window.command")).split()]
 
 

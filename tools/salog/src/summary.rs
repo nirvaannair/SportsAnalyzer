@@ -213,10 +213,10 @@ pub fn run(db: &mut Client, settings: &Settings, root: &Path) -> Result<()> {
         problems.push(Problem {
             level: "warning",
             what: "helper".into(),
-            detail: format!(
-                "Execution is on but the Stake helper hasn't called in {}.",
-                helper_seen.map(|t| ago(minutes(now, t))).unwrap_or_else(|| "yet".into())
-            ),
+            detail: match helper_seen {
+                Some(t) => format!("Execution is on but the Stake helper last called in {}.", ago(minutes(now, t))),
+                None => "Execution is on but the Stake helper hasn't called in yet.".into(),
+            },
         });
     }
     let waiting = events::spooled(&root.join(settings.str("logs.spool_file")?)).len();

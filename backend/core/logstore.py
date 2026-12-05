@@ -85,8 +85,12 @@ async def components(session: AsyncSession) -> list[str]:
     return [r[0] for r in rows]
 
 
-def _ago(when: datetime | None, now: datetime) -> float | None:
-    return None if when is None else round((now - when).total_seconds() / 60, 1)
+def _ago_text(when: datetime, now: datetime) -> str:
+    """"45 min", "5 h", "3 d" (like salog)."""
+    minutes = (now - when).total_seconds() / 60
+    if minutes < 120:
+        return f"{minutes:.0f} min"
+    return f"{minutes / 60:.0f} h" if minutes < 48 * 60 else f"{minutes / 1440:.0f} d"
 
 
 async def summary(session: AsyncSession, now: datetime | None = None) -> dict[str, Any]:
@@ -125,7 +129,7 @@ async def summary(session: AsyncSession, now: datetime | None = None) -> dict[st
                          "detail": "No automation cycle recorded yet (the API may be off)."})
     elif now - last_cycle > timedelta(minutes=stall):
         problems.append({"level": "error", "what": "automation",
-                         "detail": f"No automation cycle for {_ago(last_cycle, now):.0f} min "
+                         "detail": f"No automation cycle for {_ago_text(last_cycle, now)} "
                                    f"(expected every {cfg('automation.cycle_minutes')} min)."})
     for step in steps:
         if step["step"] != "cycle" and step["last_failed"] and (not step["last_ok"]
@@ -145,7 +149,7 @@ async def summary(session: AsyncSession, now: datetime | None = None) -> dict[st
         ORDER BY id"""), {"before": now - timedelta(minutes=cfg("logs.order_stuck_minutes"))})).all()
     for row in stuck:
         problems.append({"level": "warning", "what": "stake", "order_id": row.id,
-                         "detail": f"Stake order #{row.id} approved {_ago(row.approved_at, now):.0f} min ago "
+                         "detail": f"Stake order #{row.id} approved {_ago_text(row.approved_at, now)} ago "
                                    "but not sent (is Execution on and the helper connected?)."})
     settings = dict((await session.execute(text(
         "SELECT key, value FROM app_settings WHERE key IN ('stake_helper', 'stake_execution_enabled')"))).all())
@@ -154,8 +158,9 @@ async def summary(session: AsyncSession, now: datetime | None = None) -> dict[st
         last_seen = datetime.fromisoformat(seen) if seen else None
         if last_seen is None or now - last_seen > timedelta(minutes=cfg("logs.helper_silent_minutes")):
             problems.append({"level": "warning", "what": "helper",
-                             "detail": "Execution is on but the Stake helper hasn't called in "
-                                       + (f"for {_ago(last_seen, now):.0f} min." if last_seen else "yet.")})
+                             "detail": "Execution is on but the Stake helper "
+                                       + (f"last called in {_ago_text(last_seen, now)} ago." if last_seen
+                                          else "hasn't called in yet.")})
     spool = eventlog.spool_path()
     if spool.exists() and spool.stat().st_size:
         problems.append({"level": "info", "what": "logs",

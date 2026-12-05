@@ -291,7 +291,7 @@ if (-not $s.open_log_window) {
     Done "already open"
 } else {
     $view = @(-split $s.log_window.command)
-    Start-Process powershell -ArgumentList (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-File',
+    Start-Process powershell -ArgumentList (@('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-File',
         (Join-Path $root 'salog.ps1'), '-Window') + $view)
     Done "opened '$($s.log_window.title)' (first time: it builds the log tool, about a minute)"
 }
