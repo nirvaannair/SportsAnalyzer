@@ -8,15 +8,26 @@ A personal, locally run football analytics and betting system. It pulls in data 
 
 ## Easy guide: turning SportsAnalyzer on and off
 
-**One click (after the one-time setup below):** double-click **SportsAnalyzer** on your desktop
-(or `Start SportsAnalyzer.cmd` in this folder). It:
-1. starts **Docker Desktop** if it isn't running (Docker runs the database);
-2. starts the **database** and applies any database updates;
-3. starts the **API server** in a minimised window called *SportsAnalyzer API*;
-4. starts the **dashboard** in a minimised window called *SportsAnalyzer dashboard*;
-5. opens **http://localhost:5173** in your browser.
-Anything already running is left alone, so it is safe to click twice. To stop: **Stop SportsAnalyzer** on the
-desktop (or `Stop SportsAnalyzer.cmd`). The database keeps running in Docker; that's fine.
+**One shortcut does everything (since 2026-12-05):** double-click **SportsAnalyzer** on your desktop
+(or `Start SportsAnalyzer.cmd` in this folder). On a fresh start it:
+1. **updates to the newest version** from GitHub (only fast-forwards, and only when this folder is on `main` with
+   no files changed by hand; without a network it starts the version that is here);
+2. **reinstalls Python / dashboard packages** whose lists changed since the last start (the first start after this
+   change does both once, 1–2 minutes);
+3. starts **Docker Desktop** if it isn't running (Docker runs the database);
+4. starts the **database** and applies any database updates;
+5. starts the **API server** in a minimised window called *SportsAnalyzer API* (automation, collector, scraper,
+   predictions, strategies, training);
+6. starts the **dashboard** in a minimised window called *SportsAnalyzer dashboard* and opens
+   **http://localhost:5173**;
+7. waits up to 75 s for the **Stake helper** to check in; if no Stake tab does, it opens Stake in Chrome (log in
+   there if asked).
+
+**Clicked while the app is running**, the same shortcut asks: **Enter** = open the dashboard (also after 15 s
+without a key), **R** = restart with the newest version, **S** = stop everything. If a training run is going it
+says so first (stopping ends it; the app starts it again by itself later). The database keeps running in Docker
+after a stop; that's fine. `Stop SportsAnalyzer.cmd` in this folder still works too. Switches and waits:
+`[startup]` in `config/settings.toml` (`update_on_start`, `open_stake`, `menu_seconds`, `helper_wait_seconds`).
 
 **What each piece is**
 | Piece | What it does | If it's off |
@@ -30,14 +41,14 @@ desktop (or `Stop SportsAnalyzer.cmd`). The database keeps running in Docker; th
 then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .venv`,
 `.venv\Scripts\python -m pip install -e ".[dev]" xgboost`,
 `.venv\Scripts\python -m pip install torch==2.15.0+cu132 --index-url https://download.pytorch.org/whl/cu132`,
-`npm --prefix frontend install`, and once: `powershell -ExecutionPolicy Bypass -File scripts\create-desktop-shortcut.ps1`.
+`npm --prefix frontend install`, and once: `powershell -ExecutionPolicy Bypass -File scripts\create-desktop-shortcut.ps1`
+(puts the one **SportsAnalyzer** shortcut on the desktop and removes the older Start/Stop shortcuts it made).
 
-**Updating to the newest version:** after a pull request is merged on GitHub, open PowerShell in this folder and run
-`git pull`, then click Stop and Start.
+**Updating to the newest version:** click the shortcut and press **R** (or, when the app is off, just click it).
 
 ---
 
-## Project handover (last updated 2026-12-05, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-05, one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -112,6 +123,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **Bet slips page**: animated funnel from the Stake fixtures captured to each strategy's legs, why each leg was picked, why near-misses weren't; SRL games excluded explicitly; La Liga 2 linking fixed | ✅ (2026-12-04) | `backend/slips.py`, `backend/api/routes_slips.py`, `frontend/src/pages/BetSlips.tsx` |
 | football-data.org match lists: fast final scores + Champions League "European games" input group | ✅ (2026-12-04) | `backend/collector/fdorg_matches.py` |
 | **API-Football Pro** (until 2027-01-04): every season since 2015/16, batched match details (xG, player ratings and stats, lineups), coach histories, hourly current fixtures, final scores | ✅ back-fill **finished 2026-12-05** (3,854 requests, 0 waiting); new input groups "Player ratings" and "Coach" | `backend/collector/af_details.py`, `backend/models/extra_inputs.py` |
+| **One desktop shortcut** (owner, 2026-12-05): starts everything, updates to the newest `main` and its packages on a fresh start, opens Stake in Chrome when the helper isn't connected; clicked while running = open / restart / stop | ✅ | `start.ps1`, `scripts/create-desktop-shortcut.ps1`, `[startup]` |
 | **What API-Football has collected** page (per league × season: linked fixtures, team stats, xG, player ratings, lineups, injuries, clubs; identity problems), data checked; split-club merge; new input groups **match stats form** (kept: best held-out gain), xG form, missing key players, announced lineup | ✅ (2026-12-05) | `backend/collector/af_coverage.py`, `backend/identity/team_merge.py`, `frontend/src/pages/ApiFootballData.tsx`, `backend/models/extra_inputs.py` |
 | ClubElo ratings (collector + "ClubElo ratings" input group) | ⏳ built, but api.clubelo.com didn't answer on 2026-12-04, and the input stays blank until its method is checked odds-free | `backend/collector/clubelo.py` |
 | **Pattern finder + corrector**: segments where the betting model is wrong, confirmed out of time, corrector adopted per market only when it wins on held-out seasons; Patterns page | ✅ (2026-12-04; BTTS corrected, 0 patterns confirmed yet) | `backend/models/patterns.py`, `backend/patterns.py`, Patterns page |

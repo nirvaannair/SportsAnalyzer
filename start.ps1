@@ -1,9 +1,12 @@
 # Start everything SportsAnalyzer needs, then open the dashboard.
-#   Double-click "Start SportsAnalyzer.cmd" (or the desktop shortcut) to run this.
-# Safe to run again: anything already running is left alone.
-# Waits and ports come from [startup] in config/settings.toml.
+#   Double-click the desktop shortcut "SportsAnalyzer" (or "Start SportsAnalyzer.cmd") to run this.
+# On a fresh start it first updates to the newest version (git, clean main checkout only) and reinstalls
+# packages whose lists changed. If the app is already running, it asks: open the dashboard, restart with the
+# newest version, or stop everything - so one shortcut does it all.
+# Waits, ports and switches come from [startup] in config/settings.toml.
 # -Unattended (used by the log-on task): no prompts, longer Docker wait, retries, log in data/logs.
-param([switch]$Unattended, [int]$Attempt = 1)
+# -NoMenu: if already running, just open the dashboard (no question).
+param([switch]$Unattended, [int]$Attempt = 1, [switch]$NoMenu)
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -55,9 +58,12 @@ if (-not (Test-Path (Join-Path $root 'frontend\node_modules'))) {
 }
 
 # Settings (single source: config/settings.toml + your Settings-page changes)
-$json = & (Join-Path $venv 'python.exe') -c "import json; from backend.core.settings import cfg; print(json.dumps(cfg('startup')))"
-if ($LASTEXITCODE -ne 0) { Fail "Could not read config/settings.toml (see the error above)." }
-$s = $json | ConvertFrom-Json
+function ReadSettings {
+    $json = & (Join-Path $venv 'python.exe') -c "import json; from backend.core.settings import cfg; print(json.dumps(cfg('startup')))"
+    if ($LASTEXITCODE -ne 0) { Fail "Could not read config/settings.toml (see the error above)." }
+    return ($json | ConvertFrom-Json)
+}
+$s = ReadSettings
 $apiPort = [int]$s.api_port
 $webPort = [int]$s.dashboard_port
 $dockerWait = if ($Unattended) { $s.autostart_docker_wait_seconds } else { $s.docker_wait_seconds }
@@ -74,10 +80,106 @@ function WaitFor([scriptblock]$ready, [int]$seconds) {
     return (& $ready)
 }
 
+# The app's own answers (status of the Stake helper, training runs); $null when the API doesn't answer.
+function Api($path) {
+    try { Invoke-RestMethod -UseBasicParsing -TimeoutSec 10 "http://127.0.0.1:$apiPort$path" } catch { $null }
+}
+
+# A key press within $seconds (upper case), or '' when the time runs out.
+function ReadKey([int]$seconds) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    try {
+        while ((Get-Date) -lt $deadline) {
+            if ([Console]::KeyAvailable) { return ([string][Console]::ReadKey($true).KeyChar).ToUpper() }
+            Start-Sleep -Milliseconds 200
+        }
+    } catch { }  # no console to read keys from (started by another program): take the default
+    return ''
+}
+
+# Newest version from GitHub: fast-forward only, and only on a clean checkout of the update branch, so local
+# work is never touched. Never fatal: without a network the app starts as it is.
+function UpdateCode {
+    Step "Updating to the newest version"
+    if (-not $s.update_on_start) { Done "switched off (startup.update_on_start)"; return }
+    if (-not (Quiet 'git --version')) { Done "git not found: starting the version that is here"; return }
+    $branch = (cmd /c "git rev-parse --abbrev-ref HEAD 2>nul" | Out-String).Trim()
+    $dirty = (cmd /c "git status --porcelain --untracked-files=no 2>nul" | Out-String).Trim()
+    if ($branch -ne $s.update_branch) { Done "on branch '$branch', not '$($s.update_branch)': not updating"; return }
+    if ($dirty) { Done "files changed by hand here: not updating (commit or undo them first)"; return }
+    $before = (cmd /c "git rev-parse HEAD 2>nul" | Out-String).Trim()
+    if (-not (Run { git pull --ff-only --quiet origin $s.update_branch })) {
+        Write-Host "  Could not update (no network?). Starting the version that is here." -ForegroundColor Yellow
+        return
+    }
+    $after = (cmd /c "git rev-parse HEAD 2>nul" | Out-String).Trim()
+    if ($before -eq $after) { Done "already the newest" } else { Done "updated $($before.Substring(0, 7)) -> $($after.Substring(0, 7))" }
+}
+
+# Reinstall packages when their list changed since the last start (after an update). Stamps live in
+# startup.stamp_dir; with no stamp yet, the packages are (re)installed once.
+function Stamp($name) { Join-Path (Join-Path $root $s.stamp_dir) "$name.sha256" }
+function Changed($file, $name) {
+    $hash = (Get-FileHash (Join-Path $root $file) -Algorithm SHA256).Hash
+    $old = if (Test-Path (Stamp $name)) { (Get-Content (Stamp $name) -Raw).Trim() } else { '' }
+    return @{ changed = ($hash -ne $old); hash = $hash }
+}
+function SaveStamp($name, $hash) {
+    New-Item -ItemType Directory -Force (Split-Path (Stamp $name)) | Out-Null
+    Set-Content -Path (Stamp $name) -Value $hash -Encoding ascii
+}
+function UpdatePackages {
+    Step "Packages"
+    $py = Changed 'pyproject.toml' 'python'
+    if ($py.changed) {
+        Write-Host "  Python package list changed: installing..."
+        if (-not (Run { & (Join-Path $venv 'python.exe') -m pip install --quiet --disable-pip-version-check -e $root })) {
+            Fail "Installing the Python packages failed (see above)."
+        }
+        SaveStamp 'python' $py.hash
+    }
+    $web = Changed 'frontend\package-lock.json' 'dashboard'
+    if ($web.changed -and -not (Listening $webPort)) {
+        Write-Host "  Dashboard package list changed: installing..."
+        if (-not (Run { npm.cmd --prefix frontend ci --no-audit --no-fund })) { Fail "Installing the dashboard packages failed (see above)." }
+        SaveStamp 'dashboard' $web.hash
+    }
+    Done "up to date"
+}
+
 function StartDashboard($style) {
     $web = "`$host.UI.RawUI.WindowTitle = 'SportsAnalyzer dashboard'; Set-Location '$root'; `$env:SA_DASHBOARD_PORT = '$webPort'; `$env:SA_API_PORT = '$apiPort'; npm.cmd --prefix frontend run dev"
     # npm.cmd, not npm: Windows PowerShell may refuse the unsigned npm.ps1 (execution policy AllSigned).
     Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-Command', $web -WindowStyle $style
+}
+
+# Already running? One shortcut does it all: open, restart with the newest version, or stop.
+if ((Listening $apiPort) -and -not $Unattended -and -not $NoMenu) {
+    Step "SportsAnalyzer is already running"
+    $active = @(Api '/api/training/runs?limit=5') | Where-Object { $_ -and $_.status -in @('running', 'queued') }
+    if ($active) {
+        Write-Host "  Training run #$($active[0].id) is in progress: restarting or stopping now ends it (it is started again later by itself)." -ForegroundColor Yellow
+    }
+    Write-Host "  [Enter] open the dashboard   [R] restart with the newest version   [S] stop everything"
+    Write-Host "  (opens the dashboard by itself after $($s.menu_seconds) seconds)" -ForegroundColor DarkGray
+    $key = ReadKey $s.menu_seconds
+    if ($key -eq 'S') {
+        & (Join-Path $root 'stop.ps1')
+        exit 0
+    }
+    if ($key -ne 'R') {
+        Start-Process "http://localhost:$webPort"
+        Done "dashboard opened"
+        exit 0
+    }
+    & (Join-Path $root 'stop.ps1')
+}
+
+# 0b. Fresh start: newest version and its packages first (a running app keeps the version it started with)
+if (-not (Listening $apiPort)) {
+    UpdateCode
+    $s = ReadSettings  # the update may have changed settings
+    UpdatePackages
 }
 
 # 1. Docker Desktop (runs the database)
@@ -139,8 +241,34 @@ while (-not (WaitFor { Listening $webPort } $s.services_wait_seconds)) {
 Done "ready"
 
 Start-Process "http://localhost:$webPort"
+
+# 7. Stake: the helper (Chrome extension) needs a logged-in stake.com tab in Chrome. Give an open tab time to
+# check in (Chrome runs background timers about once a minute); if none does, open Stake in Chrome.
+Step "Stake helper"
+if (-not $s.open_stake) {
+    Done "not checked (startup.open_stake is off)"
+} else {
+    $connected = WaitFor { $status = Api '/api/stake/status'; [bool]($status -and $status.helper.connected) } $s.helper_wait_seconds
+    if ($connected) {
+        Done "connected"
+    } else {
+        $chrome = @(
+            (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe' -ErrorAction SilentlyContinue).'(default)',
+            (Get-ItemProperty 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe' -ErrorAction SilentlyContinue).'(default)',
+            (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe')
+        ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+        if ($chrome) {
+            Start-Process $chrome $s.stake_url
+            Done "not connected yet: opened Stake in Chrome (log in there if asked; the helper connects within a minute)"
+        } else {
+            Write-Host "  Chrome not found: open stake.com in Chrome with the SportsAnalyzer Stake Helper extension." -ForegroundColor Yellow
+        }
+    }
+}
+
 Write-Host "`nAll running. The dashboard is open in your browser." -ForegroundColor Green
-Write-Host "For Stake: open Chrome with the SportsAnalyzer Stake Helper extension and a logged-in stake.com tab."
-Write-Host "To stop everything: double-click 'Stop SportsAnalyzer'."
+Write-Host "To stop or restart: double-click the SportsAnalyzer shortcut again."
 EndLog
 Start-Sleep -Seconds $s.close_after_seconds
