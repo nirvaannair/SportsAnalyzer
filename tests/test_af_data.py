@@ -110,6 +110,8 @@ def test_missing_key_player_counts_with_quality_and_unknown_without_lists() -> N
     blank = extra_features(other, {"af_players": players, "af_missing": missing.iloc[:0]}).set_index("match_id")
     assert blank[[f"home_{f}" for f in AF_ABSENCE_FEATURES]].isna().all().all()
     assert injury_covered(matches, missing) == {1, 2, 3, 4}
+    # Matches after the last listed fixture (no lists any more, e.g. the free plan): unknown.
+    assert injury_covered(matches, missing.assign(match_id=2)) == {1, 2}
 
 
 def test_announced_lineup_compares_with_the_usual_xi() -> None:

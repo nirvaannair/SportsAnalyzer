@@ -409,13 +409,14 @@ def _af_form_features(matches: pd.DataFrame, stats: pd.DataFrame) -> pd.DataFram
 
 
 def injury_covered(matches: pd.DataFrame, *lists: pd.DataFrame) -> set[int]:
-    """Matches in league seasons where API-Football's injury lists name at least one player."""
+    """Matches in league seasons where API-Football's injury lists name at least one player, up to the date of
+    the last listed fixture (later matches, e.g. after the Pro plan ends, have no lists: unknown, not zero)."""
     listed = set().union(*(set(f["match_id"].astype(int)) for f in lists if f is not None and not f.empty))
     if not listed:
         return set()
-    seasons = matches.loc[matches["match_id"].isin(listed), ["league", "season"]].drop_duplicates()
-    inside = matches.merge(seasons, on=["league", "season"])
-    return set(inside["match_id"].astype(int))
+    last = matches.loc[matches["match_id"].isin(listed)].groupby(["league", "season"], as_index=False)["date"].max()
+    inside = matches.merge(last.rename(columns={"date": "last_listed"}), on=["league", "season"])
+    return set(inside.loc[inside["date"] <= inside["last_listed"], "match_id"].astype(int))
 
 
 def extra_features(matches: pd.DataFrame, inputs: dict[str, pd.DataFrame]) -> pd.DataFrame:
