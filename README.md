@@ -57,7 +57,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-05, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-05, health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -146,6 +146,46 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **A chain keeps its own mode** (owner, 2026-12-05: "follow through on all bet slips for what they are"): a won slip's winnings roll on in **that slip's** mode, not the strategy's current one. Real (Stake) slips placed before a switch to paper continue as real slips (same auto/approve), and paper wins stay paper after a switch to real; new chains use the strategy's mode. A real win rolls on only once Stake has reported its payout (`stake_result`), so the next stake is what Stake actually paid. The next real slip needs Stake execution on; since the owner removed the per-bet limit (2026-12-05) the whole real win rolls on, capped by the Stake wallet and the strategy's max stake. The Bet slips page and Autopilot say when a slip rolls on in another mode | ✅ | `chain_waiting`, `chain_awaiting_stake`, `slip_mode` in `backend/strategies/engine.py`, `_what_happens` in `backend/slips.py`, `tests/test_chain_modes.py` |
 | **One log for the whole app** (owner, 2026-12-04/05: find what went wrong without asking anyone): every event from every process in the `log_events` table; Logs page with filters and a health strip; **salog** (Rust) in a normal terminal window, opened by start-up and by the Logs page | ✅ (2026-12-05) | `backend/core/eventlog.py`, `logstore.py`, `backend/api/routes_logs.py`, `frontend/src/pages/Logs.tsx`, `tools/salog/`, `salog.ps1`, `[logs]` |
 | **Settings re-read safely**: a running process keeps its last good settings when `config/settings.toml` is missing or half-written for a moment (git pull, editor save); training run #8 crashed on that on 2026-12-04 | ✅ | `settings()` in `backend/core/settings.py`, `tests/test_self_healing.py` |
+| **Stake helper updates itself** (v0.1.8, 2026-12-05): every heartbeat answer carries the version in `extension/manifest.json`; an older helper reloads the extension (Chrome re-reads the unpacked folder, which is `SportsAnalyzer\extension`) and then its Stake tab, once per version per `stake.helper_update_retry_minutes`. The Stake page says when a newer helper is waiting. Helpers before 0.1.8 can't do this: **reload once by hand** (`chrome://extensions` → SportsAnalyzer Stake Helper → reload, or restart Chrome) | ✅ | `selfUpdate` in `extension/content.js`, `helper_latest_version` in `backend/api/routes_stake.py`, `[stake]` helper_* settings, `tests/test_helper_self_update.py` |
+
+### Health check (2026-12-05): every page, every API route, every error
+Done before closing all old Claude sessions so the next one starts clean. **Sessions:** all 14 other sessions had
+finished: no open pull requests, no unmerged branches, no uncommitted work in any of the 16 worktrees, no stashes.
+**Desktop shortcut:** `SportsAnalyzer.lnk` → `Start SportsAnalyzer.cmd` → `start.ps1` (current; updates itself to the
+newest `main` on a fresh start). **Chrome extension:** Chrome loads it unpacked from `SportsAnalyzer\extension`; it was
+running v0.1.6 while the folder had v0.1.7, which is why the helper now updates itself (above).
+
+**Dashboard pages (22), each opened in a browser with the app running:** Overview, Live analysis, Bet slips,
+Autopilot, Data sources, What API-Football has collected, Matches, Value bets, Models, Forward test, Patterns,
+Training, Players, Team news, Settings, Scraper, Stake, Bet ledger, Results, Identity review, Logs, and `/strategies`
+(redirects to Overview). **All load, with no browser console errors and no failed API calls.** What they show that
+looks like an error is history, not a fault: three old Stake orders marked Failed (#5 on 25 Nov "outcome
+unavailable"; #7 and #8 on 2 Dec, fixed since), training runs #7 and #8 failed on 4 Dec (fixed: settings re-read
+safely, self-healing), and scraper run #164 (espn_matches) failed because the app was stopped while it ran.
+
+**API (93 routes: 61 GET, 28 POST, 4 PATCH):** every GET route was called once against the running app; all answer
+200, except two that answer as designed: `/api/matches` without `league` and `season` (422: both are required) and
+`/api/stake/helper/token` without the `X-Requested-By: sportsanalyzer` header (403). POST/PATCH routes change things
+(bets, switches, runs), so they were not called; the test suite (855 tests) covers them.
+
+**Open problems found (most important first):**
+1. **Bet slips is slow, and slows everything while it runs:** `GET /api/slips` takes 11–13 s on every call (it runs
+   the full plan, with a trace, for all 11 strategies, each checking 5 models). Part of that work runs on the API's
+   event loop, so other requests made at the same time wait 3–5 s (seen on Overview and the API-Football page).
+   Fix: share the per-model predictions and the pick correction across strategies within one request, and run the
+   heavy part in a worker thread.
+2. **Pattern run #4 failed** (05:56 UTC, after training run #10): `TypeError: Invalid value '[…]' for dtype
+   'float32'` (pandas, an array assigned where one number was expected). Run #5 on the next training run worked, so
+   it doesn't happen every time; no traceback was kept (it predates the log system). The next failure will have a full
+   traceback on the Logs page.
+3. **ClubElo still fails** (connection refused, also from outside: their service is down). Nothing to fix on our side;
+   the collector keeps retrying.
+4. **The Odds API** spends its daily share of the 500 free monthly credits early; the rest of the queue waits for the
+   next day (by design: `daily_budget`).
+5. **API stopped answering 40 s after start-up** (18:09, a client dropped mid-accept, WinError 64) and **the dashboard
+   server died** at the same time: fixed the same day (API keeps listening; both restart themselves; see above).
+6. `tests/test_eventlog.py` timing tests failed once each under full-suite load, and pass on their own (flaky, not
+   broken).
 
 ### Known issues / gaps
 - **Moved kick-offs** (2026-12-04): the fixture sources we read days ahead keep old times when a league moves a match, and the real-money check then refused Stake's price ("Stake's kick-off time differs from ours"; 35 upcoming matches were stale). `af_details.apply_kickoffs` now takes the time from API-Football's hourly current fixture lists in every results cycle. After Pro ends (2027-01-04) the free plan has no current season, so this needs another source (ESPN's schedule) then.
@@ -1239,7 +1279,8 @@ placed from **your own logged-in Stake tab** by a small Chrome extension in `ext
 (install steps in `extension/README.md`). The dashboard's **Stake** page has the switches
 (Learn mode, Execution; both off by default) and the approval queue. The app enforces the
 limits in `.env` (`STAKE_MAX_BET`, `STAKE_TEST_BUDGET`, `STAKE_MAX_BETS_PER_DAY`, each optional) before any
-bet is handed to the helper.
+bet is handed to the helper. From v0.1.8 the helper updates itself when the folder has a newer version (it reloads
+the extension and its Stake tab); an older helper needs one reload in `chrome://extensions`.
 
 ### Data notes
 

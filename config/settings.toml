@@ -1789,6 +1789,14 @@ default_value = 0.05            # default chance per bet = (1 + this) / odds, i.
 # (.env wins). The per-bet, total and daily limits have no default: missing from .env = no limit (owner, 2026-12-05).
 default_approval_above = 1000
 
+# The Stake helper updates itself: each heartbeat answer carries the version in extension/manifest.json. A helper
+# that is older reloads the extension (Chrome re-reads the unpacked folder) and then its Stake tab after
+# helper_update_reload_seconds, so a new helper needs no click in chrome://extensions. It tries once per version
+# every helper_update_retry_minutes (if Chrome loads the extension from another folder, the version can't change).
+helper_self_update = true
+helper_update_reload_seconds = 3
+helper_update_retry_minutes = 60
+
 # Price refresh: every N minutes the helper re-sends Stake's own tournament request (learned in Learn
 # mode) for each league from your logged-in Stake tab, so strategies always have fresh Stake prices.
 # Read-only (prices); it never bets. groups = Stake market groups to fetch ("winner" = home/draw/away).

@@ -48,6 +48,10 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
         }
         case 'log': // a problem worth keeping in the app's log (Logs page / salog); never includes the token
           return reply({ ok: true, result: await call('/logs/helper', 'POST', message.payload, APP) });
+        case 'reload': // self-update (content.js): Chrome re-reads the extension folder; the Stake tab reloads after
+          reply({ ok: true });
+          setTimeout(() => chrome.runtime.reload());
+          return undefined;
         case 'token':
           return reply({ ok: true, result: await call('/helper/token') });
         default:

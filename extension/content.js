@@ -3,7 +3,7 @@
 // learned, and, ONLY if execution is switched on in the dashboard, asks for the next bet
 // you approved and places it from this tab, using this tab's own logged-in session.
 
-const VERSION = '0.1.7';
+const VERSION = '0.1.8';
 const MARK = '__sportsanalyzer__';
 const POLL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 30000; // a request that hangs (e.g. the app restarting) is given up after this
@@ -29,6 +29,31 @@ function report(kind, error, context) {
   if (reported[kind] === message) return;
   reported[kind] = message;
   send({ type: 'log', payload: { level: 'warning', message, context: context || null } });
+}
+
+// Self-update: every heartbeat answer says which helper version is on disk (extension/manifest.json). An older
+// helper asks the background to reload the extension (Chrome re-reads the unpacked folder), then reloads this tab so
+// the new version runs here: no click in chrome://extensions. One try per version per update_retry_minutes, so a
+// helper Chrome loads from some other folder (where the version can't change) keeps working instead of looping.
+function newer(a, b) {
+  const x = String(a).split('.').map(Number);
+  const y = String(b).split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i += 1) {
+    const d = (x[i] || 0) - (y[i] || 0);
+    if (d) return d > 0;
+  }
+  return false;
+}
+
+async function selfUpdate(flags) {
+  const latest = flags.latest_version;
+  if (!latest || !newer(latest, VERSION)) return false;
+  const { selfUpdate: tried = {} } = await chrome.storage.local.get('selfUpdate');
+  if (tried.to === latest && Date.now() - tried.at < flags.update_retry_minutes * 60000) return false;
+  await chrome.storage.local.set({ selfUpdate: { from: VERSION, to: latest, at: Date.now() } });
+  await send({ type: 'reload' });
+  setTimeout(() => location.reload(), flags.update_reload_seconds * 1000);
+  return true;
 }
 
 function cookie(name) {

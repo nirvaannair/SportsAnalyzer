@@ -126,6 +126,7 @@ export type ScraperTotals = {
 
 export type StakeStatus = {
   helper: { connected: boolean; last_seen?: string; host?: string; version?: string; token_source?: string;
+            latest_version?: string | null; outdated?: boolean;
             error?: string | null; hook?: { fetchSeen: number; xhrSeen: number; captured: number; unreadable: number } | null; balances?: { available: Record<string, number>; vault: Record<string, number> } | null }
   execution_enabled: boolean
   learn_mode: boolean
