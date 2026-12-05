@@ -260,15 +260,36 @@ async def ensure_simple_setup(session: AsyncSession) -> int:
     return changed
 
 
-async def chain_waiting(session: AsyncSession, strategy: Strategy) -> StrategyBet | None:
-    """The oldest won bet of this strategy whose return hasn't been put on a next slip yet (a next slip that
-    was voided, i.e. never placed, doesn't count)."""
+def _unrolled_wins(strategy: Strategy):
+    """Won bets of this strategy whose return hasn't been put on a next slip yet (a next slip that was voided,
+    i.e. never placed, doesn't count)."""
     child = aliased(StrategyBet)
-    return (await session.execute(
-        select(StrategyBet).where(
-            StrategyBet.strategy_id == strategy.id, StrategyBet.status == "won",
-            ~select(child.id).where(child.chain_from == StrategyBet.id, child.status != "void").exists())
+    return select(StrategyBet).where(
+        StrategyBet.strategy_id == strategy.id, StrategyBet.status == "won",
+        ~select(child.id).where(child.chain_from == StrategyBet.id, child.status != "void").exists())
+
+
+async def chain_waiting(session: AsyncSession, strategy: Strategy) -> StrategyBet | None:
+    """The oldest won bet of this strategy whose return is ready to roll on. A real (Stake) slip is ready only
+    once Stake's own result is in, so the next slip stakes what Stake actually paid (bet_results.sync puts
+    Stake's payout into its profit)."""
+    ready = StrategyBet.mode.not_in(REAL_MODES) | StrategyBet.stake_result.is_not(None)
+    return (await session.execute(_unrolled_wins(strategy).where(ready)
+                                  .order_by(StrategyBet.settled_at, StrategyBet.id).limit(1))).scalars().first()
+
+
+async def chain_awaiting_stake(session: AsyncSession, strategy: Strategy) -> StrategyBet | None:
+    """A real slip that won by the final scores but whose payout Stake hasn't reported yet."""
+    return (await session.execute(_unrolled_wins(strategy).where(
+        StrategyBet.mode.in_(REAL_MODES), StrategyBet.stake_result.is_(None))
         .order_by(StrategyBet.settled_at, StrategyBet.id).limit(1))).scalars().first()
+
+
+def slip_mode(strategy: Strategy, funded: StrategyBet | None) -> str:
+    """The mode a strategy's next slip is made in. A chain keeps the mode its slips were made in: winnings of a
+    real slip roll on with real money and a paper slip's with pretend money, whatever the strategy's mode is
+    now; the strategy's own mode applies to new chains."""
+    return funded.mode if funded is not None else strategy.mode
 
 
 async def ladder_stake(session: AsyncSession, strategy: Strategy) -> float:
@@ -446,7 +467,10 @@ async def plan(session: AsyncSession, strategy: Strategy,
 
     With `trace` (Bet slips page) every selection's fate is recorded (gather_candidates), and the result
     also carries `gathered`, the `pool` the bets were chosen from and the picks the very-sure rule removed."""
-    real = strategy.mode in REAL_MODES
+    # A won slip waiting to roll on funds the next slip (in that slip's own mode), else a new chain starts.
+    funded = await chain_waiting(session, strategy) if strategy.kind == "chain" else None
+    mode = slip_mode(strategy, funded)
+    real = mode in REAL_MODES
     limits = Limits.from_env()
     bank = await strategy_bankroll(session, strategy)
     today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -456,7 +480,7 @@ async def plan(session: AsyncSession, strategy: Strategy,
                 else await gather_candidates(session, strategy, real, trace=trace))
     candidates = gathered["candidates"]
     cap = min(strategy.max_stake, limits.max_bet) if real else strategy.max_stake
-    out: dict[str, Any] = {"real": real, "available": bank.available, "analysed": gathered["analysed"],
+    out: dict[str, Any] = {"real": real, "mode": mode, "available": bank.available, "analysed": gathered["analysed"],
                            "priced": gathered["priced"], "candidates": len(candidates), "bets": [], "notes": [],
                            "skipped": None}
     from backend.execution.bettable import describe
@@ -483,11 +507,17 @@ async def plan(session: AsyncSession, strategy: Strategy,
             out["not_sure"] = [c for c in before if c not in candidates]
     if trace is not None:
         out["pool"] = candidates
-    if strategy.kind == "chain":  # a won slip waiting to roll on funds the next slip, else a new chain starts
-        funded = await chain_waiting(session, strategy)
-        if funded is not None:
-            out["chain_from"] = funded.id
-            out["chain_stake"] = chain_next_stake(funded.stake, funded.profit or 0.0, strategy.reinvest_pct)
+    if funded is not None:
+        out["chain_from"] = funded.id
+        out["chain_stake"] = chain_next_stake(funded.stake, funded.profit or 0.0, strategy.reinvest_pct)
+        if mode != strategy.mode:
+            out["notes"].append(f"rolls on slip #{funded.id}'s winnings in that slip's own mode ({mode}: "
+                                f"{'real money on Stake' if real else 'pretend money'}), not the strategy's "
+                                f"current {strategy.mode} mode")
+    elif strategy.kind == "chain":
+        awaiting = await chain_awaiting_stake(session, strategy)
+        if awaiting is not None:
+            out["notes"].append(f"real slip #{awaiting.id} won: its winnings roll on once Stake reports the payout")
     ladder = strategy.kind == "compound"
     if ladder:
         if bank.open_stakes > 0:
@@ -559,6 +589,7 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
         return {"created": 0, "skipped": "disabled" if not strategy.enabled or strategy.archived else "paused"}
     planned = await plan(session, strategy)
     real, notes, created = planned["real"], list(planned["notes"]), 0
+    mode = planned["mode"]  # a chain keeps its own mode (slip_mode)
     if not planned["bets"] and not notes and not planned["candidates"]:
         notes.append("no selection passed its filters (value, price and chance limits)")
     sure = planned.get("sure_mode")
@@ -571,21 +602,22 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
             multi = item["multi"]
             legs = [_leg_json(c) for c in multi.legs]
             bet = StrategyBet(strategy_id=strategy.id, match_id=multi.legs[0].match_id, market="multi",
-                              selection=f"{len(legs)} legs", mode=strategy.mode, p_model=multi.p, price=multi.price,
+                              selection=f"{len(legs)} legs", mode=mode, p_model=multi.p, price=multi.price,
                               price_source="stake" if all(c.price_source == "stake" for c in multi.legs) else "mixed",
                               edge=round(multi.edge, 4), stake=stake, legs=legs, chain_from=planned.get("chain_from"))
             outcome_ids, first = [c.outcome_id for c in multi.legs], multi.legs[0].match_id
         else:
             c = item["single"]
             bet = StrategyBet(strategy_id=strategy.id, match_id=c.match_id, market=c.market, selection=c.selection,
-                              mode=strategy.mode, p_model=c.p, price=c.price, price_source=c.price_source,
+                              mode=mode, p_model=c.p, price=c.price, price_source=c.price_source,
                               edge=round(c.edge, 4), stake=stake, legs=[_leg_json(c)])
             outcome_ids, first = [c.outcome_id], c.match_id
         chosen = item["multi"] if "multi" in item else item["single"]
         decision = {"type": "multi" if "multi" in item else "single",
                     "legs": [_leg_json(c) for c in (chosen.legs if "multi" in item else [chosen])],
                     "price": round(chosen.price, 3), "p": round(chosen.p, 4), "edge": round(chosen.edge, 4),
-                    "stake": stake, "order_id": None, "result": "paper bet recorded"}
+                    "stake": stake, "mode": mode, "chain_from": planned.get("chain_from"), "order_id": None,
+                    "result": "paper bet recorded"}
         decisions.append(decision)
         if real:
             outcomes = [(await session.execute(select(StakeOutcome).where(
@@ -593,14 +625,14 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
             try:
                 order = await create_stake_order(session, outcomes if len(outcomes) > 1 else outcomes[0], stake,
                                                  source=f"strategy:{strategy.name}",
-                                                 auto_approve=strategy.mode == "auto", match_id=first)
+                                                 auto_approve=mode == "auto", match_id=first)
             except GuardrailError as exc:
                 notes.append(str(exc))
                 decision["result"] = f"blocked: {exc}"
                 continue
             bet.stake_order_id = order.id
             decision["order_id"] = order.id
-            decision["result"] = ("sent to the Stake helper queue" if strategy.mode == "auto"
+            decision["result"] = ("sent to the Stake helper queue" if mode == "auto"
                                   else "waiting for your approval on the Stake page")
         session.add(bet)
         created += 1
