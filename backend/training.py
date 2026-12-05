@@ -15,11 +15,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import os
 import subprocess
 import sys
 import time
-import traceback
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -36,6 +36,7 @@ from backend.scraping.db import engine
 MODEL_DIR = PROJECT_ROOT / "data" / "models"
 LOG_DIR = PROJECT_ROOT / "data" / "training"
 ACTIVE = ("queued", "running")
+log = logging.getLogger("sportsanalyzer.training")
 
 
 def log_path(run_id: int) -> Path:
@@ -124,7 +125,7 @@ class _Reporter:
     def stage(self, model: str, stage: str, message: str) -> None:
         self.state = {"model": model, "stage": stage, "message": message, "curve": []}
         self.key = None
-        print(f"[{model}] {message}", flush=True)
+        log.info("[%s] %s", model, message, extra={"context": {"model": model, "stage": stage}})
         self._write(force=True)
 
     def __call__(self, event: dict[str, Any]) -> None:
@@ -396,7 +397,7 @@ async def _patterns(run_id: int, all_feats: pd.DataFrame, live: dict[str, pd.Dat
         applied = await patterns.apply_live(live, upcoming) if cfg("patterns.apply_live") else {}
         return {"run_id": pattern_run, **summary, "live": applied}
     except Exception as exc:  # the models are trained and stored either way
-        traceback.print_exc()
+        log.exception("pattern run #%s after training failed", pattern_run, extra={"component": "patterns"})
         _set_pattern_failed(pattern_run, exc)
         return {"run_id": pattern_run, "error": f"{type(exc).__name__}: {exc}"}
 
@@ -424,8 +425,9 @@ def execute(run_id: int) -> None:
         results = asyncio.run(_run_async(run_id, list(run.models), first, groups, auto))
         _set(run_id, status="finished", finished_at=datetime.now(UTC), results=results,
              message="Trained, backtested and predicting upcoming matches")
+        log.info("training run #%s finished", run_id)
     except Exception as exc:
-        traceback.print_exc()
+        log.exception("training run #%s failed: %s: %s", run_id, type(exc).__name__, exc)
         _set(run_id, status="failed", finished_at=datetime.now(UTC), message=f"{type(exc).__name__}: {exc}")
         raise
 
@@ -498,7 +500,8 @@ async def ml_live_predictions(matches: pd.DataFrame, as_of: date,
             try:  # the pattern corrector, in the markets where it beat the raw model on held-out seasons
                 await apply_live(out, upcoming)
             except Exception:
-                traceback.print_exc()
+                log.exception("the pattern corrector could not be applied to live predictions",
+                              extra={"component": "patterns"})
     return out
 
 
@@ -514,7 +517,10 @@ def main() -> None:
                                        args.first_test_season,
                                        {**default_feature_groups(),
                                         **{k: v for k, v in (("players", args.players), ("news", args.news)) if v is not None}})
-    print(f"Training run #{run_id}", flush=True)
+    from backend.core import eventlog
+
+    eventlog.setup("training", process=f"training#{run_id}", console="info", run_id=run_id)
+    log.info("training run #%s started (pid %s)", run_id, os.getpid())
     execute(run_id)
 
 

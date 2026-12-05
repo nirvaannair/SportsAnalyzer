@@ -696,6 +696,10 @@ async def tick(client: httpx.AsyncClient) -> int:
             runtime.update({"last_at": datetime.now(UTC), "last_task": label, "last_outcome": outcome,
                             "last_error": error[:300] if error else None,
                             "reason": None, "next_at": datetime.now(UTC) + timedelta(seconds=interval_s(name))})
+            if outcome not in ("ok", "unavailable"):  # problems go to the app's log; quota/auth also pause below
+                log.log(logging.ERROR if outcome == "auth" else logging.WARNING, "%s: %s %s: %s", name, label,
+                        outcome, error or "", extra={"context": {"provider": name, "task_id": task_id,
+                                                                 "outcome": outcome}})
             if outcome == "quota":
                 runtime["paused_until"], runtime["reason"] = _next_utc_midnight(), "Provider says today's quota is used up"
             elif outcome == "auth":

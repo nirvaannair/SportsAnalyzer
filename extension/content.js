@@ -3,7 +3,7 @@
 // learned, and, ONLY if execution is switched on in the dashboard, asks for the next bet
 // you approved and places it from this tab, using this tab's own logged-in session.
 
-const VERSION = '0.1.6';
+const VERSION = '0.1.7';
 const MARK = '__sportsanalyzer__';
 const POLL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 30000; // a request that hangs (e.g. the app restarting) is given up after this
@@ -21,6 +21,15 @@ const send = (message) => Promise.race([
   new Promise((resolve) => chrome.runtime.sendMessage(message, resolve)),
   new Promise((resolve) => setTimeout(() => resolve({ ok: false, error: 'timeout' }), REQUEST_TIMEOUT_MS)),
 ]);
+
+// Problems go to the app's log (Logs page / salog), once per kind until the message changes.
+const reported = {};
+function report(kind, error, context) {
+  const message = `${kind}: ${String(error)}`;
+  if (reported[kind] === message) return;
+  reported[kind] = message;
+  send({ type: 'log', payload: { level: 'warning', message, context: context || null } });
+}
 
 function cookie(name) {
   const match = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
@@ -161,6 +170,7 @@ async function placeNext() {
     payload = { response: await graphql(order.request) };
   } catch (error) {
     payload = { error: String(error) };
+    report('placing order', error, { order_id: order.id });
   }
   await send({ type: 'result', orderId: order.id, payload });
 }
@@ -197,8 +207,8 @@ async function tick() {
       try {
         const data = await graphql(listRequest);
         if (data && data.data) await send({ type: 'bets', payload: { data: data.data } });
-      } catch (_) {
-        // try again next minute
+      } catch (error) {
+        report('bet list refresh', error); // try again next minute
       }
     }
     // Fresh prices for our leagues (read-only): the app sends Stake's own tournament request per
@@ -207,8 +217,8 @@ async function tick() {
       try {
         const data = await graphql(request);
         if (data && data.data) await send({ type: 'prices', payload: { data: data.data } });
-      } catch (_) {
-        // next refresh will try again
+      } catch (error) {
+        report('price refresh', error); // next refresh will try again
       }
     }
     // Final scores (read-only): for our matches that should be over, the app sends Stake's own
@@ -217,8 +227,8 @@ async function tick() {
       try {
         const data = await graphql(item.request);
         if (data && data.data) await send({ type: 'results', payload: { fixture_id: item.fixture_id, data: data.data } });
-      } catch (_) {
-        // asked again on the next batch
+      } catch (error) {
+        report('result check', error); // asked again on the next batch
       }
     }
     // Bets you approved, and cash-outs you clicked (cash-outs don't need Execution to be on).

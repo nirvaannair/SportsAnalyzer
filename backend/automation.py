@@ -211,12 +211,60 @@ async def scraper_cycle() -> dict[str, Any]:
     return report
 
 
+# Each step's own component in the log (Logs page, salog), so "errors per component" points at the right part.
+STEP_COMPONENTS = {"refresh": "predictions", "results": "results", "strategies": "strategies",
+                   "retrain": "training", "forward": "forward", "patterns": "patterns",
+                   "edge_reality": "evaluation", "scraper": "scraper", "log_retention": "logs"}
+
+
+def _summary(result: Any) -> Any:
+    """A short, readable version of a step's report for its log event."""
+    if isinstance(result, dict):
+        return {k: v for k, v in result.items() if not isinstance(v, (list, dict)) or len(str(v)) < 300}
+    return result
+
+
+async def step(name: str, call) -> Any:
+    """Run one automation step and record it as an event: success with its summary and duration, or the error
+    with its traceback (then re-raised, so the caller decides what the cycle does next)."""
+    import time
+
+    started = time.monotonic()
+    component = STEP_COMPONENTS.get(name, "automation")
+    try:
+        result = await call()
+    except Exception as exc:
+        log.exception("%s step failed: %s: %s", name, type(exc).__name__, exc,
+                      extra={"component": component,
+                             "context": {"step": name, "ok": False,
+                                         "seconds": round(time.monotonic() - started, 2)}})
+        raise
+    log.info("%s step ok", name, extra={"component": component, "context": {
+        "step": name, "ok": True, "seconds": round(time.monotonic() - started, 2), "result": _summary(result)}})
+    return result
+
+
+async def prune_logs() -> dict[str, Any]:
+    from backend.core.logstore import prune
+
+    async with AsyncSessionFactory() as session:
+        report = await prune(session)
+        await session.commit()
+    return report
+
+
 async def loop() -> None:
+    import time
+
     state: dict[str, Any] = {"started_at": datetime.now(UTC).isoformat()}
     last_refresh: datetime | None = None
+    last_prune: datetime | None = None
     await asyncio.sleep(20)  # let the server finish starting
+    log.info("automation loop started", extra={"context": {"step": "loop"}})
     while True:
         now = datetime.now(UTC)
+        started = time.monotonic()
+        failed: list[str] = []
         try:
             try:  # a finished pattern run may have changed the corrector: predict again with it
                 from backend.patterns import finished_since
@@ -224,50 +272,68 @@ async def loop() -> None:
                 if await finished_since(last_refresh):
                     last_refresh = None
             except Exception:
-                log.exception("pattern run check failed")
+                log.exception("pattern run check failed", extra={"component": "patterns"})
             if last_refresh is None or now - last_refresh >= timedelta(hours=cfg("automation.refresh_hours")):
-                state["last_refresh"] = {"at": now.isoformat(), **(await refresh_fixtures_and_predictions())}
+                state["last_refresh"] = {"at": now.isoformat(), **(await step("refresh", refresh_fixtures_and_predictions))}
                 last_refresh = now
             try:  # scores first, so this cycle's settling sees them
-                results = await results_cycle()
+                results = await step("results", results_cycle)
             except Exception as exc:
-                log.exception("results cycle failed")
+                failed.append("results")
                 results = {"error": f"{type(exc).__name__}: {exc}"}
-            state["last_cycle"] = {"at": datetime.now(UTC).isoformat(), **(await strategy_cycle()),
+            state["last_cycle"] = {"at": datetime.now(UTC).isoformat(), **(await step("strategies", strategy_cycle)),
                                    "results": results}
             try:
-                state["last_cycle"].update(await retrain_cycle())
+                state["last_cycle"].update(await step("retrain", retrain_cycle))
             except Exception as exc:
-                log.exception("retrain check failed")
+                failed.append("retrain")
                 state["last_cycle"]["retrain"] = f"error: {type(exc).__name__}: {exc}"
             try:
-                state["last_cycle"]["forward"] = await forward_cycle()
+                state["last_cycle"]["forward"] = await step("forward", forward_cycle)
             except Exception as exc:
-                log.exception("forward test cycle failed")
+                failed.append("forward")
                 state["last_cycle"]["forward"] = f"error: {type(exc).__name__}: {exc}"
             try:
-                state["last_cycle"].update(await patterns_cycle())
+                state["last_cycle"].update(await step("patterns", patterns_cycle))
             except Exception as exc:
-                log.exception("pattern cycle failed")
+                failed.append("patterns")
                 state["last_cycle"]["patterns"] = f"error: {type(exc).__name__}: {exc}"
             try:  # what bets with each claimed edge really did in the backtest (Live analysis page)
                 from backend.evaluation.edge_reality import refresh as refresh_edge_reality
 
-                async with AsyncSessionFactory() as session:
-                    state["last_cycle"].update(await refresh_edge_reality(session))
-                    await session.commit()
+                async def edge_reality() -> dict[str, Any]:
+                    async with AsyncSessionFactory() as session:
+                        report = await refresh_edge_reality(session)
+                        await session.commit()
+                    return report
+
+                state["last_cycle"].update(await step("edge_reality", edge_reality))
             except Exception as exc:
-                log.exception("edge reality check failed")
+                failed.append("edge_reality")
                 state["last_cycle"]["edge_reality"] = f"error: {type(exc).__name__}: {exc}"
             try:
-                state["last_cycle"].update(await scraper_cycle())
+                state["last_cycle"].update(await step("scraper", scraper_cycle))
             except Exception as exc:  # the scraper must never stop betting automation
-                log.exception("scraper cycle failed")
+                failed.append("scraper")
                 state["last_cycle"]["scraper"] = f"error: {type(exc).__name__}: {exc}"
+            if last_prune is None or now - last_prune >= timedelta(hours=cfg("logs.prune_every_hours")):
+                try:  # retention of the log itself
+                    state["last_cycle"]["log_retention"] = await step("log_retention", prune_logs)
+                    last_prune = now
+                except Exception:
+                    failed.append("log_retention")
             state["last_error"] = None
         except Exception as exc:  # keep the loop alive; show the problem on the dashboard
-            log.exception("automation cycle failed")
+            log.exception("automation cycle failed", extra={"context": {"step": "cycle", "ok": False}})
+            failed.append("cycle")
             state["last_error"] = {"at": datetime.now(UTC).isoformat(), "error": f"{type(exc).__name__}: {exc}"}
+        seconds = round(time.monotonic() - started, 1)
+        if failed:
+            log.warning("automation cycle finished in %ss with failed steps: %s", seconds, ", ".join(failed),
+                        extra={"context": {"step": "cycle", "ok": False, "failed": failed, "seconds": seconds}})
+        else:
+            log.info("automation cycle finished in %ss", seconds,
+                     extra={"context": {"step": "cycle", "ok": True, "seconds": seconds}})
         state["next_cycle_at"] = (datetime.now(UTC) + timedelta(minutes=cfg("automation.cycle_minutes"))).isoformat()
         try:
             await _save(state)

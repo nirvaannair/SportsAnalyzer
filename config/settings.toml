@@ -2483,3 +2483,74 @@ column = "league_goals_season"
 kind = "bins"
 edges = [0.0, 2.4, 3.0, inf]
 names = ["low-scoring league this season (under 2.4 a game)", "average-scoring league this season", "high-scoring league this season (3+ a game)"]
+
+# ---------------------------------------------------------------------------------------------
+# One log for the whole app (backend/core/eventlog.py): every part writes its events to the
+# log_events table. Read them on the Logs page or in a terminal with salog (tools/salog, .\salog.ps1).
+# ---------------------------------------------------------------------------------------------
+[logs]
+level = "info"                  # store events at this level and above (debug, info, warning, error, critical)
+console_level = "warning"       # the API window also prints events at this level and above
+flush_seconds = 1.0             # the background writer saves queued events this often
+batch_size = 200                # at most this many events per database write
+queue_size = 10000              # events waiting to be written; beyond this new ones are dropped (counted), never blocking
+exit_flush_seconds = 3          # on exit, wait at most this long to save the last events
+connect_timeout_seconds = 5     # database connect timeout for the log writer
+max_message_chars = 4000        # longer messages are cut
+max_traceback_chars = 20000     # longer tracebacks keep their end (where the error is)
+max_context_chars = 4000        # longer extra details are cut
+# When the database can't be reached, events wait in this file and are moved into the table on the
+# next successful write. start.ps1 / stop.ps1 write here too (they run before the API is up).
+spool_file = "data/logs/spool.jsonl"
+spool_max_mb = 20               # the spool file is rotated (oldest dropped) above this size
+# Retention, run by the automation loop every prune_every_hours
+keep_days = 14                  # debug/info events are deleted after this many days
+keep_error_days = 90            # warnings and errors are kept longer
+max_rows = 2000000              # and the table never holds more than this many events (oldest go first)
+prune_every_hours = 6
+# Secret masking: values of environment / .env variables whose NAME matches this pattern are replaced
+# by *** in every message, traceback and detail (API keys, the Stake access token, the database URL).
+secret_env_pattern = "(?i)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|DB_URL|COOKIE)"
+secret_min_length = 6           # shorter values (e.g. "123") are not treated as secrets
+# ... and anything shaped like these is masked too, in this order (a Bearer token, the value after a secret-looking
+# name, a URL's password)
+redact_patterns = [
+  '''(?i)(bearer\s+)([A-Za-z0-9._~+/=-]+)''',
+  '''(?i)((?:x-access-token|authorization|api[_-]?key|apikey|access[_-]?token|token|password|passwd|secret|cookie|session)["']?\s*[:=]\s*["']?)([^\s"',;&}]+)''',
+  '''(?i)([a-z][a-z0-9+.-]*://[^:/@\s]+:)([^@\s]+)(@)''',
+]
+# The health strip and `salog summary` flag these as stalled
+stall_cycles = 2                # no automation cycle for this many cycles (automation.cycle_minutes each)
+summary_hours = 24              # "errors in the last ... hours"
+helper_silent_minutes = 10      # the Stake helper hasn't called in for this long (only flagged while Execution is on)
+order_stuck_minutes = 30        # an approved Stake order not sent after this long
+
+[logs.logger_levels]            # stricter minimum level for noisy libraries (logger name prefix -> level)
+"uvicorn.access" = "warning"
+"httpx" = "warning"
+"httpcore" = "warning"
+"scrapy" = "warning"
+"asyncio" = "warning"
+"sqlalchemy" = "warning"
+"urllib3" = "warning"
+"matplotlib" = "warning"
+"filelock" = "warning"
+"numexpr" = "warning"
+
+[logs.components]               # logger name prefix -> component (loggers named sportsanalyzer.<x> are component <x>)
+"uvicorn" = "api"
+"fastapi" = "api"
+"collector" = "collector"
+"players" = "players"
+"scrapy" = "scraper"
+"backend.scraping" = "scraper"
+"sqlalchemy" = "database"
+
+[logs.window]                   # the log window (salog follow in its own console window)
+title = "SportsAnalyzer logs"
+command = "follow"              # what salog shows in it
+
+[logs.cli]                      # salog defaults (tools/salog)
+tail = 40                       # events shown before following
+poll_seconds = 2.0              # how often `salog follow` checks for new events
+page_limit = 500                # the Logs page shows at most this many events per request

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import os
 import subprocess
 import sys
@@ -27,6 +28,7 @@ SPIDERS = {"espn_matches": "backend.scraping.spiders.espn_matches.EspnMatchesSpi
            "espn_news": "backend.scraping.spiders.espn_news.EspnNewsSpider",
            "rss_news": "backend.scraping.spiders.rss_news.RssNewsSpider"}
 LOG_DIR = SCRAPE_DATA_DIR / "logs"
+log = logging.getLogger("sportsanalyzer.scraper")
 
 
 def log_path(run_id: int) -> Path:
@@ -126,7 +128,11 @@ def execute(run_id: int) -> None:
         with engine().connect() as connection:
             stats = connection.execute(select(ScrapeRun.stats).where(ScrapeRun.id == run_id)).scalar_one()
         _set(run_id, status="finished", finished_at=datetime.now(UTC), stats={**(stats or {}), "loaded": loaded})
-    except Exception as exc:  # recorded for the dashboard, then re-raised into the log
+        log.info("scrape run #%s (%s) finished", run_id, run.spider,
+                 extra={"context": {"spider": run.spider, "loaded": loaded,
+                                    "items": (stats or {}).get("item_scraped_count")}})
+    except Exception as exc:  # recorded for the dashboard and the log, then re-raised into the run's log file
+        log.exception("scrape run #%s (%s) failed: %s: %s", run_id, run.spider, type(exc).__name__, exc)
         _set(run_id, status="failed", finished_at=datetime.now(UTC), message=f"{type(exc).__name__}: {exc}")
         raise
 
@@ -147,6 +153,10 @@ def main() -> None:
     a = parser.parse_args()
     run_id = a.run_id or create_run(a.spider, {"leagues": a.leagues, "date_from": a.date_from,
                                                "date_to": a.date_to, "refetch": "1" if a.refetch else ""})
+    from backend.core import eventlog
+
+    eventlog.setup("scraper", process=f"scraper#{run_id}", run_id=run_id)  # Scrapy keeps its own run log file
+    log.info("scrape run #%s (%s) started (pid %s)", run_id, a.spider, os.getpid())
     print(f"Scrape run {run_id}: log at {log_path(run_id)}", flush=True)
     execute(run_id)
     print(f"Scrape run {run_id} finished.", flush=True)

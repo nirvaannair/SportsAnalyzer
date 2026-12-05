@@ -2,11 +2,12 @@
 // The only part of the extension that talks to the local app (http://127.0.0.1:8000).
 // It never sees your Stake token unless the Stake tab asks for the .env fallback.
 
-const API = 'http://127.0.0.1:8000/api/stake';
+const APP = 'http://127.0.0.1:8000/api';
+const API = APP + '/stake';
 const HEADERS = { 'Content-Type': 'application/json', 'X-Requested-By': 'sportsanalyzer' };
 
-async function call(path, method = 'GET', body) {
-  const response = await fetch(API + path, {
+async function call(path, method = 'GET', body, base = API) {
+  const response = await fetch(base + path, {
     signal: AbortSignal.timeout(20000), // the app restarting must not leave a request hanging forever
     method,
     headers: HEADERS,
@@ -45,6 +46,8 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
           await remember({ lastOrder: { id: message.orderId, status: result.status, detail: result.status_detail } });
           return reply({ ok: true, result });
         }
+        case 'log': // a problem worth keeping in the app's log (Logs page / salog); never includes the token
+          return reply({ ok: true, result: await call('/logs/helper', 'POST', message.payload, APP) });
         case 'token':
           return reply({ ok: true, result: await call('/helper/token') });
         default:

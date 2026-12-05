@@ -6,6 +6,7 @@ Run with:  .venv/Scripts/uvicorn backend.api.main:app --reload --port 8000
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -23,6 +24,7 @@ from backend.api.routes_collector import router as collector_router
 from backend.api.routes_data import router as data_router
 from backend.api.routes_forward import router as forward_router
 from backend.api.routes_live import router as live_router
+from backend.api.routes_logs import router as logs_router
 from backend.api.routes_news import router as news_router
 from backend.api.routes_patterns import router as patterns_router
 from backend.api.routes_players import router as players_router
@@ -48,16 +50,32 @@ load_dotenv(ENV_FILE)
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from backend.automation import loop
     from backend.collector.engine import loop as collector_loop
+    from backend.core import eventlog
 
+    # Every event from here on goes to the log table (Logs page, salog); the API window keeps printing warnings.
+    eventlog.setup("api", console=cfg("logs.console_level"))
+    asyncio.get_running_loop().set_exception_handler(eventlog.asyncio_handler)
+    eventlog.watch_status_changes()  # every Stake order / strategy bet status change becomes an event
+    log = logging.getLogger("sportsanalyzer.api")
     # SA_BACKGROUND=0 starts a second, read-only API (e.g. to preview a branch) without the loops,
     # so it never settles, bets, scrapes or collects alongside the main one.
     background = os.getenv("SA_BACKGROUND", "1") != "0"
-    tasks = [asyncio.create_task(loop()),  # fixtures, predictions, strategies (see backend/automation.py)
-             asyncio.create_task(collector_loop())] if background else []  # free-plan API collector
+    log.info("API started (pid %s)%s", os.getpid(), "" if background else " without background jobs",
+             extra={"context": {"background": background}})
+    tasks = []
+    if background:
+        tasks = [asyncio.create_task(loop()),  # fixtures, predictions, strategies (see backend/automation.py)
+                 asyncio.create_task(collector_loop())]  # free-plan API collector
+        eventlog.watch_task(tasks[0], "The automation loop", "automation")
+        eventlog.watch_task(tasks[1], "The collector loop", "collector")
     yield
+    log.info("API stopping")
     for task in tasks:
         task.cancel()
     await dispose_database_engine()
+    handler = eventlog.handler()
+    if handler is not None:
+        handler.flush()
 
 
 app = FastAPI(title="SportsAnalyzer API", version="0.1.0", lifespan=lifespan)
@@ -85,6 +103,7 @@ app.include_router(bet_results_router)
 app.include_router(live_router)
 app.include_router(patterns_router)
 app.include_router(slips_router)
+app.include_router(logs_router)
 
 
 @app.middleware("http")
