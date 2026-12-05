@@ -273,7 +273,7 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
 - **Retrains itself** every `training.retrain_every_days` (7) from the automation loop.
 - **News sentiment** = weighted mix (`news.sentiment_weights`) of the football word list and **VADER** (open-source
   general sentiment model, `vaderSentiment`). Both scores are kept on each article (`signals.words_score/vader_score`).
-- **Start at log-on (installed 2026-11-26, task "SportsAnalyzer", 60 s delay; since 2026-11-29 it runs `start.ps1 -Unattended`: waits up to 10 min for Docker, retries 3 times, logs to `data/logs/autostart.log`, never waits for Enter. The first version failed on 2026-11-29 because Docker Desktop was still starting):** `powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1` creates a
+- **Start at log-on: REMOVED by the owner on 2026-12-05** (task "SportsAnalyzer" unregistered with `scripts\install-autostart.ps1 -Remove`; start the app with `.\start.ps1`; re-install only if the owner asks). History: (installed 2026-11-26, task "SportsAnalyzer", 60 s delay; since 2026-11-29 it runs `start.ps1 -Unattended`: waits up to 10 min for Docker, retries 3 times, logs to `data/logs/autostart.log`, never waits for Enter. The first version failed on 2026-11-29 because Docker Desktop was still starting):** `powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1` creates a
   Windows log-on task that runs Start SportsAnalyzer.cmd (`-Remove` deletes it). With it, the app runs with no one
   touching it: scraping, collectors, news, predictions, mock bets, learning and retraining all happen on their own.
   **The task runs Windows PowerShell 5.1, not PowerShell 7.** In 5.1, with `$ErrorActionPreference = 'Stop'`, a
