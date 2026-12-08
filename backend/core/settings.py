@@ -114,3 +114,13 @@ def reset_overrides(section: str | None = None) -> None:
             data.pop(section, None)
             LOCAL_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         _cache["stamp"] = None
+
+
+def data_file(key: str) -> Path:
+    """The file a setting names, which must stay inside the project's data/ folder (code review S3): a setting can
+    never make the app read, overwrite or delete a file elsewhere, or load a pickle planted somewhere else."""
+    data = (PROJECT_ROOT / "data").resolve()
+    path = (PROJECT_ROOT / cfg(key)).resolve()
+    if not path.is_relative_to(data):
+        raise ValueError(f"{key} must name a file inside data/, not {cfg(key)!r}")
+    return path

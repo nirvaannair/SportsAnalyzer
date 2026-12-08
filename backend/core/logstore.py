@@ -73,6 +73,8 @@ async def events(session: AsyncSession, *, level: str | None = None, components:
         where.append("id < :before_id")
         params["before_id"] = before_id
     params["limit"] = min(limit or cfg("logs.cli.page_limit"), cfg("logs.cli.page_limit"))
+    if search:  # a search can't tie up the database (code review S7)
+        await session.execute(text(f"SET LOCAL statement_timeout = {int(cfg('logs.search_timeout_ms'))}"))
     rows = await session.execute(text(f"SELECT {', '.join(FIELDS)} FROM log_events WHERE {' AND '.join(where)} "
                                       f"ORDER BY {order} LIMIT :limit"), params)
     return [_row(r) for r in rows]

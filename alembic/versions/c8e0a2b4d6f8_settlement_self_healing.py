@@ -1,7 +1,7 @@
 """Settlement and self-healing (code review phase 4)
 
 Revision ID: c8e0a2b4d6f8
-Revises: a4c6e8f0b2d4
+Revises: b5d7f9a1c3e6
 Create Date: 2026-12-08 20:00:00
 
 Code review 2026-12-06:
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = 'c8e0a2b4d6f8'
-down_revision: Union[str, Sequence[str], None] = 'a4c6e8f0b2d4'
+down_revision: Union[str, Sequence[str], None] = 'b5d7f9a1c3e6'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

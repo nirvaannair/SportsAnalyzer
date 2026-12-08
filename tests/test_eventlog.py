@@ -19,6 +19,8 @@ def fresh_secrets(monkeypatch, tmp_path, settings_override):
     monkeypatch.setenv("STAKE_ACCESS_TOKEN", "stake-token-abcdef123456")
     monkeypatch.setenv("THESPORTSDB_API_KEY", "123")  # too short to be a secret
     settings_override({"logs": {"spool_file": str(tmp_path / "spool.jsonl")}})
+    # data_file() keeps the real spool inside data/ (code review S3): the tests write theirs to tmp_path
+    monkeypatch.setattr(eventlog, "spool_path", lambda: tmp_path / "spool.jsonl")
     eventlog._secret_values.cache_clear()
     eventlog._patterns.cache_clear()
     yield
@@ -246,7 +248,7 @@ async def test_logs_routes(db_session, monkeypatch) -> None:
     await _add(db_session, 5, "error", "stake", "helper timeout", order_id=3)
     await _add(db_session, 200, "info", "api", "API started")
     headers = {"x-requested-by": "sportsanalyzer"}
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         body = (await client.get("/api/logs", params={"since": "2h", "level": "warning"})).json()
         assert [e["message"] for e in body["events"]] == ["helper timeout"]
         both = (await client.get("/api/logs", params={"component": "api,stake"})).json()["events"]
@@ -259,7 +261,13 @@ async def test_logs_routes(db_session, monkeypatch) -> None:
         assert (await client.post("/api/logs/helper", json={"message": "x"})).status_code == 403  # no app header
         sent = []
         monkeypatch.setattr(routes_logs.helper_log, "log", lambda *a, **k: sent.append((a, k)))
-        ok = await client.post("/api/logs/helper", headers=headers,
+        assert (await client.post("/api/logs/helper", headers=headers, json={"message": "x"})).status_code == 403
+        from backend.api import (
+            guard,  # the helper's routes need this install's helper secret (code review S1)
+        )
+
+        monkeypatch.setattr(guard, "helper_secret", lambda: "test-helper-secret")
+        ok = await client.post("/api/logs/helper", headers={**headers, "x-helper-secret": "test-helper-secret"},
                                json={"level": "error", "message": "price refresh: HTTP 403"})
         assert ok.json() == {"ok": True} and sent[0][0][0] == logging.ERROR
         crashed = []

@@ -1,0 +1,6 @@
+{
+  "_about": "The only Stake mutations the helper sends for an order (code review S4); keep in step with stake.bet_operation in config/settings.toml (a test checks). A cash-out sends no request (the tab presses Stake's own button). Everything else it sends must be a read-only query.",
+  "bet_mutations": [
+    "BetSlipFooter_SportBet"
+  ]
+}

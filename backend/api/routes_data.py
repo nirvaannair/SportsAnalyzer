@@ -109,8 +109,8 @@ async def competitions() -> list[dict[str, Any]]:
 async def matches(
     league: str = Query(..., description="league code, e.g. ENG1"),
     season: int = Query(..., description="season start year"),
-    limit: int = Query(50, le=500),
-    offset: int = 0,
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     model: str | None = Query(None, description="model name; default from settings (strategies.default_model)"),
 ) -> dict[str, Any]:
     """Matches for one league-season, newest first, with closing 1X2 odds and the model's prediction.

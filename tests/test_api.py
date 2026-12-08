@@ -7,7 +7,7 @@ pytestmark = pytest.mark.db
 async def test_health_and_providers(db_session) -> None:  # db_session skips if DB is down
     from backend.api.main import app
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         health = (await client.get("/api/health")).json()
         assert health["database"]["ok"] is True
 

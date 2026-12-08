@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from backend import training
+from backend.api import params
+from backend.core.runs import show_dead
 from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
 from backend.database.models import TrainingRun
-from backend.scraping.run import pid_alive
 
 router = APIRouter(prefix="/api/training")
 
@@ -47,14 +47,6 @@ def _json(run: TrainingRun, full: bool = True) -> dict[str, Any]:
     return data
 
 
-async def _mark_dead(session, rows: list[TrainingRun]) -> None:
-    for run in rows:
-        if run.status == "running" and not await asyncio.to_thread(pid_alive, run.pid, run.started_at):
-            run.status, run.finished_at = "failed", datetime.now(UTC)
-            run.message = run.message or "The training process ended unexpectedly (see the log)."
-    await session.commit()
-
-
 @router.get("/info")
 async def info() -> dict[str, Any]:
     from backend.models.ml import gpu_name
@@ -85,11 +77,12 @@ async def info() -> dict[str, Any]:
 
 
 @router.get("/runs")
-async def runs(limit: int = 20) -> list[dict[str, Any]]:
+async def runs(limit: int = Query(20, ge=1)) -> list[dict[str, Any]]:
+    params.rows(limit)
     async with AsyncSessionFactory() as session:
         rows = (await session.execute(
             select(TrainingRun).order_by(TrainingRun.id.desc()).limit(limit))).scalars().all()
-        await _mark_dead(session, list(rows))
+        await show_dead(list(rows))  # shown, not saved (S5)
     return [_json(r, full=False) for r in rows]
 
 
@@ -99,12 +92,13 @@ async def run(run_id: int) -> dict[str, Any]:
         row = await session.get(TrainingRun, run_id)
         if row is None:
             raise HTTPException(404, "No such training run")
-        await _mark_dead(session, [row])
+        await show_dead([row])
         return _json(row)
 
 
 @router.get("/runs/{run_id}/log")
-async def run_log(run_id: int, tail: int = 80) -> dict[str, Any]:
+async def run_log(run_id: int, tail: int = Query(80, ge=1)) -> dict[str, Any]:
+    params.lines(tail)
     path = training.log_path(run_id)
     if not path.exists():
         return {"lines": []}

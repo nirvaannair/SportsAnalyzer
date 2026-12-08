@@ -620,10 +620,19 @@ async def _after_store(session: AsyncSession, provider: Provider, task: Collecto
         await expand_followups(session)  # this season's match details and clubs, queued straight away
 
 
+def request_url(provider: Provider, endpoint: str) -> str:
+    """The URL sent. A provider whose key is part of the path (key_in_path: TheSportsDB) gets it here, at send
+    time, so it is never stored with the task or the raw answer (code review S7)."""
+    parts = [provider.base_url.rstrip("/")]
+    if provider.settings.get("key_in_path") and provider.key():
+        parts.append(str(provider.key()).strip("/"))
+    return "/".join([*parts, endpoint.lstrip("/")])
+
+
 async def run_task(session: AsyncSession, provider: Provider, task: CollectorTask,
                    client: httpx.AsyncClient) -> str:
     check_endpoint(task.endpoint, provider.name)
-    url = f"{provider.base_url.rstrip('/')}/{task.endpoint.lstrip('/')}"
+    url = request_url(provider, task.endpoint)
     requested_at = datetime.now(UTC)
     task.attempts += 1
     params = dict(task.params or {})
