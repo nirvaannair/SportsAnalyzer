@@ -1,7 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  Activity, Brain, ChevronLeft, ChevronRight, Database, Gavel, Layers, Maximize2, Pause, Play, Scale, ScanSearch, Wallet,
-} from 'lucide-react'
+import { Activity, Brain, ChevronLeft, ChevronRight, Database, Gavel, Layers, Maximize2, Pause, Play, Scale, ScanSearch, Star, Wallet } from 'lucide-react'
 import { AnimatePresence, animate, motion } from 'motion/react'
 import { Fragment, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react'
 import { Guide } from '../components/Guide'
@@ -49,8 +47,7 @@ function Connector({ active, arriving }: { active: boolean; arriving: boolean })
     <svg viewBox="0 0 60 12" className="h-3 w-full min-w-6" preserveAspectRatio="none" aria-hidden>
       <line x1="0" y1="6" x2="60" y2="6" className="stroke-zinc-300 dark:stroke-zinc-700" strokeWidth="2" />
       {active && (
-        <motion.line x1="0" y1="6" x2="60" y2="6" className="stroke-emerald-500" strokeWidth="2" strokeDasharray="6 6"
-          animate={{ strokeDashoffset: [0, -24] }} transition={{ repeat: Infinity, duration: 0.8, ease: 'linear' }} />
+        <line x1="0" y1="6" x2="60" y2="6" className="stroke-emerald-500" strokeWidth="2" strokeDasharray="6 6" />
       )}
       {arriving && (
         <motion.circle r="4" cy="6" className="fill-emerald-400" initial={{ cx: 0, opacity: 1 }} animate={{ cx: 60, opacity: [1, 1, 0] }}
@@ -71,16 +68,12 @@ function Pipeline({ step }: { step: number }) {
             {i > 0 && <div className="w-3 shrink-0 sm:w-8 lg:w-12"><Connector active={reached} arriving={i === step} /></div>}
             <div
               className={`relative flex min-w-0 flex-1 items-center gap-2 rounded-lg border px-2 py-2 transition-colors sm:px-3 ${i === step
-                ? 'border-emerald-500/60 bg-emerald-50 dark:bg-emerald-950/40'
+                ? 'border-accent/60 bg-accent-soft'
                 : reached ? 'border-zinc-200 bg-white dark:border-zinc-700 dark:bg-zinc-900' : 'border-dashed border-zinc-200 opacity-50 dark:border-zinc-800'}`}>
-              {i === step && (
-                <motion.span className="absolute inset-0 rounded-lg ring-2 ring-emerald-400/40"
-                  animate={{ opacity: [0.2, 0.9, 0.2] }} transition={{ repeat: Infinity, duration: 1.6 }} />
-              )}
               <Icon className={`hidden size-4 shrink-0 sm:block ${reached ? 'text-emerald-600 dark:text-emerald-400' : 'text-zinc-400'}`} />
               <div className="min-w-0">
                 <div className="truncate text-xs font-semibold">{i + 1}. {s.title}</div>
-                <div className="hidden truncate text-[11px] text-zinc-500 lg:block">{s.blurb}</div>
+                <div className="hidden text-[11px] leading-snug text-zinc-500 line-clamp-2 lg:block">{s.blurb}</div>
               </div>
             </div>
           </div>
@@ -94,7 +87,7 @@ function Pipeline({ step }: { step: number }) {
 function StepPanel({ index, step, title, aside, children }: { index: number; step: number; title: string; aside?: ReactNode; children: ReactNode }) {
   const shown = step >= index
   return (
-    <Card className={`relative overflow-hidden transition-shadow ${step === index ? 'shadow-lg shadow-emerald-500/10 ring-1 ring-emerald-500/40' : ''}`}>
+    <Card className={`relative overflow-hidden transition-shadow ${step === index ? 'ring-1 ring-accent/50' : ''}`}>
       <div className="flex items-center justify-between border-b border-zinc-100 px-4 py-2.5 dark:border-zinc-800">
         <h3 className="text-sm font-medium"><span className="mr-1.5 text-zinc-400">{index + 1}</span>{title}</h3>
         {shown && aside}
@@ -124,7 +117,7 @@ function DataStep({ explain }: { explain: LiveExplain | undefined }) {
         <div key={k.kind} className="grid grid-cols-[8.5rem_1fr_3rem] items-center gap-2 text-xs">
           <span className="truncate text-zinc-600 dark:text-zinc-300">{k.kind}</span>
           <div className="h-2.5 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
-            <motion.div className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-400"
+            <motion.div className="h-full rounded-full bg-zinc-400"
               initial={{ width: 0 }} animate={{ width: `${k.share * 100}%` }} transition={{ delay: i * 0.08, duration: 0.7, ease: 'easeOut' }} />
           </div>
           <span className="tabular text-right text-zinc-500">{pct(k.share, 0)}</span>
@@ -154,7 +147,7 @@ function Reason({ input, scale, i, match }: { input: LiveInput; scale: number; i
       </div>
       <div className="relative mt-0.5 h-2 rounded-full bg-zinc-100 dark:bg-zinc-800">
         <div className="absolute inset-y-0 left-1/2 w-px bg-zinc-300 dark:bg-zinc-600" />
-        <motion.div className={`absolute inset-y-0 rounded-full ${lean >= 0 ? 'left-1/2 bg-sky-500' : 'right-1/2 bg-violet-500'}`}
+        <motion.div className={`absolute inset-y-0 rounded-full ${lean >= 0 ? 'left-1/2 bg-sky-500' : 'right-1/2 bg-zinc-300'}`}
           initial={{ width: 0 }} animate={{ width: `${width}%` }} transition={{ delay: i * 0.12 + 0.1, duration: 0.6 }} />
       </div>
     </motion.div>
@@ -168,7 +161,7 @@ function ReasonsStep({ explain, match }: { explain: LiveExplain | undefined; mat
   return (
     <div className="space-y-2">
       <div className="flex justify-between text-[11px] font-medium">
-        <span className="text-violet-600 dark:text-violet-400">← favours {match.away}</span>
+        <span className="text-zinc-300">← favours {match.away}</span>
         <span className="text-sky-600 dark:text-sky-400">favours {match.home} →</span>
       </div>
       {top.map((t, i) => <Reason key={t.feature} input={t} scale={scale} i={i} match={match} />)}
@@ -186,14 +179,14 @@ function ModelsStep({ match, defaultModel }: { match: LiveMatch; defaultModel: s
       <div className="flex gap-3 text-[11px] text-zinc-500">
         <span><i className="mr-1 inline-block size-2 rounded-sm bg-sky-500" />{match.home}</span>
         <span><i className="mr-1 inline-block size-2 rounded-sm bg-zinc-400" />Draw</span>
-        <span><i className="mr-1 inline-block size-2 rounded-sm bg-violet-500" />{match.away}</span>
+        <span><i className="mr-1 inline-block size-2 rounded-sm bg-zinc-300" />{match.away}</span>
       </div>
       {rows.map((m, i) => (
         <div key={m.model} className={`grid grid-cols-[8.5rem_1fr] items-center gap-2 text-xs ${m.model === defaultModel ? 'font-semibold' : ''}`}>
-          <span className="truncate">{modelLabel(m.model)}{m.model === defaultModel && <span className="ml-1 text-emerald-600 dark:text-emerald-400">★</span>}</span>
-          <div className={`flex h-3.5 overflow-hidden rounded ${m.model === defaultModel ? 'ring-2 ring-emerald-500/60' : ''}`}>
-            {([['p_home', 'bg-sky-500'], ['p_draw', 'bg-zinc-400'], ['p_away', 'bg-violet-500']] as const).map(([key, color], j) => (
-              <motion.div key={key} className={`${color} flex items-center justify-center overflow-hidden text-[10px] text-white`}
+          <span className="truncate">{modelLabel(m.model)}{m.model === defaultModel && <Star className="ml-1 inline size-3 -translate-y-px fill-current text-accent" aria-label="used by the strategies" />}</span>
+          <div className={`flex h-3.5 overflow-hidden rounded ${m.model === defaultModel ? 'ring-1 ring-accent/60' : ''}`}>
+            {([['p_home', 'bg-sky-500 text-zinc-950'], ['p_draw', 'bg-zinc-600 text-zinc-50'], ['p_away', 'bg-zinc-300 text-zinc-950']] as const).map(([key, color], j) => (
+              <motion.div key={key} className={`${color} flex items-center justify-center overflow-hidden text-[10px] font-medium`}
                 initial={{ width: 0 }} animate={{ width: `${(m[key] ?? 0) * 100}%` }} transition={{ delay: i * 0.06 + j * 0.05, duration: 0.6 }}>
                 {(m[key] ?? 0) > 0.18 ? pct(m[key], 0) : ''}
               </motion.div>
@@ -380,7 +373,7 @@ function DecisionStep({ match, view, replay }: { match: LiveMatch; view: LiveVie
   return (
     <div className="space-y-3">
       <div className={`rounded-lg border px-3 py-2.5 ${value ? 'border-emerald-500/50 bg-emerald-50 dark:bg-emerald-950/30' : 'border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800/50'}`}>
-        <div className="text-[11px] uppercase tracking-wide text-zinc-500">Best value on this match</div>
+        <div className="text-[11px] text-zinc-500">Best value on this match</div>
         <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-2">
           <span className="font-semibold">{pickLabel(best, match)} @ {best.price?.toFixed(2)}{best.price_source === 'market_avg' ? ' (market price, paper only)' : ''}</span>
           <span className={`text-xl font-semibold ${value ? 'text-emerald-600 dark:text-emerald-400' : (best.edge ?? 0) < 0 ? 'text-rose-500' : 'text-zinc-500'}`}>
@@ -428,16 +421,16 @@ function DecisionStep({ match, view, replay }: { match: LiveMatch; view: LiveVie
 
 function SourcesStrip({ view, step }: { view: LiveView; step: number }) {
   return (
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-10">
+    <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-zinc-800 bg-zinc-800 sm:grid-cols-4 lg:grid-cols-6 lg:[&>*:last-child:nth-child(6n+5)]:col-span-2">
       {view.sources.map((s, i) => (
         <motion.div key={s.key} title={`${s.source}\nFeeds: ${s.feeds}`}
-          animate={step === 0 ? { borderColor: ['rgba(16,185,129,0)', 'rgba(16,185,129,0.7)', 'rgba(16,185,129,0)'] } : {}}
+          animate={step === 0 ? { backgroundColor: ['rgb(18 18 21)', 'rgb(20 40 31)', 'rgb(18 18 21)'] } : {}}
           transition={{ delay: i * 0.15, duration: 1.2 }}
-          className="rounded-lg border border-zinc-200 bg-white px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900">
-          <div className="truncate text-[11px] font-medium text-zinc-500">{s.label}</div>
-          <div className="text-base font-semibold"><CountUp value={s.count} format={(v) => Math.round(v).toLocaleString('en-IN')} /></div>
-          <div className="truncate text-[10px] text-zinc-500">{s.unit}</div>
-          <div className={`mt-0.5 truncate text-[10px] ${s.key === 'stake' ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'}`}>→ {s.feeds}</div>
+          className="min-w-0 bg-zinc-900 px-3 py-2.5">
+          <div className="text-[11px] font-medium leading-snug text-zinc-400 line-clamp-2">{s.label}</div>
+          <div className="tabular text-base font-semibold text-zinc-50"><CountUp value={s.count} format={(v) => Math.round(v).toLocaleString('en-IN')} /></div>
+          <div className="text-[10px] leading-snug text-zinc-500 line-clamp-2">{s.unit}</div>
+          <div className={`mt-0.5 text-[10px] leading-snug line-clamp-2 ${s.key === 'stake' || s.feeds.startsWith('price only') ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'}`}>→ {s.feeds}</div>
         </motion.div>
       ))}
     </div>
@@ -456,7 +449,7 @@ function Queue({ matches, index, onPick, progressKey, duration, playing }: {
           return (
             <li key={m.id}>
               <button onClick={() => onPick(i)}
-                className={`relative w-full px-4 py-2 text-left text-xs transition-colors ${i === index ? 'bg-emerald-50 dark:bg-emerald-950/30' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50'}`}>
+                className={`relative w-full px-4 py-2 text-left text-xs transition-colors ${i === index ? 'bg-accent-soft' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50'}`}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate font-medium">{m.home} – {m.away}</span>
                   {edge != null && (
@@ -522,7 +515,7 @@ export default function LiveAnalysis() {
   const guide = [
     { title: 'What is this page?', body: 'A live walk-through of the analysis the system runs on every upcoming match the Stake helper has seen and linked to our database. It steps through each match: the data behind the inputs, the strongest reasons, every model\'s chances, the correction and Stake\'s price, and the decision.' },
     { title: '1. Data', body: 'How much of the XGBoost model\'s reasoning for this match comes from each kind of data (form, strength ratings, news, European games...). Computed with XGBoost\'s own feature contributions (SHAP values), not guessed.' },
-    { title: '2. Reasons', body: 'The single inputs that moved this prediction most. A blue bar pushes towards a home win, a purple bar towards an away win. The number on the right is the input\'s value.' },
+    { title: '2. Reasons', body: 'The single inputs that moved this prediction most. A blue bar pushes towards a home win, a light grey bar towards an away win. The number on the right is the input\'s value.' },
     { title: '3. Models', body: 'Every model\'s home / draw / away chances. ★ is the model the strategies bet with (ML ensemble = average of XGBoost auto and neural net auto). None of them ever sees bookmaker odds.' },
     { title: '4. Patterns', body: 'Kinds of match where the betting model has been systematically wrong in past seasons and still was in the latest ones (Patterns page). Each line says how much a pattern moves this match\'s chance. A small corrector learned from them is only applied in a market where it beat the model on held-out seasons; elsewhere the change is shown but not used.' },
     { title: '5. Price', body: 'The light bar is the model\'s own chance; the solid bar is the chance after the selected-pick correction (learned from settled picks); the amber line is Stake\'s price turned into a chance (the market average from The Odds API where Stake has none: paper bets only); the blue line is the sharp bookmaker\'s (Pinnacle) fair chance, its price with the margin taken out. Value only exists where the solid bar ends right of the amber line; ending right of the blue line too means the model disagrees with the sharpest price in the market, which is where most claimed edges turn out wrong.' },
@@ -534,7 +527,7 @@ export default function LiveAnalysis() {
       <PageHeader title="Live analysis" description="What the ML system predicts for the matches seen on Stake, and how it gets there."
         actions={view && (
           <div className="flex items-center gap-2 text-xs text-zinc-500">
-            <motion.span className="size-2 rounded-full bg-emerald-500" animate={{ opacity: [1, 0.3, 1] }} transition={{ repeat: Infinity, duration: 1.5 }} />
+            <span className="size-2 rounded-full bg-emerald-500" />
             updated {new Date(view.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
           </div>
         )} />
@@ -554,18 +547,18 @@ export default function LiveAnalysis() {
                   className="space-y-3">
                   <Card className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
                     <div className="min-w-0">
-                      <div className="text-[11px] uppercase tracking-wide text-zinc-500">{match.league_name} · {kickoff(match.kickoff)}</div>
+                      <div className="text-[11px] text-zinc-500">{match.league_name} · {kickoff(match.kickoff)}</div>
                       <div className="truncate text-lg font-semibold">
                         <span className="text-sky-600 dark:text-sky-400">{match.home}</span>
                         <span className="mx-2 text-zinc-400">vs</span>
-                        <span className="text-violet-600 dark:text-violet-400">{match.away}</span>
+                        <span className="text-zinc-200">{match.away}</span>
                       </div>
                       <div className="text-[11px] text-zinc-500">On Stake as “{match.stake_name}” · match {index + 1} of {matches.length}</div>
                     </div>
                     <div className="flex items-center gap-1">
                       <button onClick={() => go(index - 1)} aria-label="Previous match" className="rounded-md p-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800"><ChevronLeft className="size-4" /></button>
                       <button onClick={() => setPlaying(!playing)} aria-label={playing ? 'Pause' : 'Play'}
-                        className="rounded-md bg-emerald-600 p-1.5 text-white hover:bg-emerald-500">{playing ? <Pause className="size-4" /> : <Play className="size-4" />}</button>
+                        className="rounded-md bg-accent p-1.5 text-accent-ink hover:bg-accent-strong transition-colors">{playing ? <Pause className="size-4" /> : <Play className="size-4" />}</button>
                       <button onClick={() => go(index + 1)} aria-label="Next match" className="rounded-md p-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800"><ChevronRight className="size-4" /></button>
                       <button onClick={() => { setStep(STEPS.length - 1) }} className="ml-1 rounded-md px-2 py-1 text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800">Show all</button>
                       <button onClick={() => setOpen(match.id)} className="flex items-center gap-1 rounded-md px-2 py-1 text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800">

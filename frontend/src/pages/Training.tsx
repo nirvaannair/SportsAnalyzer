@@ -124,7 +124,7 @@ function NewRun({ disabled }: { disabled: boolean }) {
         <div className="space-y-2">
           {(info.data?.models ?? []).map((m) => (
             <label key={m.name} className="flex cursor-pointer items-start gap-3 rounded-lg border border-zinc-200 p-3 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/40">
-              <input type="checkbox" className="mt-0.5 accent-zinc-900 dark:accent-zinc-100" checked={chosenModels.includes(m.name)}
+              <input type="checkbox" className="mt-0.5" checked={chosenModels.includes(m.name)}
                      onChange={() => setModels(chosenModels.includes(m.name) ? chosenModels.filter((x) => x !== m.name) : [...chosenModels, m.name])} />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 text-sm font-medium">
@@ -138,12 +138,12 @@ function NewRun({ disabled }: { disabled: boolean }) {
         <div className="space-y-1.5 rounded-lg border border-zinc-200 p-3 text-sm dark:border-zinc-800">
           <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Extra inputs</div>
           <label className="flex cursor-pointer items-start gap-2">
-            <input type="checkbox" className="mt-0.5 accent-zinc-900 dark:accent-zinc-100" checked={chosenAuto} onChange={(e) => setAuto(e.target.checked)} />
+            <input type="checkbox" className="mt-0.5" checked={chosenAuto} onChange={(e) => setAuto(e.target.checked)} />
             <span><span className="font-medium">Let the training decide</span> <span className="text-xs text-zinc-500 dark:text-zinc-400">Tests each group below on recent seasons and keeps the ones that make predictions better.</span></span>
           </label>
           {(info.data?.feature_groups ?? []).map(({ name: key, label, about }) => (
             <label key={key} className={`flex items-start gap-2 ${chosenAuto ? 'opacity-50' : 'cursor-pointer'}`}>
-              <input type="checkbox" disabled={chosenAuto} className="mt-0.5 accent-zinc-900 dark:accent-zinc-100" checked={Boolean(chosenGroups[key])}
+              <input type="checkbox" disabled={chosenAuto} className="mt-0.5" checked={Boolean(chosenGroups[key])}
                      onChange={(e) => setGroups({ ...chosenGroups, [key]: e.target.checked })} />
               <span><span className="font-medium">{label}</span> <span className="text-xs text-zinc-500 dark:text-zinc-400">{about}</span></span>
             </label>
@@ -158,7 +158,7 @@ function NewRun({ disabled }: { disabled: boolean }) {
           <button
             onClick={() => start.mutate()}
             disabled={disabled || chosenModels.length === 0 || chosenFirst === null || start.isPending || Boolean(missing)}
-            className="ml-auto flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
+            className="ml-auto flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-accent-ink hover:bg-accent-strong disabled:opacity-40 transition-colors"
           >
             <Play className="size-3.5" /> Train
           </button>
@@ -253,7 +253,7 @@ function Results({ run }: { run: TrainingRun }) {
       <CardHeader title="Which data helped (tested before training)" aside={<span className="text-xs text-zinc-500">XGBoost, seasons from {selection.first_season}</span>} />
       <table className="w-full text-sm">
         <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-          <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+          <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
             <th className="px-5 py-2 font-medium">Inputs</th>
             <th className="px-3 py-2 text-right font-medium" title="Share of the tested matches that had this data at all">Matches with this data</th>
             <th className="px-3 py-2 text-right font-medium" title={selection.markets ? `Average over ${selection.markets.join(', ')}` : '1X2'}>Log loss</th>
@@ -307,7 +307,7 @@ function Results({ run }: { run: TrainingRun }) {
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+              <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
                 <th className="px-5 py-2 font-medium">Model</th>
                 <th className="px-3 py-2 text-right font-medium">Matches</th>
                 <th className="px-3 py-2 text-right font-medium">1X2 log loss</th>
@@ -329,7 +329,7 @@ function Results({ run }: { run: TrainingRun }) {
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
                   <th className="px-5 py-2 font-medium">League</th>
                   {leagueFamilies.map((f) => (
                     <th key={f} colSpan={3} className="px-3 py-2 text-center font-medium">{FAMILY[f]}: global · league · using</th>

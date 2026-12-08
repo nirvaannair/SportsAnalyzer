@@ -84,7 +84,7 @@ export default function ForwardTest() {
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                  <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
                     <th className="px-5 py-2 font-medium">Model</th>
                     <th className="px-3 py-2 text-right font-medium">Upcoming</th>
                     <th className="px-3 py-2 text-right font-medium">Settled</th>
@@ -189,7 +189,7 @@ export default function ForwardTest() {
               <CardHeader title={`${current.model}: predictions`} aside={
                 <div className="flex gap-1">
                   {(['open', 'settled'] as const).map((t) => (
-                    <button key={t} onClick={() => setTab(t)} className={`rounded-md px-2 py-1 text-xs ${tab === t ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900' : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
+                    <button key={t} onClick={() => setTab(t)} className={`rounded-md px-2 py-1 text-xs ${tab === t ? 'bg-zinc-700/80 text-zinc-50' : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
                       {t === 'open' ? 'Upcoming' : 'Settled'}
                     </button>
                   ))}
@@ -198,7 +198,7 @@ export default function ForwardTest() {
               <div className="max-h-[520px] overflow-auto">
                 <table className="w-full text-sm">
                   <thead className="sticky top-0 bg-white dark:bg-zinc-900">
-                    <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                    <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
                       <th className="px-5 py-2 font-medium">Match</th>
                       <th className="px-3 py-2 text-right font-medium">Home</th>
                       <th className="px-3 py-2 text-right font-medium">Draw</th>

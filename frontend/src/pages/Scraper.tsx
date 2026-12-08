@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bug, Play, Square, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Guide } from '../components/Guide'
-import { Badge, Card, CardHeader, EmptyState, PageHeader, StatusDot } from '../components/ui'
+import { Badge, Card, CardHeader, EmptyState, PageHeader, Stat, Stats, StatusDot } from '../components/ui'
 import { api, type ScrapeRun } from '../lib/api'
 import { leagues, refresh, setting } from '../lib/settings'
 
@@ -43,7 +43,7 @@ function NewRun({ disabled }: { disabled: boolean }) {
           {leagues().map(({ code, name }) => (
             <button key={code} onClick={() => toggle(code)}
               className={`rounded-md border px-2.5 py-1 text-xs ${chosen.includes(code)
-                ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
+                ? 'border-zinc-600 bg-zinc-700/80 text-zinc-50'
                 : 'border-zinc-200 text-zinc-600 hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800'}`}>
               {name}
             </button>
@@ -57,7 +57,7 @@ function NewRun({ disabled }: { disabled: boolean }) {
           <button
             onClick={() => start.mutate()}
             disabled={disabled || chosen.length === 0 || start.isPending}
-            className="ml-auto flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
+            className="ml-auto flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-accent-ink hover:bg-accent-strong disabled:opacity-40 transition-colors"
           >
             <Play className="size-3.5" /> Start
           </button>
@@ -112,7 +112,7 @@ function AutoScrape() {
         </div>
         <button role="switch" aria-checked={on} aria-label="Keep scraping automatically" disabled={!auto.data || change.isPending}
           onClick={() => change.mutate(!on)}
-          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:opacity-40 ${on ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-700'}`}>
+          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:opacity-40 ${on ? 'bg-accent' : 'bg-zinc-700'}`}>
           <span className={`inline-block size-4 rounded-full bg-white shadow transition-transform ${on ? 'translate-x-4.5' : 'translate-x-0.5'}`} />
         </button>
       </div>
@@ -216,19 +216,16 @@ export default function Scraper() {
         },
       ]} />
 
-      <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <Stats className="mb-6 grid-cols-2 lg:grid-cols-4">
         {[
           ['Matches listed', t?.items_by_type.fixture],
           ['Match details', t?.items_by_type.match_detail],
           ['Players', t?.players],
           ['Matches with lineups', t?.matches_with_lineups],
         ].map(([label, value]) => (
-          <Card key={label as string} className="px-5 py-4">
-            <div className="text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">{label}</div>
-            <div className="tabular mt-2 text-2xl font-semibold">{value === undefined ? '…' : Number(value).toLocaleString('en-IN')}</div>
-          </Card>
+          <Stat key={label as string} label={label as string} value={value === undefined ? '…' : Number(value).toLocaleString('en-IN')} />
         ))}
-      </div>
+      </Stats>
 
       <div className="grid gap-6 lg:grid-cols-5">
         <div className="space-y-6 lg:col-span-2">

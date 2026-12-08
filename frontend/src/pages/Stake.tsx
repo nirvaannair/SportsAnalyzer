@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, CircleDot, GraduationCap, Plug, Power, Search, X } from 'lucide-react'
+import { Check, Circle, CircleDot, GraduationCap, Plug, Power, Search, X } from 'lucide-react'
 import { useState } from 'react'
-import { Badge, Card, CardHeader, EmptyState, PageHeader, StatusDot } from '../components/ui'
+import { Badge, Card, CardHeader, EmptyState, PageHeader, Stats, StatusDot } from '../components/ui'
 import StakeBets from '../components/StakeBets'
 import { api, type StakeOrder } from '../lib/api'
 import { refresh } from '../lib/settings'
@@ -22,7 +22,7 @@ function Toggle({ on, onChange, disabled }: { on: boolean; onChange: (v: boolean
       aria-checked={on}
       disabled={disabled}
       onClick={() => onChange(!on)}
-      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-40 ${on ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-700'}`}
+      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-40 ${on ? 'bg-accent' : 'bg-zinc-700'}`}
     >
       <span className={`absolute top-0.5 size-5 rounded-full bg-white shadow transition-all ${on ? 'left-[22px]' : 'left-0.5'}`} />
     </button>
@@ -49,7 +49,7 @@ function OrderRow({ o }: { o: StakeOrder }) {
         {o.status === 'pending_approval' && (
           <div className="flex gap-1.5">
             <button onClick={() => approve.mutate()} disabled={approve.isPending}
-              className="flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-700">
+              className="flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-accent-ink hover:bg-accent-strong transition-colors">
               <Check className="size-3.5" /> Approve
             </button>
             <button onClick={() => reject.mutate()} className="rounded-md px-2 py-1 text-xs text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800">
@@ -97,12 +97,12 @@ export default function Stake() {
         actions={s?.execution_enabled ? <Badge tone="warn">Execution ON</Badge> : <Badge>Execution off</Badge>}
       />
 
-      <div className="grid gap-4 lg:grid-cols-4">
-        <Card className="px-5 py-4">
-          <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+      <Stats>
+        <div className="min-w-0 bg-zinc-900 px-5 py-4">
+          <div className="flex items-center gap-2 text-[13px] text-zinc-400">
             <Plug className="size-3.5" /> Helper
           </div>
-          <div className="mt-2 flex items-center gap-2 text-lg font-semibold">
+          <div className="mt-1 flex items-center gap-2 text-lg font-semibold text-zinc-50">
             <StatusDot tone={h?.connected ? 'ok' : 'off'} /> {h?.connected ? 'Connected' : 'Not connected'}
           </div>
           <div className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
@@ -114,23 +114,23 @@ export default function Stake() {
               chrome://extensions (or restart Chrome)
             </div>
           )}
-        </Card>
-        <Card className="px-5 py-4">
-          <div className="text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Stake balance</div>
-          <div className="tabular mt-2 text-2xl font-semibold">{inr === undefined ? '—' : rupees(inr)}</div>
+        </div>
+        <div className="min-w-0 bg-zinc-900 px-5 py-4">
+          <div className="text-[13px] text-zinc-400">Stake balance</div>
+          <div className="tabular mt-1 text-[22px] font-semibold leading-tight tracking-[-0.02em] text-zinc-50">{inr === undefined ? '—' : rupees(inr)}</div>
           <div className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">{h?.error ? h.error.slice(0, 80) : 'Read from your Stake tab'}</div>
-        </Card>
-        <Card className="px-5 py-4">
-          <div className="text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">{s?.limits.budget == null ? 'Sent to Stake so far' : 'Test budget left'}</div>
-          <div className="tabular mt-2 text-2xl font-semibold">
+        </div>
+        <div className="min-w-0 bg-zinc-900 px-5 py-4">
+          <div className="text-[13px] text-zinc-400">{s?.limits.budget == null ? 'Sent to Stake so far' : 'Test budget left'}</div>
+          <div className="tabular mt-1 text-[22px] font-semibold leading-tight tracking-[-0.02em] text-zinc-50">
             {s ? rupees(s.limits.budget == null ? s.spent_total : (s.budget_left ?? 0)) : '…'}</div>
           <div className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
             {s ? (s.limits.budget == null ? 'no total limit (none set in .env)' : `${rupees(s.spent_total)} of ${rupees(s.limits.budget)} used`) : ''}
           </div>
-        </Card>
-        <Card className="px-5 py-4">
-          <div className="text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Limits</div>
-          <div className="tabular mt-2 text-sm">
+        </div>
+        <div className="min-w-0 bg-zinc-900 px-5 py-4">
+          <div className="text-[13px] text-zinc-400">Limits</div>
+          <div className="mt-1 text-sm text-zinc-100">
             {s ? [s.limits.max_bet == null ? 'no per-bet limit' : `${rupees(s.limits.max_bet)} per bet`,
               s.limits.max_bets_per_day == null ? 'no daily limit' : `${s.limits.max_bets_per_day}/day`,
               s.limits.approval_above == null ? null : `approval above ${rupees(s.limits.approval_above)}`,
@@ -138,8 +138,8 @@ export default function Stake() {
             ].filter(Boolean).join(' · ') : '…'}
           </div>
           <div className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">{s ? `${s.bets_today} sent today · change in .env` : ''}</div>
-        </Card>
-      </div>
+        </div>
+      </Stats>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <Card>
@@ -161,15 +161,22 @@ export default function Stake() {
                       : 'Listener not reporting. Reload the extension, then the Stake tab.'}
                   </div>
                 )}
-                <div className="mt-2 space-y-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                  <div>{s?.multi_request_learned ? '✓ Multi bets learned' : '○ Multi bets: place one multi by hand'}</div>
-                  <div>{s?.bet_list_learned ? '✓ My Bets list learned' : '○ My Bets: open My Bets → Sports → Active'}</div>
-                  <div>{s?.cashout_request_learned ? '✓ Cash-out learned' : '○ Cash-out: cash out one bet by hand'}</div>
-                </div>
+                <ul className="mt-2 space-y-0.5 text-xs text-zinc-400">
+                  {([
+                    [s?.multi_request_learned, 'Multi bets learned', 'Multi bets: place one multi by hand'],
+                    [s?.bet_list_learned, 'My Bets list learned', 'My Bets: open My Bets → Sports → Active'],
+                    [s?.cashout_request_learned, 'Cash-out learned', 'Cash-out: cash out one bet by hand'],
+                  ] as const).map(([done, yes, no]) => (
+                    <li key={yes} className="flex items-center gap-1.5">
+                      {done ? <Check className="size-3.5 shrink-0 text-emerald-400" /> : <Circle className="size-3 shrink-0 text-zinc-500" />}
+                      {done ? yes : no}
+                    </li>
+                  ))}
+                </ul>
                 <div className="mt-2 text-xs">
                   {s?.bet_request_learned
-                    ? <span className="text-emerald-600 dark:text-emerald-400">✓ Bet request learned ({s.bet_operation})</span>
-                    : <span className="text-amber-600 dark:text-amber-400">Bet request not learned yet</span>}
+                    ? <span className="inline-flex items-center gap-1.5 text-emerald-400"><Check className="size-3.5" /> Bet request learned ({s.bet_operation})</span>
+                    : <span className="text-amber-300">Bet request not learned yet</span>}
                 </div>
               </div>
               <Toggle on={Boolean(s?.learn_mode)} onChange={(v) => settings.mutate({ learn_mode: v })} />
@@ -231,7 +238,7 @@ export default function Stake() {
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px] text-sm">
               <thead>
-                <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
                   <th className="px-5 py-2 font-medium">Match</th>
                   <th className="px-3 py-2 font-medium">Kickoff</th>
                   <th className="px-3 py-2 font-medium">Market</th>

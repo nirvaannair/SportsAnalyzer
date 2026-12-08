@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Guide } from '../components/Guide'
 import MatchAnalysisDialog from '../components/MatchAnalysis'
-import { Badge, Card, CardHeader, EmptyState, PageHeader, StatusDot } from '../components/ui'
+import { Badge, Card, CardHeader, EmptyState, PageHeader, Stats, StatusDot } from '../components/ui'
 import { LegResult } from '../components/LegResult'
 import { api, type AutopilotDecision, type AutopilotLeg, type AutopilotStrategy } from '../lib/api'
 import { refresh } from '../lib/settings'
@@ -126,7 +126,7 @@ export default function Autopilot() {
         description="What the automatic betting does every cycle: matches analysed, picks made, why it bet or didn't, and each real bet's way to Stake."
         actions={
           <button onClick={() => run.mutate()} disabled={run.isPending}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900">
+            className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-accent-ink transition-colors hover:bg-accent-strong disabled:opacity-50">
             <Play className="size-3.5" />{run.isPending ? 'Running…' : 'Run cycle now'}
           </button>
         }
@@ -145,19 +145,19 @@ export default function Autopilot() {
         },
       ]} />
 
-      <div className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-4">
+      <Stats className="mb-6 grid-cols-1 sm:grid-cols-4">
         {[
           ['Execution', st?.execution_enabled ? 'ok' : 'off', st ? (st.execution_enabled ? 'On' : 'Off') : '…'],
           ['Stake helper', st?.helper?.connected ? 'ok' : 'bad', st?.helper?.connected ? `Connected · v${st.helper.version}` : 'Offline: open a Stake tab'],
           ['Real strategies on', realOn.length ? 'ok' : 'warn', realOn.length ? realOn.map((s) => s.name).join(', ') : 'None switched on'],
           ['Next cycle', 'ok', `${until(data.data?.next_cycle_at)} · last ${time(latest?.at)}`],
         ].map(([label, tone, text]) => (
-          <Card key={label} className="px-4 py-3">
-            <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-zinc-500"><StatusDot tone={tone as 'ok'} />{label}</div>
-            <div className="mt-1 text-sm">{text}</div>
-          </Card>
+          <div key={label} className="min-w-0 bg-zinc-900 px-5 py-3.5">
+            <div className="flex items-center gap-2 text-[13px] text-zinc-400"><StatusDot tone={tone as 'ok'} />{label}</div>
+            <div className="mt-1 text-sm font-medium text-zinc-100">{text}</div>
+          </div>
         ))}
-      </div>
+      </Stats>
       {run.isError && <p className="mb-4 text-sm text-rose-600">Cycle failed: {String(run.error)}</p>}
 
       <Card className="mb-6">

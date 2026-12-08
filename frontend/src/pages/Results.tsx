@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Target } from 'lucide-react'
 import { useState } from 'react'
 import { LegResult } from '../components/LegResult'
-import { Badge, Card, CardHeader, EmptyState, PageHeader, Stat } from '../components/ui'
+import { Badge, Card, CardHeader, EmptyState, PageHeader, Stat, Stats } from '../components/ui'
 import { api, type ClvTotals, type PickScores, type ResultGroup } from '../lib/api'
 import { refresh } from '../lib/settings'
 
@@ -30,7 +30,7 @@ function GroupTable({ rows }: { rows: ResultGroup[] }) {
     <div className="overflow-x-auto">
       <table className="w-full min-w-[820px] text-sm">
         <thead>
-          <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+          <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
             <th className="px-5 py-2.5 font-medium">Group</th>
             <th className="px-3 py-2.5 text-right font-medium">Legs</th>
             <th className="px-3 py-2.5 text-right font-medium">Won</th>
@@ -73,15 +73,15 @@ function ClosingLine({ clv }: { clv: ClvTotals }) {
   return (
     <Card className="mb-6">
       <CardHeader title="Closing-line value (CLV)" aside={<span className="text-xs text-zinc-500">closing line: {clv.reference.join(', then ')} (The Odds API)</span>} />
-      <div className="grid grid-cols-2 gap-4 px-5 py-4 lg:grid-cols-4">
+      <Stats bare className="grid-cols-2 lg:grid-cols-4">
         <Stat label="Legs with a closing price" value={`${clv.n}`} hint="decided legs whose match had a price from The Odds API just before kickoff" />
         <Stat label="Average CLV" value={clv.mean == null ? '—' : `${clv.mean >= 0 ? '+' : ''}${pct(clv.mean)}`}
           hint="price taken ÷ closing price − 1: above 0 = we beat the market's final price" />
         <Stat label="Beat the close" value={pct(clv.beat_close, 0)} hint="share of legs priced better than the close" />
         <Stat label="Value at the close" value={clv.mean_fair == null ? '—' : `${clv.mean_fair >= 0 ? '+' : ''}${pct(clv.mean_fair)}`}
           hint="price × the closing chance with the bookmaker's margin removed − 1: the expected return if the closing line is right" />
-      </div>
-      <p className="px-5 pb-4 text-xs text-zinc-500">
+      </Stats>
+      <p className="px-5 py-3 text-xs text-zinc-500">
         Win/loss records need thousands of bets to tell skill from luck; beating the closing line shows it much sooner.
         Consistently negative CLV means the picks are taking worse prices than the market settles on: no edge yet.
       </p>
@@ -145,12 +145,12 @@ function Correction() {
         )}
         {cv && (
           <div className="overflow-x-auto">
-            <div className="mb-1 text-xs font-medium uppercase tracking-wide text-zinc-500">
+            <div className="mb-1 text-xs font-medium text-zinc-500">
               Honest check: fitted without each match, scored on it (cross-validated)
             </div>
             <table className="w-full min-w-[760px] text-sm">
               <thead>
-                <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
                   <th className="px-5 py-2 font-medium">Picks</th>
                   <th className="px-3 py-2 text-right font-medium">Results</th>
                   <th className="px-3 py-2 text-right font-medium">Hit rate</th>
@@ -234,12 +234,12 @@ export default function Results() {
         }
       />
       {t && (
-        <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <Stats className="mb-6 grid-cols-2 lg:grid-cols-4">
           <Stat label="Legs decided" value={`${t.decided}`} hint={`${t.won} won · ${t.lost} lost${t.open ? ` · ${t.open} still open` : ''}`} />
           <Stat label="Hit rate" value={pct(t.hit_rate)} hint={`model said ${pct(t.mean_p)} on ${t.with_model_chance} legs with a model chance`} />
           <Stat label="Corrected chance" value={pct(t.mean_p_corrected)} hint="what the correction now expects of the same legs" />
           <Stat label="Differs from Stake" value={`${t.mismatches}`} hint="legs where our result and Stake's disagree (Stake's counts)" />
-        </div>
+        </Stats>
       )}
       {s?.clv && <ClosingLine clv={s.clv} />}
       <Correction />
@@ -250,7 +250,7 @@ export default function Results() {
             <div className="flex flex-wrap gap-1">
               {GROUPS.map((g) => (
                 <button key={g.value} onClick={() => setGroup(g.value)}
-                  className={`rounded-md px-2 py-1 text-xs ${group === g.value ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900' : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
+                  className={`rounded-md px-2 py-1 text-xs ${group === g.value ? 'bg-zinc-700/80 text-zinc-50' : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
                   {g.label}
                 </button>
               ))}
@@ -268,7 +268,7 @@ export default function Results() {
           <div className="overflow-x-auto">
             <table className="w-full min-w-[700px] text-sm">
               <thead>
-                <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
                   <th className="px-5 py-2.5 font-medium">Strategy</th>
                   <th className="px-3 py-2.5 font-medium">Money</th>
                   <th className="px-3 py-2.5 text-right font-medium">Slips</th>
@@ -313,7 +313,7 @@ export default function Results() {
         <div className="overflow-x-auto">
           <table className="w-full min-w-[900px] text-sm">
             <thead>
-              <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+              <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
                 <th className="px-5 py-2.5 font-medium">Leg</th>
                 <th className="px-3 py-2.5 font-medium">Bet</th>
                 <th className="px-3 py-2.5 font-medium">Model</th>

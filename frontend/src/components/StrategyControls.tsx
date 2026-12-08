@@ -16,7 +16,7 @@ const MODES: { value: StrategyRow['mode']; label: string; hint: string }[] = [
 function Switch({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
   return (
     <button role="switch" aria-checked={on} onClick={() => onChange(!on)}
-      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${on ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-700'}`}>
+      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${on ? 'bg-accent' : 'bg-zinc-700'}`}>
       <span className={`absolute top-0.5 size-4 rounded-full bg-white shadow transition-all ${on ? 'left-[18px]' : 'left-0.5'}`} />
     </button>
   )
@@ -182,7 +182,7 @@ function StrategyRowView({ s, limit }: { s: StrategyRow; limit: number | null | 
           {MODES.map((m) => (
             <button key={m.value} title={m.hint} onClick={() => setMode(m.value)}
               className={`rounded-md px-2.5 py-1 ${s.mode === m.value
-                ? m.value === 'paper' ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900' : 'bg-amber-500 text-white'
+                ? m.value === 'paper' ? 'bg-zinc-700/80 text-zinc-50' : 'bg-amber-400 text-zinc-950'
                 : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
               {m.label}
             </button>
@@ -287,7 +287,7 @@ export default function StrategyControls() {
       />
       <div className="grid grid-cols-2 gap-3 border-b border-zinc-100 px-5 py-3 text-sm sm:grid-cols-5 dark:border-zinc-800">
         {[
-          ['Stake wallet', balance === undefined ? (st?.helper?.connected ? '—' : 'helper offline') : rupees(balance),
+          ['Stake wallet', balance === undefined ? (st?.helper?.connected ? '—' : 'helper offline') : `₹${balance.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`,
             st?.helper?.last_seen ? `read ${new Date(st.helper.last_seen).toLocaleTimeString()}` : 'from your Stake tab'],
           ['In open Stake bets', exposure.data ? rupees(exposure.data.real.stake) : '…',
             exposure.data ? `pays ${rupees(exposure.data.real.potential_payout)} if all win` : ''],

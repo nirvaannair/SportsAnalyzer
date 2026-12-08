@@ -1189,6 +1189,55 @@ The owner wants to see where things go wrong without anyone digging through cons
 - The Stake helper's own reports need helper **v0.1.7**: reload the extension once in `chrome://extensions`.
   Its heartbeat-based events (connects, errors) work with the old version too.
 
+### Design context: PRODUCT.md (2026-12-06)
+`PRODUCT.md` (repo root) records the product facts that dashboard design work must respect, for the Impeccable design
+skill in `.claude/skills/impeccable/`. It covers the single owner on one laptop (no phone layout needed), their main
+jobs (1. understand *why*: analysis, slip reasoning, models, patterns; 2. act on bets: approve, cash out, modes), plain
+English kept on every page but quieter so the numbers come first, and honest reporting even when the models trail the
+market.
+
+### New dashboard look (2026-12-06)
+Offered three design directions, the owner chose **"the category standard"**: a first-class dark analytics product
+played straight, judged against **Stripe Dashboard** and **FotMob / Sofascore** (recorded in `PRODUCT.md`). What changed:
+- **Always dark** (`<html class="dark">`), because the app is used in the evening. The colours live in one place:
+  `frontend/src/index.css` re-tunes Tailwind's `zinc` scale (ground `#0b0b0d`, panels `#121215`, hairlines `#222228`)
+  and adds one **indigo accent** (`bg-accent`, `text-accent`, `bg-accent-soft`) used only for the active page, selection,
+  focus and primary buttons. Green, red and amber mean win/value, loss/error and waiting.
+- **Inter** is self-hosted (`frontend/src/assets/fonts/`). Figures line up (`tabular-nums`) in right-aligned cells and
+  anything with the `tabular` class. Not everywhere, because that widens Inter's hyphens.
+- **Headline figures are joined strips:** wrap `<Stat>`s in `<Stats>` (`components/ui.tsx`). `<Stats bare>` goes inside a Card.
+- **The plain-English guide is quieter:** a "What am I looking at?" button in each page header (`PageHeader` has a slot
+  for it). It opens a right-hand panel on wide screens, or a panel under the header otherwise, and stays open across
+  pages once opened (`components/Guide.tsx`, saved in the browser).
+- Labels and table headers are sentence case, without small tracked capitals. Selected segments are `bg-zinc-700/80`,
+  and primary buttons are `bg-accent text-accent-ink`.
+- Money that can go up or down uses `<SignedRupees>` (`+₹1.10`, `−₹15.94` with a true minus, green or red). On/off
+  switches turn indigo when on. Motion only answers a state change, except the step-by-step replay on Live analysis
+  and Bet slips. No looping pulses; the only loops are "waiting" dots and run spinners while work is running.
+- **The design system is written down in `DESIGN.md`** (named "The Evening Ledger": tokens, type sizes, components,
+  do's and don'ts), with a machine-readable copy in `.impeccable/design.json`. Read it before restyling anything. The
+  direction contract is `.impeccable/surfaces/frontend-src-app-tsx.md`.
+- Checked by an independent design review (the five main pages at 1536×864, `.impeccable/review/*.png`). Every
+  scored fix is done. **Open decision for the owner:** a picks table with one-click Approve on the Overview (offered,
+  not built). Known leftovers that don't show: light-mode classes such as `bg-white` remain next to their `dark:`
+  versions, and are harmless because the app is always dark. A few counts use 9–10 px text.
+
+### ML model review: docs/ml-model-review.md (2026-12-06)
+A read-only review of every model and correction layer (usage, accuracy, data, standards); nothing in the app was
+changed. **None of its fixes is built yet.** Headlines: the foundations meet standard practice (odds firewall,
+point-in-time inputs, season-by-season testing, honest scoring). The ensemble is well calibrated in the backtest but
+behind the bookmakers by 0.0147 log loss on 1X2 [0.0128, 0.0167] and 0.0066 on O/U, in all ten leagues; most of
+that gap already exists against prices from days before kick-off. Findings to fix first:
+1. `players` inputs use the real XI in training and a guessed XI live ("regulars not starting" averages 3.27 in
+   played matches, 0.24 in upcoming ones); the group is on in the live models.
+2. The selected-pick correction is active on a count of picks alone; its cross-validated check currently says it
+   makes chances worse (0.5954 → 0.5989).
+3. Input-group selection acts on noise: changing only XGBoost's random seed moves the score by 0.0003–0.0008, the
+   size of the bar. Only `af_stats` is a proven gain (+0.001), and it comes from API-Football (Pro ends 2027-01-04).
+4. Final models never fit the newest 15% of matches (after 2025-03-29); a refit measured about +0.001.
+Also: the temperature correction activates at 200 matches with an interval of [0.84, 1.80]; the neural net stops
+at epoch 2; `nn_auto` is worse than `nn`; the stored `xgb` backtest is 203 rows short (cause not found).
+
 ### Next steps (in order)
 0. **Owner's decision (2026-12-04): Compounder (strategy 2) stays on Auto**, with Execution ON, even though the
    edge reality check shows no edge level has made money in the backtest (its bets are ₹1 test bets within the
