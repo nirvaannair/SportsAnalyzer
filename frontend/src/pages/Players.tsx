@@ -79,7 +79,7 @@ function PlayerTable({ rows, onTeam }: { rows: PlayerRow[]; onTeam?: (id: number
 }
 
 function TeamView({ teamId, onBack }: { teamId: number; onBack: () => void }) {
-  const squad = useQuery({ queryKey: ['squad', teamId], queryFn: () => api.squad(teamId) })
+  const squad = useQuery({ queryKey: ['squad', teamId], queryFn: () => api.squad(teamId), refetchInterval: false })
   const s = squad.data
   if (!s) return <Card><p className="px-5 py-6 text-sm text-zinc-500">{squad.isError ? (squad.error as Error).message : 'Loading…'}</p></Card>
   const groups = ['FWD', 'MID', 'DEF', 'GK']
@@ -124,9 +124,10 @@ export default function Players() {
   const players = useQuery({
     queryKey: ['players', league, q, current, season, club, scope],
     queryFn: () => api.players({ league, q, current, season, scope, team_id: club ? Number(club) : undefined }),
+    refetchInterval: false,  // heavy, and changes at most daily: no 15 s re-poll (code review P1)
   })
-  const clubs = useQuery({ queryKey: ['players', 'teams', league, scope], queryFn: () => api.playerTeams(league, scope) })
-  const lineups = useQuery({ queryKey: ['scraper', 'totals'], queryFn: api.scraperTotals })
+  const clubs = useQuery({ queryKey: ['players', 'teams', league, scope], queryFn: () => api.playerTeams(league, scope), refetchInterval: false })
+  const lineups = useQuery({ queryKey: ['scraper', 'totals'], queryFn: api.scraperTotals, refetchInterval: false })
   const n = lineups.data?.matches_with_lineups ?? 0
 
   return (

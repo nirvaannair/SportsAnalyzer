@@ -216,6 +216,7 @@ chunk_years = 2                 # size of each older chunk
 recent_every_hours = 2          # fetch recent results + upcoming fixtures this often (alongside the backfill)
 health_grace_minutes = 45       # Scraper page: a job counts as overdue this long after it was due
 health_runs = 200               # newest runs looked at for the Scraper page's health lines
+form_default_days = 14          # Scraper page: a new run's date range starts this many days back
 recent_days_back = 10
 recent_days_ahead = 14
 load_every_minutes = 15         # load lineups this often while a long crawl runs
@@ -2167,6 +2168,9 @@ wide_screen_px = 1536           # the plain-English guide becomes a side column 
 
 [ui.coverage]                   # "What API-Football has collected" page
 full_share = 0.95               # a cell is green ("complete") at this share of the season's finished matches, amber below
+
+[ui.matches]                    # Matches page
+page_size = 50                  # matches per page (the API returns at most 500)
 
 [ui.refresh_seconds]            # how often pages re-ask the API for fresh numbers
 live = 3

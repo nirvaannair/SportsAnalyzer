@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Guide, type GuideItem } from '../components/Guide'
 import { Badge, Card, CardHeader, EmptyState, PageHeader, StatusDot } from '../components/ui'
 import { api, type TrainingRun, type TrainingScore } from '../lib/api'
+import { useFollowActive } from '../lib/hooks'
 import { refresh, setting } from '../lib/settings'
 
 const STATUS_TONE: Record<TrainingRun['status'], 'ok' | 'warn' | 'off' | 'bad'> = {
@@ -450,9 +451,8 @@ export default function Training() {
   const runs = useQuery({ queryKey: ['training', 'runs'], queryFn: api.trainingRuns, refetchInterval: refresh('live') })
   const list = runs.data ?? []
   const active = list.find(isActive)
-  const [selected, setSelected] = useState<number | null>(null)
+  const [selected, setSelected] = useFollowActive(active?.id)  // follows a newly started run
   const runId = selected ?? active?.id ?? list[0]?.id ?? null
-  useEffect(() => { if (active) setSelected(null) }, [active?.id])
 
   const detail = useQuery({
     queryKey: ['training', 'run', runId],

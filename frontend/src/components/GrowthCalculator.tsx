@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { api } from '../lib/api'
+import { useResettable } from '../lib/hooks'
 
 const rupees = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: v < 100 ? 2 : 0 })}`
 const pct = (v: number, digits = 1) => `${(v * 100).toFixed(digits)}%`
@@ -11,12 +12,11 @@ export default function GrowthCalculator({ startingBet, odds, reinvestPct, onApp
   startingBet: number; odds: number; reinvestPct: number
   onApply?: (v: { starting_bet: number; target_odds: number; reinvest_pct: number }) => void
 }) {
-  const [bet, setBet] = useState(startingBet)
-  const [target, setTarget] = useState(odds)
-  const [reinvest, setReinvest] = useState(reinvestPct)
+  const [bet, setBet] = useResettable(startingBet)
+  const [target, setTarget] = useResettable(odds)
+  const [reinvest, setReinvest] = useResettable(reinvestPct)
   const [chance, setChance] = useState<number | null>(null) // null = the app's default for these odds
   const [wallet, setWallet] = useState<number | null>(null) // null = the Stake wallet
-  useEffect(() => { setBet(startingBet); setTarget(odds); setReinvest(reinvestPct) }, [startingBet, odds, reinvestPct])
 
   const valid = bet > 0 && target > 1 && reinvest >= 0 && reinvest <= 100
   const growth = useQuery({

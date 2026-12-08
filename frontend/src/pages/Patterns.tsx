@@ -9,7 +9,7 @@ import { api, type PatternMarket, type PatternRow, type PatternRunRow, type Patt
 import { modelLabel } from '../lib/models'
 import { refresh } from '../lib/settings'
 
-export const MARKET_LABEL: Record<PatternMarket, string> = { '1x2': 'Home / draw / away', ou25: 'Over / Under 2.5', btts: 'Both teams score' }
+const MARKET_LABEL: Record<PatternMarket, string> = { '1x2': 'Home / draw / away', ou25: 'Over / Under 2.5', btts: 'Both teams score' }
 const MARKETS: PatternMarket[] = ['1x2', 'ou25', 'btts']
 const STATUS_TONE = { confirmed: 'accent', candidate: 'neutral', faded: 'warn', dropped: 'neutral' } as const
 const STATUS_WORD = {

@@ -4,7 +4,8 @@ import {
   Newspaper, Power, Receipt, ReceiptText, ScanSearch, ScrollText, Settings, Sparkles, Target, Users, Wallet,
 } from 'lucide-react'
 import type { ComponentType } from 'react'
-import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
+import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { GUIDE_RAIL_ID } from './components/Guide'
 import { StatusDot } from './components/ui'
 import { api } from './lib/api'
@@ -158,11 +159,14 @@ function Sidebar() {
 
 export default function App() {
   const placeholders = NAV.flatMap((s) => s.items).filter((i) => i.phase)
+  const { pathname } = useLocation()
   return (
     <div className="flex min-h-screen">
       <Sidebar />
       <main className="flex min-w-0 flex-1 justify-center gap-8 px-10 pb-12 pt-7">
         <div className="w-full min-w-0 max-w-7xl">
+          {/* One boundary per page: a page that throws shows its error here, the sidebar and other pages keep working */}
+          <ErrorBoundary key={pathname} page={pathname}>
           <Routes>
             <Route path="/" element={<Overview />} />
             <Route path="/live" element={<LiveAnalysis />} />
@@ -202,6 +206,7 @@ export default function App() {
             ))}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          </ErrorBoundary>
         </div>
         {/* Plain-English guide column (filled by <Guide> on each page), only on very wide screens */}
         <aside id={GUIDE_RAIL_ID} className="sticky top-7 hidden h-fit max-h-[calc(100vh-3.5rem)] w-80 shrink-0 overflow-y-auto 2xl:block 2xl:empty:hidden" />

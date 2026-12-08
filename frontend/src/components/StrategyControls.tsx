@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Eye, HelpCircle, Play, RotateCcw } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { api, type SlipPreview, type StrategyRow } from '../lib/api'
+import { useResettable } from '../lib/hooks'
 import MatchAnalysisDialog from './MatchAnalysis'
 import { Badge, Card, CardHeader } from './ui'
 import { refresh, setting } from '../lib/settings'
@@ -230,8 +231,7 @@ function Label({ text, hint }: { text: string; hint?: string }) {
 function NumberField({ label, value, step, onSave, suffix, hint }: {
   label: string; value: number; step: number; onSave: (v: number) => void; suffix?: string; hint?: string
 }) {
-  const [local, setLocal] = useState(String(value))
-  useEffect(() => setLocal(String(value)), [value])
+  const [local, setLocal] = useResettable(String(value))
   return (
     <label className="block">
       <Label text={label} hint={hint} />

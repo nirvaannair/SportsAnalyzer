@@ -24,7 +24,7 @@ API-Football Pro, and tidy-up. Phase 8 is the code review's dashboard items, don
 | 5 | The code review's model findings | M2, M4–M12 | To do |
 | 6 | Ready for API-Football Pro ending (2027-01-05) | D2, M3, D6, D8, D9 | To do, **before 2027-01-04** (may jump the queue if phases 2–5 run late) |
 | 7 | Settings, platform and the no-hard-coded-values rule | section 7 backend items, the section 9 constants list, P2, section 8 leftovers | To do |
-| 8 | The code review's dashboard items (impeccable session) | section 7: error boundary, Settings page saves only changes, empty number fields, 422 messages, Logs "load older", oxlint warnings; P1's Players auto-refresh; R13's Value bets text; section 9's `Matches.tsx` constants | In progress, separate session |
+| 8 | The code review's dashboard items (impeccable session) | section 7: error boundary, Settings page saves only changes, empty number fields, 422 messages, Logs "load older", oxlint warnings; P1's Players auto-refresh; R13's Value bets text; section 9's `Matches.tsx` constants | **Done** (2026-12-08); its backend leftovers are listed under phase 7 and phase 11 |
 
 ## Part B: the model review (`docs/ml-model-review.md`), after Part A
 
@@ -63,3 +63,33 @@ Tests: `tests/test_review_phase1.py`.
 | **R2** "only very sure" and the wallet cap switched off when the wallet reading was missing | The last good wallet reading is kept with its time; a heartbeat without a balance no longer wipes it. Real modes fail closed: with no reading, or one older than `strategies.sure_mode.max_wallet_age_minutes`, sure mode stays on and real slips are blocked. The ₹5,000 test counts the available balance **plus** the stakes of open real slips, so money in flight doesn't switch sure mode off. | `wallet_reading`, `open_real_stakes`, `sure_rule`, `plan` in `backend/strategies/engine.py`; `kept_balances` in `backend/api/routes_stake.py` |
 | **R12** `max_over_target = 0` made the slip search loop forever under the cycle lock | The window grows by at least `strategies.simple.min_window_step` per round and stops after `strategies.simple.max_window_rounds`. | `best_chance_multi` in `backend/strategies/core.py` |
 | **P1** `cfg()` read two file timestamps on every call | Timestamps are checked at most every `app.settings_recheck_seconds` (1 s); a Settings page save still applies at once. 135,000 calls (one Bet slips request): about 19.5 s before, 0.07 s after. Sharing predictions across strategies within one request (the rest of P1) is left for phase 7. | `settings()` in `backend/core/settings.py` |
+
+## Phase 8: the code review's dashboard items (done 2026-12-08)
+
+Done with the impeccable design skill, inside `DESIGN.md` ("The Evening Ledger"). Checked in the browser preview
+against a read-only API (`SA_BACKGROUND=0`, `.claude/launch.json`): all 21 pages draw with no console errors.
+`npx oxlint`: 16 warnings → 0. Test: the new log route in `tests/test_eventlog.py`.
+
+| Finding | What changed | Where |
+|---|---|---|
+| **Section 7** no React error boundary | Every page has its own boundary (keyed by the address) and the whole dashboard has an outer one. A page that throws shows "This page couldn't be drawn" with the error; the sidebar and other pages keep working. A missing setting key gets a "Reload page" action (the dashboard reads settings when the page loads). The crash is sent to the app's log (`POST /api/logs/dashboard`, part "dashboard"), so it shows on the Logs page. | `frontend/src/components/ErrorBoundary.tsx`, `App.tsx`, `main.tsx`, `dashboard_error` in `backend/api/routes_logs.py` |
+| **Section 7** the Settings page saved the whole section | Only the values that differ from what was loaded are sent (`changes()`, groups compared key by key; a list is sent whole), so other defaults in the section keep following `settings.toml`. | `frontend/src/pages/Settings.tsx` |
+| **Section 7** a cleared number field sent 0 | An empty or non-numeric number box, or JSON that doesn't parse, is marked in red with what to fix, and Save stays off until every value reads ("Fix the highlighted value to save"). Typed text is no longer reformatted while typing. | `Field` in `frontend/src/pages/Settings.tsx` |
+| **Section 7** 422 errors showed "[object Object]" | `errorText()` turns FastAPI's list of `{loc, msg}` into one line, e.g. "values: Field required". | `frontend/src/lib/api.ts` |
+| **Section 7** Logs "load older" left a gap | While older pages are shown, the newest page is frozen (no re-polling), rows are de-duplicated by id, and "Back to the newest" resumes live updates. | `frontend/src/pages/Logs.tsx` |
+| **Section 7** 16 oxlint warnings | State copied from props is reset while rendering (`useResettable`), the Scraper and Training pages follow a newly started run with `useFollowActive`, "now" comes from `useNow` instead of reading the clock in render, the Guide finds its header slot with `useSyncExternalStore`, and `Patterns.tsx` exports only its page. | `frontend/src/lib/hooks.ts` and the pages named |
+| **P1** Players re-polled every 15 s | Players, its club list, squads and lineup totals load once (`refetchInterval: false`). | `frontend/src/pages/Players.tsx` |
+| **R13** Value bets header described the old value rule; "+-3%" | The slip header says what the strategy really does ("3 matches, total odds 20+ · the likeliest picks, no value rule"); signed values print "+4.2%" / "−3.0%" in green or red; the slip's figures are one joined strip. | `frontend/src/pages/ValueBets.tsx` |
+| **Section 9** `Matches.tsx` `edge > 0.05` and `PAGE = 50` | The value flag uses `forward.value_min_edge`; the page size is `ui.matches.page_size`. The Scraper form's 14-day default range is `scraper.form_default_days`. | `frontend/src/pages/Matches.tsx`, `Scraper.tsx`, `config/settings.toml` |
+
+**Not done here, because they need backend work:**
+- **ML 9, uncertainty on the Models page:** `/api/models` returns one log loss per model and market, with no
+  per-match losses and no intervals, so there is nothing to draw yet. Phase 11 has to store per-match losses (or
+  bootstrap intervals) with each backtest and return them; the Models page can then show the interval next to every
+  log-loss comparison.
+- **Section 7, settings (phase 7):** the API should drop overrides equal to the default or no longer known, check
+  ranges, whole numbers and list item shapes, and write `settings.local.json` atomically. The page now sends only
+  changes and refuses empty numbers, but a bad value typed in a JSON list still reaches the API unchecked.
+- **Health strip:** the planning table listed it for this phase, but the code review has no dashboard item for it;
+  R13's "flag orders stuck in sent" is a backend change (`logstore.py`) and stays with phase 2.
+

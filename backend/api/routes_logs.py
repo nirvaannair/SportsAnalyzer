@@ -20,6 +20,7 @@ from backend.database.engine import AsyncSessionFactory
 
 router = APIRouter(prefix="/api/logs")
 helper_log = logging.getLogger("sportsanalyzer.helper")
+dashboard_log = logging.getLogger("sportsanalyzer.dashboard")
 
 UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days", "w": "weeks"}
 
@@ -85,6 +86,22 @@ async def helper_event(body: HelperEvent) -> dict[str, bool]:
     didn't answer... Masked and cut like every other event."""
     helper_log.log(logging.getLevelName(body.level.upper()), "Stake helper: %s", body.message,
                    extra={"context": body.context})
+    return {"ok": True}
+
+
+class DashboardError(BaseModel):
+    message: str = Field(min_length=1)
+    page: str
+    stack: str | None = None
+
+
+@router.post("/dashboard")
+async def dashboard_error(body: DashboardError) -> dict[str, bool]:
+    """A dashboard page that crashed while drawing (its error boundary caught it), e.g. a setting key that is
+    missing: on record under component "dashboard", so it shows on the Logs page without anyone opening the
+    browser console."""
+    dashboard_log.error("Dashboard page %s crashed: %s", body.page, body.message,
+                        extra={"context": {"page": body.page, "stack": body.stack}})
     return {"ok": True}
 
 
