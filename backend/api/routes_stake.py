@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -83,7 +84,14 @@ from backend.results import apply_stake_answer, stake_result_requests
 
 router = APIRouter(prefix="/api/stake")
 
-_SECRET_KEYS = ("token", "authorization", "cookie", "password", "session")
+_SECRET_KEYS = ("token", "authorization", "cookie", "password", "session")  # anywhere in the name
+# Whole words of a name (camelCase / snake_case split), so `vipInfo` isn't a "pin" (code review S7).
+_SECRET_WORDS = frozenset({"secret", "apikey", "otp", "totp", "tfa", "2fa", "mfa", "pin", "passcode", "passphrase",
+                           "credential", "credentials", "seed", "mnemonic", "signature"})
+# A "code" is secret when it is the whole name or sits next to one of these (qrCodeUrl, twoFactorCode); a
+# countryCode or bonusCodeId is not.
+_CODE_WORDS = frozenset({"qr", "verification", "verify", "auth", "two", "factor", "recovery", "backup", "sms",
+                         "email", "security", "reset", "confirm", "confirmation", "login", "otp", "tfa", "2fa"})
 
 
 # ----------------------------------------------------------------------------- helpers
@@ -99,10 +107,26 @@ async def _put(session: AsyncSession, key: str, value: Any) -> None:
         index_elements=["key"], set_={"value": statement.excluded.value, "updated_at": func.now()}))
 
 
+def _words(name: str) -> list[str]:
+    return [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+[a-z]*", name.replace("2FA", "2fa"))]
+
+
+def secret_name(name: str) -> bool:
+    """A key that may hold a secret: dropped from anything the helper sends before it is stored."""
+    lowered = name.lower()
+    if any(s in lowered for s in _SECRET_KEYS):
+        return True
+    words = _words(name)
+    joined = {a + b for a, b in zip(words, words[1:], strict=False)}  # apiKey, api_key -> apikey
+    if (set(words) | joined) & _SECRET_WORDS:
+        return True
+    return "code" in words and (words == ["code"] or bool(set(words) & _CODE_WORDS))
+
+
 def _scrub(node: Any) -> Any:
     """Drop anything secret-looking from data the helper sends (defence in depth)."""
     if isinstance(node, dict):
-        return {k: _scrub(v) for k, v in node.items() if not any(s in k.lower() for s in _SECRET_KEYS)}
+        return {k: _scrub(v) for k, v in node.items() if not secret_name(str(k))}
     if isinstance(node, list):
         return [_scrub(v) for v in node]
     return node
@@ -495,9 +519,13 @@ async def captured(body: Captured) -> dict[str, Any]:
         raw_repo = PostgresRawPayloadRepository(session)
         for response in body.responses:
             data = _scrub(response.get("data"))
-            if data:
+            fixtures, outcomes = parse_payload(data)
+            bets = parse_sport_bets(data, await _owner_id(session))
+            if data and (fixtures or outcomes or bets):
                 # Raw first, like every other source: kept untouched so Stake's fixture/market
-                # structure can be parsed properly (and re-parsed later) without re-capturing.
+                # structure can be parsed properly (and re-parsed later) without re-capturing. Only answers
+                # that carry fixtures, prices or your own bets are kept: account, wallet and profile answers
+                # are not (code review S7).
                 described = describe_operation(response.get("operationName"), "")
                 name = (response.get("operationName") or (described[0] if described else None)
                         or next(iter(data), "unknown"))
@@ -505,10 +533,8 @@ async def captured(body: Captured) -> dict[str, Any]:
                     ProviderRequestContext(provider_name="stake", endpoint=f"graphql/{name}"[:200],
                                            requested_at=datetime.now(UTC), request_id=str(uuid4())),
                     data))
-            fixtures, outcomes = parse_payload(data)
             await store_parsed(session, fixtures, outcomes)
             outcomes_seen += len(outcomes)
-            bets = parse_sport_bets(data, await _owner_id(session))
             if bets:
                 await _store_stake_bets(session, bets)
                 if response.get("operationName"):  # remember it: the helper re-runs it

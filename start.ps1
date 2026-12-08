@@ -123,8 +123,19 @@ function UpdateCode {
     if ($branch -ne $s.update_branch) { Done "on branch '$branch', not '$($s.update_branch)': not updating"; return }
     if ($dirty) { Done "files changed by hand here: not updating (commit or undo them first)"; return }
     $before = (cmd /c "git rev-parse HEAD 2>nul" | Out-String).Trim()
-    if (-not (Run { git pull --ff-only --quiet origin $s.update_branch })) {
+    if (-not (Run { git fetch --quiet origin $s.update_branch })) {
         Write-Host "  Could not update (no network?). Starting the version that is here." -ForegroundColor Yellow
+        return
+    }
+    # A version the API kept crashing on was rolled back (scripts/keep_running.ps1): not updated to again (S6).
+    $remote = (cmd /c "git rev-parse FETCH_HEAD 2>nul" | Out-String).Trim()
+    $badFile = Join-Path (Join-Path $root $s.stamp_dir) 'bad_commit'
+    if ((Test-Path $badFile) -and $remote -eq (Get-Content $badFile -Raw).Trim()) {
+        Done "the newest version ($($remote.Substring(0, 7))) crashed at start-up before: staying on $($before.Substring(0, 7))"
+        return
+    }
+    if (-not (Run { git merge --ff-only --quiet FETCH_HEAD })) {
+        Write-Host "  Could not update (not a fast-forward). Starting the version that is here." -ForegroundColor Yellow
         return
     }
     $after = (cmd /c "git rev-parse HEAD 2>nul" | Out-String).Trim()
@@ -168,10 +179,18 @@ function UpdatePackages {
     Done "up to date"
 }
 
-# A server that stops by itself (crash) is started again in its window after startup.restart_after_seconds;
-# stop.ps1 closes the windows first, so a stop on purpose stays stopped.
-function KeepRunning($command, $name) {
-    "while (`$true) { $command; Write-Host ('$name stopped by itself (exit ' + `$LASTEXITCODE + '): starting it again in $($s.restart_after_seconds) s') -ForegroundColor Yellow; Start-Sleep -Seconds $($s.restart_after_seconds) }"
+# A server that stops by itself (crash) is started again in its window by scripts/keep_running.ps1: after
+# startup.restart_after_seconds, doubling after each quick crash up to restart_max_seconds; the API goes back to the
+# last version that started cleanly after rollback_after_crashes quick crashes (code review S6). stop.ps1 closes the
+# windows first, so a stop on purpose stays stopped.
+function KeepRunning($command, $name, [switch]$rollback) {
+    $script = Join-Path $root 'scripts\keep_running.ps1'
+    $stamps = Join-Path $root $s.stamp_dir
+    $quoted = $command -replace "'", "''"
+    "& '$script' -Command '$quoted' -Name '$name' -Root '$root' -RestartAfter $($s.restart_after_seconds) " +
+        "-MaxWait $($s.restart_max_seconds) -QuickSeconds $($s.quick_crash_seconds) -RollbackAfter $($s.rollback_after_crashes) " +
+        "-GoodFile '$(Join-Path $stamps 'good_commit')' -BadFile '$(Join-Path $stamps 'bad_commit')' " +
+        "-Branch '$($s.update_branch)' -Spool '$(Join-Path $root $s.log_spool)'" + $(if ($rollback) { ' -Rollback' } else { '' })
 }
 
 function StartDashboard($style) {
@@ -236,7 +255,7 @@ Step "API server"
 if (Listening $apiPort) {
     Done "already running on port $apiPort"
 } else {
-    $api = "`$host.UI.RawUI.WindowTitle = 'SportsAnalyzer API'; Set-Location '$root'; " + (KeepRunning "& '$venv\uvicorn.exe' backend.api.main:app --port $apiPort" 'The API')
+    $api = "`$host.UI.RawUI.WindowTitle = 'SportsAnalyzer API'; Set-Location '$root'; " + (KeepRunning "& '$venv\uvicorn.exe' backend.api.main:app --port $apiPort" 'The API' -rollback)
     Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-Command', $api -WindowStyle Minimized
     Done "starting (minimised window 'SportsAnalyzer API')"
 }
@@ -254,6 +273,12 @@ if (Listening $webPort) {
 Step "Waiting for everything to answer"
 if (-not (WaitFor { Listening $apiPort } $s.services_wait_seconds)) {
     Fail "The API did not start. Open the 'SportsAnalyzer API' window to see why."
+}
+# The version that started cleanly: the API's window goes back to it if a later version keeps crashing (S6).
+if (WaitFor { [bool](Api '/api/health') } $s.services_wait_seconds) {
+    $good = Join-Path (Join-Path $root $s.stamp_dir) 'good_commit'
+    New-Item -ItemType Directory -Force (Split-Path $good) | Out-Null
+    Set-Content -Path $good -Value (cmd /c "git rev-parse HEAD 2>nul" | Out-String).Trim() -Encoding ascii
 }
 $tries = 0
 while (-not (WaitFor { Listening $webPort } $s.services_wait_seconds)) {

@@ -12,6 +12,7 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import delete, func, insert, select, union_all
 
+from backend.api import params
 from backend.core.settings import cfg, data_file
 from backend.database.engine import AsyncSessionFactory
 from backend.database.models import (
@@ -252,11 +253,12 @@ def season_view(table: pd.DataFrame, season: str) -> pd.DataFrame:
 @router.get("")
 async def players(league: str | None = None, team_id: int | None = None, q: str | None = None,
                   season: str | None = None, min_minutes: int | None = None, current: bool = True,
-                  scope: str | None = None, limit: int = Query(100, le=1000)) -> dict[str, Any]:
+                  scope: str | None = None, limit: int = Query(100, ge=1)) -> dict[str, Any]:
     """Players with their stats for one season (default: the latest) at each club they played for.
     current=True keeps only each player's current club, and only players still there.
     scope = which divisions to show ([teams.scopes]; default teams.default_scope): a row counts in the
     division its club played in that season."""
+    params.rows(limit)
     table = await _table()
     if table.empty:
         return {"total": 0, "players": [], "rated_players": 0, "seasons": [], "season": None, "min_minutes": 0}
@@ -277,7 +279,7 @@ async def players(league: str | None = None, team_id: int | None = None, q: str 
         min_minutes = int(round(min(cfg("players.list_min_minutes"), cfg("players.list_min_share") * top)))
     view = view[view["minutes"] >= min_minutes]
     if q:
-        view = view[view["name"].str.contains(q, case=False, na=False)]
+        view = view[view["name"].str.contains(q, case=False, na=False, regex=False)]  # a name, not a pattern (S7)
     view = view.sort_values("impact", ascending=False)
     return {"total": int(len(view)), "players": _records(view.head(limit)),
             "rated_players": int(table["id"].nunique()), "seasons": seasons, "season": chosen,

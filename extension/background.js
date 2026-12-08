@@ -68,7 +68,7 @@ function readOnlyFlags(flags) {
 async function nextOrder() {
   const result = await call('/helper/next', 'POST', {});
   const order = result.order;
-  if (order && order.kind !== 'cashout' && !(await allowedBet(order.request))) {
+  if (order && order.kind !== 'cashout' && !(await allowedBet(order.request))) {  // a cash-out sends no request: the tab presses Stake's own button
     // Never sent to Stake: the app records it as refused (failed), not as "no answer".
     await call(`/helper/orders/${order.id}/result`, 'POST', {
       response: { errors: [{ message: 'Refused by the helper: not an allowed Stake bet request' }] } });

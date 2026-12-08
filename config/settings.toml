@@ -18,6 +18,10 @@ day_timezone = "Asia/Kolkata"
 # The API answers only requests addressed to this computer by these names (code review S1: a web page re-pointed to
 # 127.0.0.1 sends its own name and is refused). The dashboard is allowed from these names on [startup] dashboard_port.
 allowed_hosts = ["127.0.0.1", "localhost"]
+# Largest values the API accepts in query parameters (code review S7): rows per list or page, log lines, days back.
+max_rows = 1000
+max_log_lines = 2000
+max_days = 3650
 
 # Data sources listed on the Overview / Data sources pages, and the .env variable holding each key.
 data_sources = [
@@ -1368,6 +1372,7 @@ base_url = "https://www.thesportsdb.com/api/v1/json"
 plan = "Free test key: about 30 requests/minute"
 default_key = "123"
 key_env_optional = "THESPORTSDB_API_KEY"
+key_in_path = true              # the key is the first part of the path; added at send time, never stored
 min_interval_seconds = 3.0
 default_daily_budget = 100
 collects = "Team metadata (stadium, founded, badges) for the tracked leagues."
@@ -1859,6 +1864,8 @@ amount_tolerance = 0.005
 # placed by hand with Learn mode on, is used as the bet request (the multi version is stored as "<name>#multi"). Any
 # other learned mutation with "bet" in its name (a casino game, another product) is never used to place a bet.
 bet_operation = "BetSlipFooter_SportBet"
+# The cash-out request, the same way (code review S4/S7): only this learned mutation cashes a bet out.
+cashout_operation = "SportBetPreview_CashoutSportBet"
 cashout_leg_factor = 0.9617     # estimate only; calibrated on the owner's screen
 min_team_similarity = 0.45
 min_margin = 0.15
@@ -2232,6 +2239,12 @@ dashboard_port = 5173
 # app never stays down until someone notices (2026-12-05: the dashboard server died 40 s after start-up). stop.ps1
 # closes the windows first, so stopping on purpose stays stopped.
 restart_after_seconds = 5
+# ... doubling after each quick crash (a run shorter than quick_crash_seconds) up to restart_max_seconds; after
+# rollback_after_crashes quick crashes in a row the API goes back to the last version that started cleanly and its
+# packages (scripts/keep_running.ps1, code review S6).
+restart_max_seconds = 300
+quick_crash_seconds = 60
+rollback_after_crashes = 3
 # One shortcut for everything (2026-12-05): if the app is already running, the start window asks
 # "open / restart with the newest version / stop" and opens the dashboard after menu_seconds without a key.
 menu_seconds = 15
@@ -2565,6 +2578,8 @@ connect_timeout_seconds = 5     # database connect timeout for the log writer
 max_message_chars = 4000        # longer messages are cut
 max_traceback_chars = 20000     # longer tracebacks keep their end (where the error is)
 max_context_chars = 4000        # longer extra details are cut
+max_search_chars = 200          # longest text or pattern the Logs search takes (code review S7)
+search_timeout_ms = 5000        # a Logs search that runs longer is stopped
 # When the database can't be reached, events wait in this file and are moved into the table on the
 # next successful write. start.ps1 / stop.ps1 write here too (they run before the API is up).
 spool_file = "data/logs/spool.jsonl"

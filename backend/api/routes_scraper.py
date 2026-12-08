@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from backend.api import params
 from backend.core.leagues import LEAGUES_BY_CODE
 from backend.core.runs import show_dead
 from backend.database.engine import AsyncSessionFactory
@@ -84,7 +85,8 @@ async def spiders() -> list[dict[str, Any]]:
 
 
 @router.get("/runs")
-async def runs(limit: int = 30) -> list[dict[str, Any]]:
+async def runs(limit: int = Query(30, ge=1)) -> list[dict[str, Any]]:
+    params.rows(limit)
     async with AsyncSessionFactory() as session:
         rows = (await session.execute(select(ScrapeRun).order_by(ScrapeRun.id.desc()).limit(limit))).scalars().all()
         await show_dead(list(rows))  # a run whose process died shows as failed; the automation loop saves it (S5)
@@ -120,7 +122,7 @@ async def stop_run(run_id: int) -> dict[str, Any]:
 
 
 @router.get("/runs/{run_id}/log")
-async def run_log(run_id: int, lines: int = Query(80, le=500)) -> dict[str, Any]:
+async def run_log(run_id: int, lines: int = Query(80, ge=1, le=500)) -> dict[str, Any]:
     path = runner.log_path(run_id)
     if not path.exists():
         return {"lines": []}
@@ -147,8 +149,8 @@ def _summary(item: ScrapedItem) -> str:
 
 
 @router.get("/items")
-async def items(run_id: int | None = None, item_type: str | None = None, limit: int = Query(50, le=200),
-                offset: int = 0) -> dict[str, Any]:
+async def items(run_id: int | None = None, item_type: str | None = None, limit: int = Query(50, ge=1, le=200),
+                offset: int = Query(0, ge=0)) -> dict[str, Any]:
     async with AsyncSessionFactory() as session:
         query = select(ScrapedItem)
         if run_id is not None:

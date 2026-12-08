@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import DBAPIError
 
 from backend.core import logstore
 from backend.core.config import PROJECT_ROOT
@@ -31,11 +32,11 @@ def parse_when(value: str | None, now: datetime | None = None) -> datetime | Non
         return None
     now = now or datetime.now(UTC)
     match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smhdw])\s*", value.lower())
-    if match:
-        return now - timedelta(**{UNITS[match.group(2)]: float(match.group(1))})
     try:
+        if match:
+            return now - timedelta(**{UNITS[match.group(2)]: float(match.group(1))})
         when = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:  # 9999999999d is past the calendar (S7)
         raise HTTPException(400, f"Can't read the time {value!r}: use e.g. 2h, 30m, 1d or 2026-12-05T10:00") from exc
     return when if when.tzinfo else when.astimezone(UTC)
 
@@ -48,17 +49,23 @@ async def list_events(level: str | None = None, component: str | None = None, si
                       limit: int | None = Query(None, ge=1)) -> dict[str, Any]:
     if level and level not in logstore.eventlog.LEVELS:
         raise HTTPException(400, f"level must be one of {', '.join(logstore.eventlog.LEVELS)}")
+    if q and len(q) > cfg("logs.max_search_chars"):
+        raise HTTPException(422, f"The search can be at most {cfg('logs.max_search_chars')} characters")
     if q and regex:
         try:
             re.compile(q)
         except re.error as exc:
             raise HTTPException(400, f"Bad pattern: {exc}") from exc
     comps = [c.strip() for c in (component or "").split(",") if c.strip()] or None
+    since_at, until_at = parse_when(since), parse_when(until)
     async with AsyncSessionFactory() as session:
-        rows = await logstore.events(session, level=level, components=comps, since=parse_when(since),
-                                     until=parse_when(until), search=q, regex=regex, errors_only=errors,
-                                     run_id=run_id, order_id=order_id, match_id=match_id, after_id=after_id,
-                                     before_id=before_id, limit=limit)
+        try:
+            rows = await logstore.events(session, level=level, components=comps, since=since_at, until=until_at,
+                                         search=q, regex=regex, errors_only=errors, run_id=run_id,
+                                         order_id=order_id, match_id=match_id, after_id=after_id,
+                                         before_id=before_id, limit=limit)
+        except DBAPIError as exc:  # a pattern Python takes but Postgres doesn't, or one too slow to finish (S7)
+            raise HTTPException(400, "The database could not run this search: simplify the pattern") from exc
     return {"events": rows, "limit": cfg("logs.cli.page_limit")}
 
 

@@ -19,7 +19,7 @@ API-Football Pro, and tidy-up. Phase 8 is the code review's dashboard items, don
 | 1 | Keep the loop running and the money rules on | L1, L2, M1, R2, R12, P1 | **Done** (2026-12-08) |
 | 2a | Real money can't be lost or doubled | R1, R6, R7, R8 | **Done** (2026-12-08) |
 | 2b | The rest of the real-money path | R3, R4, R5, R9, R10, R11, the money items of R13 | **Done** (2026-12-08) |
-| 3 | Only the dashboard can drive the API | S1–S7 | To do |
+| 3 | Only the dashboard can drive the API | S1–S7 | **Done** (2026-12-08) |
 | 4 | Settlement and self-healing need no person | L3–L11, D1, D3, D4, D5, D7 | To do |
 | 5 | The code review's model findings | M2, M4–M12 | To do |
 | 6 | Ready for API-Football Pro ending (2027-01-05) | D2, M3, D6, D8, D9 | To do, **before 2027-01-04** (may jump the queue if phases 2–5 run late) |
@@ -39,6 +39,27 @@ those against the model review's own wording, then follows its "Recommended orde
 | 11 | Uncertainty on every model comparison, used in decisions | ML 9 (stored per-match losses, intervals on the Models page), ML 3, ML 5, ML 7 | To do |
 | 12 | Ensemble and neural net | ML 6, ML 7 (ensemble from the global variants) | To do |
 | 13 | Smaller items | ML 13, ML 14, ML 16, the review's "smaller notes" | To do |
+
+## Phase 3: only the dashboard can drive the API (done 2026-12-08)
+
+Tests: `tests/test_review_phase3.py`. Helper **v0.1.11** (loads by itself from v0.1.10). Migration `b5d7f9a1c3e6`
+(TheSportsDB's key taken out of stored request paths).
+
+| Finding | What changed | Where |
+|---|---|---|
+| **S1** DNS rebinding: any web page re-pointed to 127.0.0.1 could use the API | Every `/api/` request must name this computer as its host (`app.allowed_hosts`, read-only); CORS allows only the dashboard on those names and `startup.dashboard_port`. | `backend/api/guard.py`, `backend/api/main.py` |
+| **S2** any page could read the Stake token and drive the helper's routes | The `/helper/token` route and the unused `stake_client.py` are gone; the Stake tab uses only its own cookie. The helper's routes need this install's **helper secret**: the API makes it once and writes it into the extension's own folder (`extension/helper_secret.json`, git-ignored), which web pages can't read, so there is no pairing step. A helper without it (v0.1.10 and older) gets only the self-update answer from its heartbeat, loads v0.1.11, and from then on sends the secret. | `guard.py` (`helper_secret`, `is_helper`), `heartbeat` in `routes_stake.py`, `extension/background.js` |
+| **S3** settings could point the app at files and addresses anywhere | File paths, web addresses (and lists of them, like `news.rss`), `[startup]`, `app.allowed_hosts`, the log secret/redaction patterns and the pinned Stake requests (`stake.bet_operation`, `stake.cashout_operation`, `[stake.bet_options]`) can't be changed from the dashboard (the Settings page shows them locked: "edit in settings.toml"). A pattern setting must compile before it is saved. Data files named in settings must be inside `data/` (`data_file`). A group is locked key by key, never whole because one key in it is a link. | `read_only`, `read_only_keys`, `_patterns` in `routes_settings.py`; `data_file` in `backend/core/settings.py`; `Settings.tsx` |
+| **S4** the helper ran any GraphQL the app sent | The helper sends the Stake tab only read-only queries (one or more `query` operations, no `mutation`/`subscription`) and, for an order, only a single mutation named in `extension/allowed_operations.json` (kept equal to `stake.bet_operation`; a test checks). Anything else is refused and recorded as failed. A cash-out sends no request (the tab presses Stake's own button); the cash-out request the app learns is now the exactly named `stake.cashout_operation`. The popup builds its text with DOM nodes, not `innerHTML`. | `readOnly`, `allowedBet`, `readOnlyFlags`, `nextOrder` in `background.js`; `popup.js`; `is_cashout_mutation` in `stake_requests.py` |
+| **S5** cross-site requests and GETs that write | A request the browser marks `Sec-Fetch-Site: cross-site` is refused (GETs too), except the helper's (with its secret) and the heartbeat. GETs no longer write: dead training, pattern and scraper runs only *show* as failed on a GET (`show_dead`), and the automation loop saves them each cycle (`reap_dead_runs`); starter strategies are made at API start-up (`ensure_starters`), not on the strategies GET. | `guard.py`; `backend/core/runs.py`; `reap_runs` in `backend/automation.py`; `routes_training.py`, `routes_patterns.py`, `routes_scraper.py`, `routes_strategies.py` |
+| **S6** unpinned packages; a crashing server restarted every 5 s for ever | Packages install from `requirements.lock` with `--require-hashes` (the project itself with `--no-deps`). A server that stops by itself restarts after `startup.restart_after_seconds`, doubling after each quick crash (shorter than `quick_crash_seconds`) up to `restart_max_seconds`. Once the API answers `/api/health`, start-up writes that commit to `data/startup/good_commit`; after `rollback_after_crashes` quick crashes in a row the API's window goes back to it (only on a clean checkout of `update_branch`), reinstalls its packages, and remembers the crashing commit (`bad_commit`) so the next start-up doesn't update to it again. | `requirements.lock`, `start.ps1` (`UpdatePackages`, `UpdateCode`, `KeepRunning`), `scripts/keep_running.ps1` |
+| **S7** smaller items | The secret filter on everything the helper sends also drops `secret`, API keys, `otp`, `tfa`/2FA, `pin`, passcodes and security codes, by whole words (`vipInfo`, `countryCode` stay). Learn mode stores raw Stake answers only when they carry fixtures, prices or your own bets (no account or profile answers). TheSportsDB's key is added to the path only when sending (`key_in_path`); stored tasks and answers were cleaned. Query parameters are checked: player search is plain text, limits/offsets/tails/days can't be negative and have upper bounds (`app.max_rows`, `max_log_lines`, `max_days`), a log search is at most `logs.max_search_chars` and stops after `logs.search_timeout_ms`, and a time or pattern the database can't use is a 400, not a 500. The legacy API-Football adapter refuses odds endpoints like the collector and no longer declares an odds capability. | `secret_name`, `captured` in `routes_stake.py`; `request_url` in `backend/collector/engine.py`; `backend/api/params.py`; `routes_logs.py`, `logstore.py`; `backend/integrations/api_football.py` |
+
+Not done: signed commits for the self-update (the review lists them as optional; `UpdateCode` already only
+fast-forwards a clean checkout of `main`). The player table cache is still refreshed on a GET: it is a derived file,
+not data, and that GET can no longer be triggered from another site.
+
+**For the owner:** `STAKE_ACCESS_TOKEN` in `.env` is no longer used by anything: delete that line.
 
 ## Phase 2b: the rest of the real-money path (done 2026-12-08)
 

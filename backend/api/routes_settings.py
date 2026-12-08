@@ -25,17 +25,17 @@ class Patch(BaseModel):
 # names, the log masking, and the pinned Stake bet request. Edit config/settings.toml by hand for these.
 READ_ONLY_SECTIONS = ("startup",)
 READ_ONLY_KEYS = ("app.allowed_hosts", "logs.secret_env_pattern", "logs.redact_patterns", "stake.bet_operation",
-                  "stake.bet_options")
+                  "stake.cashout_operation", "stake.bet_options")
 _PATH_OR_LINK_KEY = re.compile(r"(^|_)(file|log|url|dir|path)$")
 
 
 def _has_link(value: Any) -> bool:
     if isinstance(value, str):
         return "://" in value
-    if isinstance(value, dict):
-        return any(_has_link(v) for v in value.values())
-    if isinstance(value, list):
-        return any(_has_link(v) for v in value)
+    if isinstance(value, dict):  # a group's own keys are judged one by one, not the whole group at once
+        return False
+    if isinstance(value, list):  # e.g. news.rss, a list of feeds with their addresses
+        return any(_has_link(v) or (isinstance(v, dict) and any(_has_link(x) for x in v.values())) for v in value)
     return False
 
 

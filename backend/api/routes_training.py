@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from backend import training
+from backend.api import params
 from backend.core.runs import show_dead
 from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
@@ -76,7 +77,8 @@ async def info() -> dict[str, Any]:
 
 
 @router.get("/runs")
-async def runs(limit: int = 20) -> list[dict[str, Any]]:
+async def runs(limit: int = Query(20, ge=1)) -> list[dict[str, Any]]:
+    params.rows(limit)
     async with AsyncSessionFactory() as session:
         rows = (await session.execute(
             select(TrainingRun).order_by(TrainingRun.id.desc()).limit(limit))).scalars().all()
@@ -95,7 +97,8 @@ async def run(run_id: int) -> dict[str, Any]:
 
 
 @router.get("/runs/{run_id}/log")
-async def run_log(run_id: int, tail: int = 80) -> dict[str, Any]:
+async def run_log(run_id: int, tail: int = Query(80, ge=1)) -> dict[str, Any]:
+    params.lines(tail)
     path = training.log_path(run_id)
     if not path.exists():
         return {"lines": []}
