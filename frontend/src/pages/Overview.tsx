@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Guide } from '../components/Guide'
 import InPlay from '../components/InPlay'
 import StrategyControls from '../components/StrategyControls'
-import { Badge, Card, CardHeader, PageHeader, Stat, StatusDot } from '../components/ui'
+import { Badge, Card, CardHeader, PageHeader, SignedRupees, Stat, Stats, StatusDot } from '../components/ui'
 import { api } from '../lib/api'
 import { refresh, setting } from '../lib/settings'
 
@@ -25,6 +25,13 @@ function ago(iso?: string | null) {
   if (s < 3600) return `${Math.round(s / 60)} min ago`
   if (s < 86400) return `${Math.round(s / 3600)} h ago`
   return `${Math.round(s / 86400)} d ago`
+}
+
+/** "All learned: single bet, multi, My Bets" or "Not learned yet: multi" (no glyphs). */
+function learnedText(items: [string, boolean][]) {
+  const missing = items.filter(([, ok]) => !ok).map(([name]) => name)
+  if (!missing.length) return `All learned: ${items.map(([name]) => name).join(', ')}`
+  return `Not learned yet: ${missing.join(', ')}`
 }
 
 function until(iso?: string | null) {
@@ -64,7 +71,7 @@ export default function Overview() {
 
   const badge = !st ? null
     : st.execution_enabled && realModes.length ? <Badge tone="warn">Real betting on · {realModes.length} strategies</Badge>
-    : st.execution_enabled ? <Badge tone="accent">Execution on · no real strategy</Badge>
+    : st.execution_enabled ? <Badge tone="warn">Execution on · no real strategy</Badge>
     : <Badge>Real betting off</Badge>
 
   const system: [string, Tone, string][] = [
@@ -73,7 +80,7 @@ export default function Overview() {
     ['Real-money execution', st?.execution_enabled ? 'warn' : 'off',
       st ? (st.execution_enabled ? 'On' : 'Off · nothing is sent') : '…'],
     ['Requests learned', st?.bet_request_learned && st?.multi_request_learned && st?.bet_list_learned ? 'ok' : 'warn',
-      st ? `Single ${st.bet_request_learned ? '✓' : '✗'} · Multi ${st.multi_request_learned ? '✓' : '✗'} · My Bets ${st.bet_list_learned ? '✓' : '✗'}` : '…'],
+      st ? learnedText([['single bet', st.bet_request_learned], ['multi', st.multi_request_learned], ['My Bets', st.bet_list_learned]]) : '…'],
     ['Automation', auto?.last_error ? 'bad' : auto?.last_cycle ? 'ok' : 'off',
       auto?.last_cycle ? `Ran ${ago(auto.last_cycle.at)} · next ${until(auto.next_cycle_at)}` : 'Not run yet'],
     ['Predictions', auto?.last_refresh ? 'ok' : 'off',
@@ -133,18 +140,18 @@ export default function Overview() {
         },
       ]} />
 
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <Stats>
         <Stat label="Stake balance" value={balance === undefined ? '—' : rs(balance)}
           hint={helper?.connected ? `Live from your Stake tab · ${ago(helper.last_seen)}` : `Last known · helper offline since ${ago(helper?.last_seen)}`} />
         <Stat label="On Stake now" value={real ? rs(real.stake) : '…'}
-          hint={real ? `${real.bets} open bets · pays ${rs(real.potential_payout)} if all win` : undefined} />
+          hint={real ? `${real.bets} open bet${real.bets === 1 ? '' : 's'} · pays ${rs(real.potential_payout)} if all win` : undefined} />
         <Stat label="Sent by the system today" value={st ? `${st.bets_today}${st.limits.max_bets_per_day == null ? '' : ` / ${st.limits.max_bets_per_day}`}` : '…'}
           hint={st ? [st.limits.budget == null ? 'no total limit' : `${rs(st.budget_left ?? 0, 0)} of ${rs(st.limits.budget, 0)} test budget left`,
             st.limits.max_bet == null ? 'no per-bet limit' : `max ${rs(st.limits.max_bet, 0)} a bet`,
             st.limits.max_bets_per_day == null ? 'no daily limit' : null].filter(Boolean).join(' · ') : undefined} />
         <Stat label="Strategies on" value={strategies.data ? `${live.length} / ${all.length}` : '…'}
-          hint={live.length ? `${realModes.length} real · ${live.length - realModes.length} paper · P&L ${pnl >= 0 ? '+' : ''}${rs(pnl)}` : 'None switched on yet'} />
-      </div>
+          hint={live.length ? <>{realModes.length} real · {live.length - realModes.length} paper · P&amp;L <SignedRupees value={pnl} /></> : 'None switched on yet'} />
+      </Stats>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">

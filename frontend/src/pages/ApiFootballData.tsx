@@ -3,7 +3,7 @@ import { ArrowLeft, RefreshCw } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Guide } from '../components/Guide'
-import { Badge, Card, CardHeader, PageHeader, Stat } from '../components/ui'
+import { Badge, Card, CardHeader, PageHeader, Stat, Stats } from '../components/ui'
 import { api, type AfCoverage, type AfCoverageSeason } from '../lib/api'
 import { refresh, setting } from '../lib/settings'
 
@@ -63,7 +63,7 @@ function Matrix({ data, metric, setMetric, league, setLeague }: {
         <div className="flex flex-wrap gap-1">
           {METRICS.map((m) => (
             <button key={m.key} onClick={() => setMetric(m.key)} title={m.about}
-              className={`rounded-md px-2 py-0.5 text-xs ${m.key === metric.key ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900' : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
+              className={`rounded-md px-2 py-0.5 text-xs ${m.key === metric.key ? 'bg-zinc-700/80 text-zinc-50' : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
               {m.label}
             </button>
           ))}
@@ -104,7 +104,7 @@ function LeagueTable({ data, league }: { data: AfCoverage; league: string }) {
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
-            <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+            <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
               <th className="px-4 py-2 font-medium">Season</th>
               <th className="px-1 py-2 text-center font-medium" title="Our finished matches that have an API-Football fixture">Our matches covered</th>
               <th className="px-1 py-2 text-center font-medium">Finished</th>
@@ -212,14 +212,14 @@ export default function ApiFootballData() {
       {coverage.isError && <p className="mb-6 text-sm text-rose-600">Could not reach the API. Is the backend running on port 8000?</p>}
       {!data ? <p className="text-sm text-zinc-500">Counting…</p> : (
         <>
-          <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-6">
+          <Stats className="mb-6 grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
             <Stat label="League seasons" value={sums.seasons.toLocaleString('en-IN')} />
             <Stat label="Finished matches" value={sums.finished.toLocaleString('en-IN')} />
             <Stat label="With player ratings" value={sums.ratings.toLocaleString('en-IN')} />
             <Stat label="With xG" value={sums.xg.toLocaleString('en-IN')} />
             <Stat label="Player-match rows" value={data.totals.player_rows.toLocaleString('en-IN')} hint={`${data.totals.players.toLocaleString('en-IN')} players`} />
             <Stat label="Injury entries" value={sums.injuries.toLocaleString('en-IN')} hint={`+ ${data.totals.sidelined.toLocaleString('en-IN')} injury-history entries of ${data.totals.squad_players.toLocaleString('en-IN')} squad players`} />
-          </div>
+          </Stats>
           <Matrix data={data} metric={metric} setMetric={setMetric} league={current} setLeague={setLeague} />
           <LeagueTable data={data} league={current} />
           <Issues data={data} />

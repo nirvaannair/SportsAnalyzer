@@ -5,13 +5,15 @@
       "name": "dashboard",
       "runtimeExecutable": "npm",
       "runtimeArgs": ["--prefix", "frontend", "run", "dev"],
-      "port": 5173
+      "env": { "SA_DASHBOARD_PORT": "5180", "SA_API_PORT": "8010" },
+      "port": 5180
     },
     {
       "name": "api",
       "runtimeExecutable": ".venv/Scripts/uvicorn.exe",
-      "runtimeArgs": ["backend.api.main:app", "--reload", "--port", "8000"],
-      "port": 8000
+      "runtimeArgs": ["backend.api.main:app", "--reload", "--port", "8010"],
+      "env": { "SA_BACKGROUND": "0" },
+      "port": 8010
     }
   ]
 }

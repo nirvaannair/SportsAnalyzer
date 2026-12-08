@@ -89,7 +89,7 @@ export default function TeamNews() {
           {[...sourceList].sort((a, b) => b.recent - a.recent).filter((s) => showSources || s.recent > 0).map((s) => (
             <button key={s.source} onClick={() => setSource(source === s.source ? '' : s.source)}
               title={`${s.kind ? `${sources.data?.kinds[s.kind] ?? s.kind}${s.team ? ` (${s.team})` : ''} · ` : ''}${s.articles.toLocaleString('en-IN')} articles in total · ${s.linked_recent} recent ones linked to a team${s.latest ? ` · newest ${ago(s.latest)}` : ''}${s.configured ? '' : ' · no longer in settings'}`}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs ${source === s.source ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900' : 'border-zinc-200 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/40'}`}>
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs ${source === s.source ? 'border-zinc-600 bg-zinc-700/80 text-zinc-50' : 'border-zinc-200 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/40'}`}>
               <span>{s.label}</span>
               {s.kind && s.kind !== 'news' && <span className="text-[10px] opacity-60">{sources.data?.kinds[s.kind] ?? s.kind}</span>}
               {s.language && s.language !== 'en' && <span className="uppercase text-[10px] opacity-60">{s.language}</span>}
@@ -139,7 +139,7 @@ export default function TeamNews() {
         <Card className="lg:col-span-3">
           <CardHeader title={`${team ? `News · ${team.name}` : 'Latest news'}${source ? ` · ${sourceList.find((s) => s.source === source)?.label ?? source}` : ''}`} aside={
             <label className="flex items-center gap-1.5 text-xs text-zinc-500">
-              <input type="checkbox" checked={injuryOnly} onChange={(e) => setInjuryOnly(e.target.checked)} className="accent-zinc-900 dark:accent-zinc-100" />
+              <input type="checkbox" checked={injuryOnly} onChange={(e) => setInjuryOnly(e.target.checked)} />
               Injuries only
             </label>
           } />

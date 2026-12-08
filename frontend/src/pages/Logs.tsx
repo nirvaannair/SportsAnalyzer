@@ -211,7 +211,7 @@ export default function Logs() {
               type="button"
               onClick={() => logWindow.mutate()}
               disabled={logWindow.isPending}
-              className="flex items-center gap-2 rounded-lg bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
+              className="flex items-center gap-2 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-accent-ink hover:bg-accent-strong disabled:opacity-50 transition-colors"
             >
               <TerminalSquare className="size-4" /> Open log window
             </button>

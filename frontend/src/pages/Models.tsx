@@ -171,7 +171,7 @@ export default function Models() {
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+              <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
                 <th className="px-5 py-2.5 font-medium">Model</th>
                 <th className="px-3 py-2.5 text-right font-medium">Matches</th>
                 <th className="px-3 py-2.5 text-right font-medium">1X2 log loss</th>
@@ -209,7 +209,7 @@ export default function Models() {
                 onClick={() => setSelected(m.model)}
                 className={`rounded-lg px-3 py-1.5 text-sm ${
                   m.model === current.model
-                    ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                    ? 'bg-zinc-700/80 text-zinc-50'
                     : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
                 }`}
               >
@@ -234,7 +234,7 @@ export default function Models() {
               <CardHeader title="By season" />
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                  <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
                     <th className="px-5 py-2 font-medium">Season</th>
                     <th className="px-3 py-2 text-right font-medium">Matches</th>
                     <th className="px-3 py-2 text-right font-medium">Log loss</th>
@@ -264,7 +264,7 @@ export default function Models() {
               </p>
               <table className="mt-2 w-full text-sm">
                 <thead>
-                  <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                  <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
                     <th className="px-5 py-2 font-medium">Market</th>
                     <th className="px-3 py-2 text-right font-medium">Edge needed</th>
                     <th className="px-3 py-2 text-right font-medium">Bets</th>

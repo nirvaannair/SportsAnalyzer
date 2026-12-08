@@ -52,7 +52,7 @@ export default function GrowthCalculator({ startingBet, odds, reinvestPct, onApp
         {field('Starting money', wallet ?? (sim ? sim.wallet : ''), (v) => setWallet(v === '' ? null : Number(v)), '₹', 50)}
         {onApply && changed && valid && (
           <button onClick={() => onApply({ starting_bet: bet, target_odds: target, reinvest_pct: reinvest })}
-            className="rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white dark:bg-zinc-100 dark:text-zinc-900">
+            className="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-accent-ink transition-colors hover:bg-accent-strong">
             Use these for the Compounder
           </button>
         )}
@@ -68,7 +68,7 @@ export default function GrowthCalculator({ startingBet, odds, reinvestPct, onApp
       {g && (
         <div className="mt-4 grid gap-6 2xl:grid-cols-2">
           <div>
-            <div className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-500">If every bet wins</div>
+            <div className="mb-2 text-xs font-medium text-zinc-500">If every bet wins</div>
             <div className="overflow-x-auto">
             <table className="w-full min-w-[480px] whitespace-nowrap text-sm">
               <thead>
@@ -108,7 +108,7 @@ export default function GrowthCalculator({ startingBet, odds, reinvestPct, onApp
           </div>
           {sim && (
             <div>
-              <div className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-500">
+              <div className="mb-2 text-xs font-medium text-zinc-500">
                 {sim.runs.toLocaleString('en-IN')} simulated runs of {sim.bets} bets, from {rupees(sim.wallet)}
               </div>
               <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">

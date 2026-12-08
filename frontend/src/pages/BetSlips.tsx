@@ -53,12 +53,12 @@ function Checks({ view }: { view: SlipsView }) {
   ]
   const tones = { ok: 'text-emerald-600 dark:text-emerald-400', warn: 'text-amber-600 dark:text-amber-400', bad: 'text-rose-500', plain: 'text-zinc-500' }
   return (
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
-      {cards.map((c, i) => (
-        <motion.div key={c.label} title={c.title} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.08 }}
-          className="rounded-lg border border-zinc-200 bg-white px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900">
-          <div className="truncate text-[11px] font-medium text-zinc-500">{c.label}</div>
-          <div className="text-lg font-semibold"><CountUp value={c.value} /></div>
+    <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-zinc-800 bg-zinc-800 sm:grid-cols-3 xl:grid-cols-6">
+      {cards.map((c) => (
+        <motion.div key={c.label} title={c.title}
+          className="min-w-0 bg-zinc-900 px-4 py-3">
+          <div className="truncate text-xs text-zinc-400">{c.label}</div>
+          <div className="tabular mt-0.5 text-lg font-semibold text-zinc-50"><CountUp value={c.value} /></div>
           <div className={`truncate text-[10px] ${tones[c.tone]}`}>{c.unit}</div>
         </motion.div>
       ))}
@@ -96,21 +96,21 @@ function Funnel({ view, s, step, replay }: { view: SlipsView; s: SlipStrategy; s
         const width = r.count === 0 ? 0 : Math.max(3, Math.sqrt(r.count / top) * 100) // sqrt: small stages stay visible
         const last = i === rows.length - 1
         return (
-          <div key={r.key} className={`grid grid-cols-1 items-center gap-x-3 gap-y-0.5 text-xs md:grid-cols-[15rem_1fr_16rem] ${shown ? '' : 'opacity-30'}`}>
+          <div key={r.key} className={`grid grid-cols-1 items-center gap-x-3 gap-y-0.5 text-xs md:grid-cols-[17rem_1fr_minmax(16rem,20rem)] ${shown ? '' : 'opacity-30'}`}>
             <div className="truncate text-zinc-600 dark:text-zinc-300"><span className="mr-1 text-zinc-400">{i + 1}</span>{r.label}</div>
             <div className="relative flex h-6 justify-center rounded-md bg-zinc-50 dark:bg-zinc-800/40">
-              <motion.div key={`${replay}`} className={`flex h-full items-center justify-center rounded-md text-[11px] font-semibold text-white ${last ? 'bg-gradient-to-r from-emerald-500 to-teal-400' : i < 3 ? 'bg-sky-500/80' : 'bg-emerald-600/80'}`}
+              <motion.div key={`${replay}`} className={`flex h-full items-center justify-center rounded-md text-[11px] font-semibold ${last ? 'bg-emerald-500 text-zinc-950' : 'bg-zinc-600 text-zinc-50'}`}
                 initial={{ width: '100%', opacity: 0.4 }} animate={shown ? { width: `${width}%`, opacity: 1 } : { width: '100%', opacity: 0.15 }}
                 transition={{ duration: 0.7, ease: 'easeOut' }}>
                 {shown && <CountUp value={r.count} replay={replay} />}
               </motion.div>
               {i === step && (
-                <motion.span className="absolute inset-0 rounded-md ring-2 ring-emerald-400/50" animate={{ opacity: [0.2, 0.9, 0.2] }} transition={{ repeat: Infinity, duration: 1.4 }} />
+                <span className="absolute inset-0 rounded-md ring-1 ring-accent/70" />
               )}
             </div>
             <div className="min-h-4 text-[11px] text-zinc-500">
               {shown && r.removed.filter((x) => x.count > 0).map((x) => (
-                <motion.div key={x.label} initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.35 }} title={x.why ?? undefined} className="truncate">
+                <motion.div key={x.label} initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.35 }} title={x.why ?? undefined} className="leading-snug line-clamp-2">
                   <span className="tabular font-medium text-rose-500">−{x.count}</span> {x.label}
                 </motion.div>
               ))}
@@ -132,9 +132,9 @@ function Funnel({ view, s, step, replay }: { view: SlipsView; s: SlipStrategy; s
 function LegCard({ leg, i, active, onPick, sure }: { leg: SlipLegView; i: number; active: boolean; onPick: () => void; sure: boolean }) {
   return (
     <motion.button onClick={onPick} layout
-      initial={{ opacity: 0, y: -60, rotate: -3, scale: 0.95 }} animate={{ opacity: 1, y: 0, rotate: 0, scale: 1 }}
-      transition={{ delay: 0.25 + i * 0.35, type: 'spring', stiffness: 260, damping: 18 }}
-      className={`w-full rounded-lg border px-3 py-2 text-left text-xs transition-colors ${active ? 'border-emerald-500/70 bg-emerald-50 dark:bg-emerald-950/30' : 'border-zinc-200 bg-white hover:border-emerald-400/60 dark:border-zinc-700 dark:bg-zinc-900'}`}>
+      initial={{ opacity: 0 }} animate={{ opacity: 1 }}
+      transition={{ delay: i * 0.06, duration: 0.15 }}
+      className={`w-full rounded-lg border px-3 py-2 text-left text-xs transition-colors ${active ? 'border-accent/60 bg-accent-soft' : 'border-zinc-700 bg-zinc-900 hover:border-zinc-500'}`}>
       <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
         <span className="truncate">{leg.league_name} · {kickoff(leg.kickoff_at)}</span>
         <span className="shrink-0">{leg.price_source === 'stake' ? `Stake price ${age(leg.price_age_minutes)} old` : 'market average (paper)'}</span>
@@ -157,7 +157,7 @@ function LegCard({ leg, i, active, onPick, sure }: { leg: SlipLegView; i: number
 function Slip({ bet, s, picked, onPick }: { bet: SlipBet; s: SlipStrategy; picked: number | null; onPick: (id: number) => void }) {
   return (
     <div className="relative rounded-xl border-2 border-dashed border-zinc-300 bg-zinc-50/60 p-3 dark:border-zinc-700 dark:bg-zinc-950/40">
-      <div className="mb-2 flex items-center justify-between text-[11px] uppercase tracking-wide text-zinc-500">
+      <div className="mb-2 flex items-center justify-between text-[11px] text-zinc-500">
         <span className="flex items-center gap-1"><ReceiptText className="size-3.5" />{bet.type === 'multi' ? `Multi · ${bet.legs.length} legs` : 'Single'}</span>
         <span>{s.name}</span>
       </div>
@@ -182,7 +182,7 @@ function Slip({ bet, s, picked, onPick }: { bet: SlipBet; s: SlipStrategy; picke
 function Total({ label, value, hint, good }: { label: string; value: string; hint?: string; good?: boolean }) {
   return (
     <div title={hint}>
-      <div className="truncate text-[10px] uppercase tracking-wide text-zinc-500">{label}</div>
+      <div className="truncate text-[11px] text-zinc-500">{label}</div>
       <div className={`tabular font-semibold ${good === undefined ? '' : good ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>{value}</div>
     </div>
   )
@@ -208,8 +208,7 @@ function WhyLeg({ leg, onOpen }: { leg: SlipLegView; onOpen: () => void }) {
     <motion.div key={`${leg.match_id}${leg.selection}`} initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} className="space-y-3">
       <div className="flex items-start justify-between gap-2">
         <div>
-          <div className="text-[11px] uppercase tracking-wide text-zinc-500">Why this match</div>
-          <div className="font-semibold">{leg.pick} <span className="text-zinc-400">in</span> {leg.match}</div>
+         <div className="font-semibold">{leg.pick} <span className="text-zinc-400">in</span> {leg.match}</div>
         </div>
         <button onClick={onOpen} className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800">
           <Maximize2 className="size-3.5" />Full analysis
@@ -433,7 +432,7 @@ export default function BetSlips() {
       <PageHeader title="Bet slips" description="How each strategy builds its slip from the matches on Stake, and why each match was picked."
         actions={view && (
           <div className="flex items-center gap-2 text-xs text-zinc-500">
-            <motion.span className="size-2 rounded-full bg-emerald-500" animate={{ opacity: [1, 0.3, 1] }} transition={{ repeat: Infinity, duration: 1.5 }} />
+            <span className="size-2 rounded-full bg-emerald-500" />
             updated {new Date(view.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
           </div>
         )} />
@@ -448,11 +447,11 @@ export default function BetSlips() {
           <div className="flex flex-wrap items-center gap-1.5">
             {strategies.map((x) => (
               <button key={x.id} onClick={() => choose(x.id)}
-                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${x.id === s.id ? 'border-emerald-500/60 bg-emerald-50 font-medium dark:bg-emerald-950/40' : 'border-zinc-200 bg-white hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800'}`}>
+                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${x.id === s.id ? 'border-accent/60 bg-accent-soft font-medium text-zinc-50' : 'border-zinc-200 bg-white hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800'}`}>
                 <span className={`size-1.5 rounded-full ${x.enabled ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
                 {x.name}
                 <span className="text-zinc-500">{x.mode}</span>
-                {x.bets.length > 0 && <span className="rounded bg-emerald-600 px-1 text-[10px] text-white">{x.bets.reduce((n, b) => n + b.legs.length, 0)}</span>}
+                {x.bets.length > 0 && <span className="tabular rounded bg-accent px-1 text-[10px] font-semibold text-accent-ink">{x.bets.reduce((n, b) => n + b.legs.length, 0)}</span>}
               </button>
             ))}
           </div>

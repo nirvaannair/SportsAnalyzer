@@ -3,6 +3,7 @@ import { api } from '../lib/api'
 import { Card, CardHeader } from './ui'
 import { refresh } from '../lib/settings'
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 const rupees = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 
 /** What's riding right now, and what it would pay if everything wins. */
@@ -11,9 +12,9 @@ export default function InPlay() {
   const e = exposure.data
   const rows: [string, string, number, number][] = e
     ? [
-        ['On Stake now', `${e.real.bets} bets`, e.real.stake, e.real.potential_payout],
-        ['Waiting to go out', `${e.pending_orders.count} orders`, e.pending_orders.stake, e.pending_orders.potential_payout],
-        ['Paper (simulated)', `${e.paper.bets} bets`, e.paper.stake, e.paper.potential_payout],
+        ['On Stake now', plural(e.real.bets, 'bet'), e.real.stake, e.real.potential_payout],
+        ['Waiting to go out', plural(e.pending_orders.count, 'order'), e.pending_orders.stake, e.pending_orders.potential_payout],
+        ['Paper (simulated)', plural(e.paper.bets, 'bet'), e.paper.stake, e.paper.potential_payout],
       ]
     : []
   return (
@@ -21,7 +22,7 @@ export default function InPlay() {
       <CardHeader title="In play" aside={<span className="text-xs text-zinc-500">If every bet wins</span>} />
       <table className="w-full text-sm">
         <thead>
-          <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+          <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
             <th className="px-5 py-2 font-medium" />
             <th className="px-3 py-2 text-right font-medium">Staked</th>
             <th className="px-5 py-2 text-right font-medium">Est. payout</th>

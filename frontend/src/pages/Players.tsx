@@ -36,7 +36,7 @@ function PlayerTable({ rows, onTeam }: { rows: PlayerRow[]; onTeam?: (id: number
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead>
-          <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+          <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
             <th className="px-5 py-2 font-medium">Player</th>
             <th className="px-3 py-2 font-medium">Team</th>
             <th className="px-3 py-2 font-medium">Season</th>
@@ -184,7 +184,7 @@ export default function Players() {
               <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search player" className={`${control} pl-8`} />
             </div>
             <label className="flex items-center gap-1.5 text-sm text-zinc-600 dark:text-zinc-400">
-              <input type="checkbox" checked={current} onChange={(e) => setCurrent(e.target.checked)} className="accent-zinc-900 dark:accent-zinc-100" />
+              <input type="checkbox" checked={current} onChange={(e) => setCurrent(e.target.checked)} />
               Current club only
             </label>
             <span className="ml-auto text-xs text-zinc-500">

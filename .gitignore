@@ -64,3 +64,6 @@ config/settings.local.json
 
 # salog build output (tools/salog)
 tools/salog/target/
+
+# Impeccable design tool: local consent setting
+.impeccable/config.local.json

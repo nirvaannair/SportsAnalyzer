@@ -4,7 +4,7 @@ import { motion } from 'motion/react'
 import { useState } from 'react'
 import { Guide, type GuideItem } from '../components/Guide'
 import LineChart from '../components/LineChart'
-import { Badge, Card, CardHeader, EmptyState, PageHeader, Stat, StatusDot } from '../components/ui'
+import { Badge, Card, CardHeader, EmptyState, PageHeader, Stat, Stats, StatusDot } from '../components/ui'
 import { api, type PatternMarket, type PatternRow, type PatternRunRow, type PatternsView } from '../lib/api'
 import { modelLabel } from '../lib/models'
 import { refresh } from '../lib/settings'
@@ -250,7 +250,7 @@ export default function Patterns() {
       <PageHeader title="Patterns" description={`Where ${modelLabel(v?.model ?? 'ml_ensemble')} is systematically wrong, and whether the system learned from it.`}
         actions={
           <button onClick={() => start.mutate()} disabled={!!v?.active || start.isPending}
-            className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50">
+            className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-accent-ink hover:bg-accent-strong disabled:opacity-50 transition-colors">
             {v?.active ? <motion.span animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1.2, ease: 'linear' }}><CircleDashed className="size-4" /></motion.span> : <Play className="size-4" />}
             {v?.active ? `Run #${v.active.id} ${v.active.status}…` : 'Run now'}
           </button>
@@ -263,13 +263,13 @@ export default function Patterns() {
         <Card><EmptyState icon={<ScanSearch className="size-6" />} title="No pattern run yet" body="It runs after the next training run, or press Run now (about 5 minutes: it rebuilds every match's inputs first)." /></Card>
       ) : (
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+          <Stats className="grid-cols-2 lg:grid-cols-5">
             <Stat label="Matches checked" value={(latest.summary.matches ?? 0).toLocaleString('en-IN')} hint={`${seasonsLabel(latest.summary.seasons)}${latest.summary.forward ? `, ${latest.summary.forward} from the forward test` : ''}`} />
             <Stat label="Segment tests" value={(latest.summary.tests ?? 0).toLocaleString('en-IN')} hint={`on ${seasonsLabel(latest.summary.discovery_seasons)}`} />
             <Stat label="Found" value={String(latest.summary.found ?? 0)} hint={`false discovery rate ${pct(v.settings.fdr)}`} />
             <Stat label="Confirmed" value={String(latest.summary.confirmed ?? 0)} hint={`held on ${seasonsLabel(latest.summary.confirm_seasons)}`} />
             <Stat label="Used live" value={adopted.length ? `${adopted.length} of 3` : 'none'} hint={adopted.length ? adopted.map((m) => MARKET_LABEL[m]).join(', ') : 'raw model kept everywhere'} />
-          </div>
+          </Stats>
           <Card>
             <CardHeader title={`Does the corrector beat the model as it is? (run #${latest.id}, ${day(latest.finished_at)})`}
               aside={<span className="flex items-center gap-1 text-xs text-zinc-500">{adopted.length ? <CheckCircle2 className="size-3.5 text-emerald-500" /> : <XCircle className="size-3.5" />}tested on {v.settings.eval_seasons} held-out seasons</span>} />

@@ -161,7 +161,7 @@ export default function Matches() {
         <div className="overflow-x-auto">
         <table className="w-full min-w-[860px] text-sm">
           <thead>
-            <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+            <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
               <th className="px-5 py-2.5 font-medium">Date</th>
               <th className="px-5 py-2.5 text-right font-medium">Home</th>
               <th className="px-2 py-2.5 text-center font-medium">Score</th>

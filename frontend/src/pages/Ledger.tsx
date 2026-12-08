@@ -52,7 +52,7 @@ export default function Ledger() {
           <div className="overflow-x-auto">
             <table className="w-full min-w-[900px] text-sm">
               <thead>
-                <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
                   <th className="px-5 py-2.5 font-medium">Match</th>
                   <th className="px-3 py-2.5 font-medium">Bet</th>
                   <th className="px-3 py-2.5 text-right font-medium">Model</th>

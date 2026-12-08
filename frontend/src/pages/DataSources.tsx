@@ -20,7 +20,7 @@ function Switch({ on, onChange, disabled, label }: { on: boolean; onChange: (v: 
   return (
     <button role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}
       className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:opacity-40 ${
-        on ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-700'}`}>
+        on ? 'bg-accent' : 'bg-zinc-700'}`}>
       <span className={`inline-block size-4 rounded-full bg-white shadow transition-transform ${on ? 'translate-x-4.5' : 'translate-x-0.5'}`} />
     </button>
   )
@@ -265,7 +265,7 @@ export default function DataSources() {
         ) : (
           <table className="w-full text-sm">
             <thead>
-              <tr className="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+              <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
                 <th className="px-5 py-2.5 font-medium">Provider</th>
                 <th className="px-5 py-2.5 font-medium">Key</th>
                 <th className="px-5 py-2.5 text-right font-medium">Observations</th>

@@ -65,7 +65,7 @@ function PendingRow({ item }: { item: PendingMapping }) {
       </div>
 
       <div>
-        <div className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+        <div className="mb-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
           Your answer
         </div>
         <button

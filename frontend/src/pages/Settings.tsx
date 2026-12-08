@@ -16,7 +16,7 @@ function Field({ value, onChange }: { value: unknown; onChange: (v: unknown) => 
   const [bad, setBad] = useState(false)
   useEffect(() => setText(JSON.stringify(value, null, 1)), [value])
   if (typeof value === 'boolean') {
-    return <input type="checkbox" checked={value} onChange={(e) => onChange(e.target.checked)} className="accent-zinc-900 dark:accent-zinc-100" />
+    return <input type="checkbox" checked={value} onChange={(e) => onChange(e.target.checked)} />
   }
   if (typeof value === 'number') {
     return <input type="number" step="any" value={value} onChange={(e) => onChange(Number(e.target.value))} className={`${control} tabular max-w-40`} />
@@ -42,7 +42,7 @@ function Group({ path, value, defaults, onChange }: {
       {Object.entries(value).map(([key, v]) => (
         isTree(v) && !Object.keys(v).every((k) => /^\d+$/.test(k)) ? (
           <div key={key} className="py-3">
-            <div className="mb-1 text-xs font-medium uppercase tracking-wide text-zinc-500">{key.replaceAll('_', ' ')}</div>
+            <div className="mb-1 text-xs font-medium text-zinc-500">{key.replaceAll('_', ' ')}</div>
             <div className="border-l border-zinc-200 pl-3 dark:border-zinc-800">
               <Group path={`${path}.${key}`} value={v} defaults={(defaults[key] as Tree) ?? {}}
                      onChange={(k, nv) => onChange(key, { ...v, [k]: nv })} />
@@ -118,7 +118,7 @@ export default function Settings() {
                 </button>
               )}
               <button onClick={() => save.mutate()} disabled={!changed || save.isPending}
-                className="flex items-center gap-1 rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-medium text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900">
+                className="flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-accent-ink transition-colors hover:bg-accent-strong disabled:opacity-40">
                 <Save className="size-3" /> Save
               </button>
             </div>

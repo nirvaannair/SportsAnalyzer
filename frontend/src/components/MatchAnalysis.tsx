@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { X } from 'lucide-react'
+import { Star, X } from 'lucide-react'
 import { useEffect } from 'react'
 import {
   api, type AnalysisMetric, type FormRow, type MatchAnalysis as Analysis, type MatchNewsArticle, type MatchNewsSide,
@@ -19,7 +19,7 @@ function Section({ title, children, aside }: { title: string; children: React.Re
   return (
     <section className="border-t border-zinc-100 px-6 py-5 dark:border-zinc-800">
       <div className="mb-3 flex items-baseline justify-between gap-3">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">{title}</h3>
+        <h3 className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">{title}</h3>
         {aside}
       </div>
       {children}
@@ -304,7 +304,7 @@ function Body({ a }: { a: Analysis }) {
         <div className="space-y-2">
           {a.models.map((m) => (
             <div key={m.model} className="grid grid-cols-[8rem_1fr_7rem] items-center gap-3 text-sm">
-              <span className={m.default ? 'font-semibold' : 'text-zinc-500 dark:text-zinc-400'}>{m.model}{m.default && ' ★'}</span>
+              <span className={m.default ? 'font-semibold' : 'text-zinc-500 dark:text-zinc-400'}>{m.model}{m.default && <Star className="ml-1 inline size-3 -translate-y-px fill-current text-accent" aria-label="used by the strategies" />}</span>
               <ResultBar h={m.p_home} d={m.p_draw} a={m.p_away} strong={m.default} />
               <span className="tabular text-right text-xs text-zinc-500">xG {m.exp_home_goals?.toFixed(1) ?? '—'}–{m.exp_away_goals?.toFixed(1) ?? '—'}</span>
             </div>
@@ -344,7 +344,7 @@ function Body({ a }: { a: Analysis }) {
         {a.metrics_note && <p className="text-sm text-zinc-500">{a.metrics_note}</p>}
         {groups.map((g) => (
           <div key={g} className="mb-3">
-            <div className="mb-1 text-center text-[11px] font-semibold uppercase tracking-wide text-zinc-400">{g}</div>
+            <div className="mb-1 text-center text-[11px] font-semibold text-zinc-400">{g}</div>
             {a.metrics.filter((m) => m.group === g).map((m) => <MetricRow key={m.feature} m={m} />)}
           </div>
         ))}
