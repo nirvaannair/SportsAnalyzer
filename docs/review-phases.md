@@ -4,21 +4,40 @@ The two reviews are `docs/code-review-2026-12-06.md` (code, security, data, plat
 (the models). They are the owner's reference documents and are **never edited**; this file tracks what has been done
 about them. Finding ids (R1, L2, M1, S3, …) are the code review's; "ML n" is finding n of the model review.
 
-Each phase is one pull request (or a few), small enough to test and check on its own. The order follows the code
-review's "Fix first" table: first what stops the automatic loop or breaks a money rule, then real-money safety,
-security, settlement and self-healing, the models, the end of API-Football Pro, and tidy-up. The dashboard work
-(the impeccable redesign) runs in its own session and phase.
+**One review at a time (owner, 2026-12-08).** Part A works through the code review to the end; Part B, the model
+review, starts only after Part A is finished. Each phase is one pull request (or a few), small enough to test and check
+on its own.
+
+## Part A: the code review (`docs/code-review-2026-12-06.md`), first
+
+The order follows its "Fix first" table: first what stops the automatic loop or breaks a money rule, then real-money
+safety, security, settlement and self-healing, the code review's own model findings (section 5), the end of
+API-Football Pro, and tidy-up. Phase 8 is the code review's dashboard items, done in the separate impeccable session.
 
 | Phase | Theme | Findings | State |
 |---|---|---|---|
 | 1 | Keep the loop running and the money rules on | L1, L2, M1, R2, R12, P1 | **Done** (2026-12-08) |
-| 2 | Real-money orders can't be lost or doubled | R1, R6, R7, R8, R9, R3, R4, R5, R10, R11, R13 (money items) | To do |
-| 3 | Only the dashboard can drive the API | S1, S2, S3, S4, S5, S7, S6 (lock file and rollback) | To do |
-| 4 | Settlement and self-healing need no person | L3, L4, L5, L6, L7, L8, L10, D1, D3, D4, D5, D7, L11 | To do |
-| 5 | Model inputs and corrections are trustworthy | M2 / ML 1, ML 2, ML 3 + M4, ML 4 / M7, ML 5 / L9 / M9, ML 6–7, M5, M6, M8 / ML 10, ML 11, ML 14, M11 / ML 15 | To do |
-| 6 | Ready for API-Football Pro ending (2027-01-05) | D2, M3 / ML 8, D6, D8, D9 | To do, **before 2027-01-04** |
-| 7 | Settings, platform and the no-hard-coded-values rule | Section 7 backend items, section 9 constants list, ML 16, P2 | To do |
-| 8 | Dashboard (impeccable session) | error boundary, Settings page saves only changes, 422 messages, oxlint warnings, Players auto-refresh, Value bets text, uncertainty shown (ML 9), health strip | To do, separate session |
+| 2 | Real-money orders can't be lost or doubled | R1, R3–R11, the money items of R13 | To do |
+| 3 | Only the dashboard can drive the API | S1–S7 | To do |
+| 4 | Settlement and self-healing need no person | L3–L11, D1, D3, D4, D5, D7 | To do |
+| 5 | The code review's model findings | M2, M4–M12 | To do |
+| 6 | Ready for API-Football Pro ending (2027-01-05) | D2, M3, D6, D8, D9 | To do, **before 2027-01-04** (may jump the queue if phases 2–5 run late) |
+| 7 | Settings, platform and the no-hard-coded-values rule | section 7 backend items, the section 9 constants list, P2, section 8 leftovers | To do |
+| 8 | The code review's dashboard items (impeccable session) | section 7: error boundary, Settings page saves only changes, empty number fields, 422 messages, Logs "load older", oxlint warnings; P1's Players auto-refresh; R13's Value bets text; section 9's `Matches.tsx` constants | In progress, separate session |
+
+## Part B: the model review (`docs/ml-model-review.md`), after Part A
+
+Several model-review findings are the same problems as code-review findings, so Part A fixes them: ML 1 = M2,
+ML 4 = M7, ML 8 = M3, ML 10 = M8, ML 15 = M11, part of ML 3 = M4, part of ML 5 = M9 and L9. Part B starts by checking
+those against the model review's own wording, then follows its "Recommended order of work" (its section 8).
+
+| Phase | Theme | Findings | State |
+|---|---|---|---|
+| 9 | Check what Part A already fixed; add the missing tests | ML 1, 4, 8, 10, 15 (as fixed in Part A); ML 11 | To do |
+| 10 | The pick correction is used only when it wins out of sample | ML 2 (time-ordered check, fitted on the back-test's value picks), ML 12 | To do |
+| 11 | Uncertainty on every model comparison, used in decisions | ML 9 (stored per-match losses, intervals on the Models page), ML 3, ML 5, ML 7 | To do |
+| 12 | Ensemble and neural net | ML 6, ML 7 (ensemble from the global variants) | To do |
+| 13 | Smaller items | ML 13, ML 14, ML 16, the review's "smaller notes" | To do |
 
 ## Phase 1: keep the loop running and the money rules on (done 2026-12-08)
 
