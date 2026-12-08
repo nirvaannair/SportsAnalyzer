@@ -44,7 +44,7 @@ def _pattern(p: Pattern) -> dict[str, Any]:
 
 async def _mark_dead(session, rows: list[PatternRun]) -> None:
     for run in rows:
-        if run.status == "running" and not await asyncio.to_thread(pid_alive, run.pid):
+        if run.status == "running" and not await asyncio.to_thread(pid_alive, run.pid, run.started_at):
             run.status, run.finished_at = "failed", datetime.now(UTC)
             run.message = run.message or "The pattern process ended unexpectedly (see data/patterns/run_N.log)."
     await session.commit()
@@ -99,7 +99,7 @@ async def start() -> dict[str, Any]:
     async with AsyncSessionFactory() as session:
         current = await patterns.latest_run(session, finished=False)
         if current is not None and current.status in patterns.ACTIVE:
-            if current.status == "queued" or await asyncio.to_thread(pid_alive, current.pid):
+            if current.status == "queued" or await asyncio.to_thread(pid_alive, current.pid, current.started_at):
                 raise HTTPException(409, f"Pattern run #{current.id} is still running.")
             current.status, current.finished_at = "failed", datetime.now(UTC)
             await session.commit()

@@ -17,10 +17,10 @@ Read-only towards Stake: it only reads the bet lists the helper already fetches.
 from __future__ import annotations
 
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import exists, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -37,8 +37,8 @@ from backend.database.models import (
     StrategyBet,
     Team,
 )
-from backend.database.sql import any_of, none_of
-from backend.strategies.core import won
+from backend.database.sql import any_of
+from backend.settlement import leg_result
 
 SELECTION_LABEL = {("1x2", "home"): "{home} to win", ("1x2", "draw"): "Draw", ("1x2", "away"): "{away} to win",
                    ("ou25", "over"): "Over 2.5 goals", ("ou25", "under"): "Under 2.5 goals",
@@ -147,13 +147,10 @@ def bet_selections(bet: StrategyBet, order: StakeOrder | None) -> list[dict[str,
 
 
 async def _ensure_rows(session: AsyncSession) -> int:
-    have_bets = set((await session.execute(
-        select(BetLeg.strategy_bet_id).where(BetLeg.strategy_bet_id.is_not(None)))).scalars())
-    have_orders = set((await session.execute(
-        select(BetLeg.stake_order_id).where(BetLeg.stake_order_id.is_not(None)))).scalars())
+    # Only bets and orders without leg rows are loaded (code review L11: both whole id lists were read every cycle).
     bets = (await session.execute(
         select(StrategyBet, Strategy.model).join(Strategy, Strategy.id == StrategyBet.strategy_id)
-        .where(none_of(StrategyBet.id, have_bets)))).all()
+        .where(~exists().where(BetLeg.strategy_bet_id == StrategyBet.id)))).all()
     orders = {o.id: o for o in (await session.execute(select(StakeOrder).where(
         any_of(StakeOrder.id, {b.stake_order_id for b, _ in bets if b.stake_order_id})))).scalars()}
     selections = {b.id: bet_selections(b, orders.get(b.stake_order_id)) for b, _ in bets}
@@ -171,16 +168,16 @@ async def _ensure_rows(session: AsyncSession) -> int:
                 match_id=leg["match_id"], league=match_info["league"] if match_info else None,
                 market=leg["market"], selection=leg["selection"], outcome_id=leg.get("outcome_id"),
                 label=_label(match_info, leg["market"], leg["selection"], f"match #{leg['match_id']}"),
-                p_model=leg.get("p_raw", leg.get("p")), p_used=leg.get("p"), price=leg.get("price"),
+                p_model=leg.get("p_raw", leg.get("p")), p_used=leg.get("p"), p_untempered=leg.get("p_untempered"),
+                price=leg.get("price"),
                 price_source=leg.get("price_source"), slip_status=bet.status,
                 kickoff_at=_kickoff(match_info["match"]) if match_info else None))
             created += 1
     # Real orders the helper placed without a strategy bet (manual ₹1 test bets): legs from Stake's outcomes.
-    with_bets = set((await session.execute(
-        select(StrategyBet.stake_order_id).where(StrategyBet.stake_order_id.is_not(None)))).scalars())
     loose = (await session.execute(select(StakeOrder).where(
         StakeOrder.kind.in_(["bet", "multi"]), StakeOrder.status == "placed",
-        none_of(StakeOrder.id, have_orders | with_bets)))).scalars().all()
+        ~exists().where(BetLeg.stake_order_id == StakeOrder.id),
+        ~exists().where(StrategyBet.stake_order_id == StakeOrder.id)))).scalars().all()
     for order in loose:
         ids = list(order.outcome_ids or [order.outcome_id])
         outcomes = {o.outcome_id: o for o in (await session.execute(
@@ -235,17 +232,21 @@ async def _decide_legs(session: AsyncSession, now: datetime) -> Counter:
         for leg in legs:
             if leg.stake_order_id in placed and placed[leg.stake_order_id]:
                 leg.stake_bet_id = placed[leg.stake_order_id]
-    matches = {m.id: m for m in (await session.execute(select(Match).where(
-        Match.id.in_({leg.match_id for leg in legs if leg.match_id} or {0})))).scalars()}
+    matches = {m.id: (m, code) for m, code in (await session.execute(
+        select(Match, Competition.code).join(Competition, Competition.id == Match.competition_id).where(
+            any_of(Match.id, {leg.match_id for leg in legs if leg.match_id})))).all()}
     stake = await _stake_bets(session, {leg.stake_bet_id for leg in legs if leg.stake_bet_id})
     stake_by_bet = {bet_id: stake_legs(b.raw or {}) for bet_id, b in stake.items()}
     for leg in legs:
-        match = matches.get(leg.match_id) if leg.match_id else None
+        match, code = matches.get(leg.match_id, (None, None)) if leg.match_id else (None, None)
         our = None
-        if (match is not None and match.status == "finished" and match.home_goals is not None
-                and match.away_goals is not None and leg.market and leg.selection):
-            our = "won" if won(leg.market, leg.selection, match.home_goals, match.away_goals) else "lost"
-            leg.home_goals, leg.away_goals = match.home_goals, match.away_goals
+        if match is not None and leg.market and leg.selection:
+            # won / lost from the score; void for a cancelled match, or one with no result long after kick-off
+            # (code review L3). A real leg is voided only by a void status: Stake decides the rest.
+            real = leg.stake_bet_id is not None or leg.stake_order_id is not None
+            our = leg_result(leg.market, leg.selection, match, code, now, real=real)
+            if match.status == "finished":
+                leg.home_goals, leg.away_goals = match.home_goals, match.away_goals
         from_stake = stake_by_bet.get(leg.stake_bet_id or "", {}).get(leg.outcome_id or "")
         if from_stake:
             leg.stake_status = (from_stake["status"] or "")[:32] or None
@@ -269,9 +270,12 @@ async def _decide_legs(session: AsyncSession, now: datetime) -> Counter:
 async def _reconcile_slips(session: AsyncSession, now: datetime) -> Counter:
     """Stake's own slip result (and real payout) onto strategy bets placed on Stake."""
     counts: Counter = Counter()
+    recent = now - timedelta(days=cfg("bets.reconcile_days"))
     rows = (await session.execute(
         select(StrategyBet, StakeOrder).join(StakeOrder, StakeOrder.id == StrategyBet.stake_order_id)
-        .where(StakeOrder.stake_bet_id.is_not(None)))).all()
+        .where(StakeOrder.stake_bet_id.is_not(None),
+               StrategyBet.stake_result.is_(None) | (StrategyBet.status == "open")
+               | (StrategyBet.settled_at >= recent)))).all()
     stake = await _stake_bets(session, {o.stake_bet_id for _, o in rows})
     for bet, order in rows:
         sb = stake.get(order.stake_bet_id)
@@ -291,13 +295,15 @@ async def _reconcile_slips(session: AsyncSession, now: datetime) -> Counter:
                 counts["mismatch"] += 1
             bet.status, bet.profit = status, profit
             counts["corrected"] += 1
-    # The slip's status on every leg row (and Stake's slip result for loose real orders).
-    slips = dict((await session.execute(select(StrategyBet.id, StrategyBet.status))).all())
-    for leg in (await session.execute(select(BetLeg))).scalars():
-        if leg.strategy_bet_id is not None:
-            leg.slip_status = slips.get(leg.strategy_bet_id, leg.slip_status)
+    # The slip's status on every leg row whose slip changed (and Stake's slip result for loose real orders), in one
+    # statement (code review L11: both tables used to be loaded whole every cycle).
+    await session.flush()
+    await session.execute(text("""
+        UPDATE bet_legs l SET slip_status = b.status FROM strategy_bets b
+        WHERE l.strategy_bet_id = b.id AND l.slip_status IS DISTINCT FROM b.status"""))
     loose = (await session.execute(select(BetLeg).where(
-        BetLeg.strategy_bet_id.is_(None), BetLeg.stake_bet_id.is_not(None)))).scalars().all()
+        BetLeg.strategy_bet_id.is_(None), BetLeg.stake_bet_id.is_not(None),
+        BetLeg.slip_status.is_(None) | (BetLeg.slip_status == "open")))).scalars().all()
     loose_bets = await _stake_bets(session, {leg.stake_bet_id for leg in loose})
     for leg in loose:
         sb = loose_bets.get(leg.stake_bet_id)

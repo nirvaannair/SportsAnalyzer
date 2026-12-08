@@ -88,7 +88,7 @@ async def runs(limit: int = 30) -> list[dict[str, Any]]:
         rows = (await session.execute(select(ScrapeRun).order_by(ScrapeRun.id.desc()).limit(limit))).scalars().all()
         # A run whose process died without reporting back is marked failed.
         for run in rows:
-            if run.status in ("running", "loading") and not await asyncio.to_thread(runner.pid_alive, run.pid):
+            if run.status in ("running", "loading") and not await asyncio.to_thread(runner.pid_alive, run.pid, run.started_at):
                 run.status, run.finished_at = "failed", datetime.now(UTC)
                 run.message = run.message or "The scraper process ended unexpectedly (see log)."
         await session.commit()
@@ -119,8 +119,10 @@ async def start_run(body: StartRun) -> dict[str, Any]:
 
 @router.post("/runs/{run_id}/stop")
 async def stop_run(run_id: int) -> dict[str, Any]:
-    await asyncio.to_thread(runner.stop, run_id)
-    return {"ok": True}
+    async with AsyncSessionFactory() as session:
+        if await session.get(ScrapeRun, run_id) is None:
+            raise HTTPException(404, "No such scraper run")
+    return {"ok": True, "stopped": await asyncio.to_thread(runner.stop, run_id)}
 
 
 @router.get("/runs/{run_id}/log")

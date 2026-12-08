@@ -104,6 +104,7 @@ class Candidate:
     models_low: float | None = None
     models_high: float | None = None
     models_n: int = 0
+    p_untempered: float | None = None  # p_raw before the forward-test temperature (code review L9)
 
     @property
     def edge(self) -> float:

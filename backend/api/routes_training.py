@@ -49,7 +49,7 @@ def _json(run: TrainingRun, full: bool = True) -> dict[str, Any]:
 
 async def _mark_dead(session, rows: list[TrainingRun]) -> None:
     for run in rows:
-        if run.status == "running" and not await asyncio.to_thread(pid_alive, run.pid):
+        if run.status == "running" and not await asyncio.to_thread(pid_alive, run.pid, run.started_at):
             run.status, run.finished_at = "failed", datetime.now(UTC)
             run.message = run.message or "The training process ended unexpectedly (see the log)."
     await session.commit()
@@ -130,5 +130,7 @@ async def start(body: StartTraining) -> dict[str, Any]:
 
 @router.post("/runs/{run_id}/stop")
 async def stop(run_id: int) -> dict[str, Any]:
-    await asyncio.to_thread(training.stop, run_id)
-    return {"ok": True}
+    stopped = await asyncio.to_thread(training.stop, run_id)
+    if stopped is None:
+        raise HTTPException(404, "No such training run")
+    return {"ok": True, "stopped": stopped}  # False: it had already ended, so it keeps its status

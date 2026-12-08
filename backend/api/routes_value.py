@@ -60,7 +60,7 @@ async def value_bets(model: str | None = None, min_edge: float = Query(0.0, ge=-
             if source and src != source:
                 continue
             raw = float(p)
-            p = fix(model, mk, pred["league"], raw)
+            p = fix(model, mk, pred["league"], raw, (pred.get("p_untempered") or pred["p"]).get((mk, selection)))  # L9
             edge = p * price - 1
             if edge < min_edge:
                 continue

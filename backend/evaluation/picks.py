@@ -34,7 +34,7 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
 from scipy.special import expit
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -163,18 +163,19 @@ def _scores(frame: pd.DataFrame, cv: np.ndarray) -> dict[str, Any]:
 
 
 def cross_validate(frame: pd.DataFrame) -> np.ndarray:
-    """Each pick scored by a map fitted without its match (matches split into cfg picks.cv_folds)."""
+    """Each pick scored by a map fitted only on earlier matches (code review L11: random folds let later results
+    help score earlier picks). Matches, in date order, are split into cfg picks.cv_folds blocks; each block is scored
+    by a map fitted on the blocks before it. The first block has nothing earlier and keeps the model's own chance."""
     folds = cfg("picks.cv_folds")
-    matches = frame["match_id"].unique()
-    order = np.random.default_rng(cfg("picks.cv_seed")).permutation(len(matches))
-    fold_of = {m: i % folds for i, m in enumerate(matches[order])}
-    fold = frame["match_id"].map(fold_of).to_numpy()
+    first_seen = frame.groupby("match_id")["date"].min().sort_values(kind="stable")
+    block = {m: i * folds // len(first_seen) for i, m in enumerate(first_seen.index)}
+    fold = frame["match_id"].map(block).to_numpy()
     out = frame["p"].to_numpy(dtype=float).copy()
-    for k in range(folds):
-        test = fold == k
-        if not test.any() or test.all():
+    for k in range(1, folds):
+        test, train = fold == k, fold < k
+        if not test.any() or not train.any():
             continue
-        state = {**fit_all(frame[~test]), "active": True}
+        state = {**fit_all(frame[train]), "active": True}
         out[test] = apply_frame(state, frame[test])
     return out
 
@@ -197,19 +198,23 @@ async def load_picks(session: AsyncSession) -> pd.DataFrame:
     sources = set(cfg("picks.sources"))
     rows: list[dict[str, Any]] = []
     if "forward" in sources:
-        for model, match_id, market, selection, p, price, status, league, day in (await session.execute(
+        for model, match_id, market, selection, p, raw, price, status, league, day in (await session.execute(
                 select(ForwardPrediction.model, ForwardPrediction.match_id, MockBet.market, MockBet.selection,
-                       MockBet.p_model, MockBet.price, MockBet.status, Competition.code, Match.match_date)
+                       MockBet.p_model, ForwardPrediction.raw, MockBet.price, MockBet.status, Competition.code,
+                       Match.match_date)
                 .join(ForwardPrediction, ForwardPrediction.id == MockBet.prediction_id)
                 .join(Match, Match.id == ForwardPrediction.match_id)
                 .join(Competition, Competition.id == Match.competition_id)
                 .where(MockBet.rule == "value", MockBet.status.in_(["won", "lost"])))).all():
+            if market == "1x2" and (raw or {}).get(f"p_{selection}") is not None:
+                p = raw[f"p_{selection}"]  # the model's own chance, before the temperature (code review L9)
             rows.append({"source": "forward", "model": model, "match_id": match_id, "market": market,
                          "selection": selection, "p": p, "price": price, "won": int(status == "won"),
                          "league": league, "date": day})
     if "bets" in sources:
         for model, match_id, market, selection, p, price, status, league, day in (await session.execute(
-                select(BetLeg.model, BetLeg.match_id, BetLeg.market, BetLeg.selection, BetLeg.p_model,
+                select(BetLeg.model, BetLeg.match_id, BetLeg.market, BetLeg.selection,
+                       func.coalesce(BetLeg.p_untempered, BetLeg.p_model),  # before the temperature (L9)
                        BetLeg.price, BetLeg.status, BetLeg.league, Match.match_date)
                 .join(Match, Match.id == BetLeg.match_id)
                 .where(BetLeg.status.in_(["won", "lost"]), BetLeg.p_model.is_not(None),
@@ -258,16 +263,24 @@ async def refresh(session: AsyncSession, force: bool = False) -> dict[str, Any]:
     return {"picks": "refitted", "n_unique": state["n_unique"], "active": state["active"]}
 
 
-async def corrector(session: AsyncSession) -> Callable[[str | None, str | None, str | None, float], float]:
-    """A function (model, market, league, p) -> the chance to bet with. Identity when switched off."""
+async def corrector(session: AsyncSession) -> Callable[..., float]:
+    """A function (model, market, league, p, p_untempered=None) -> the chance to bet with. Identity when switched
+    off. The map is fitted on the model's own chances before the forward-test temperature, so it is applied to that
+    same chance when given (code review L9: applied to a tempered chance, value picks were shrunk twice)."""
     state = await load_state(session) if cfg("picks.apply_to_strategies") else {}
-    return lambda model, market, league, p: corrected(state, model, market, league, p)
+
+    def fix(model: str | None, market: str | None, league: str | None, p: float,
+            p_untempered: float | None = None) -> float:
+        if not state or not state.get("active") or p is None:
+            return p
+        return corrected(state, model, market, league, p if p_untempered is None else p_untempered)
+
+    return fix
 
 
 async def evidence(session: AsyncSession) -> dict[str, Any]:
     """What the results say at this moment (saved with every training run, shown on the Results page):
     legs decided per status, forward-test matches settled, and the correction's cross-validated score."""
-    from sqlalchemy import func
 
     legs = {str(s): int(n) for s, n in (await session.execute(
         select(BetLeg.status, func.count()).group_by(BetLeg.status))).all()}

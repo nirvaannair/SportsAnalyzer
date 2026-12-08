@@ -49,10 +49,12 @@ async def _state(session: AsyncSession) -> dict[str, Any]:
     return dict(row.value) if row and isinstance(row.value, dict) else {}
 
 
-async def _save_state(session: AsyncSession, state: dict[str, Any]) -> None:
-    statement = insert(AppSetting).values(key=STATE_KEY, value=state)
-    await session.execute(statement.on_conflict_do_update(index_elements=["key"],
-                                                          set_={"value": statement.excluded.value}))
+async def _save_state(session: AsyncSession, patch: dict[str, Any]) -> None:
+    """Write only these top-level keys, merged into what is stored (jsonb ||): the results step and the Stake
+    helper's answers both write this setting, and a whole-value write lost the other's update (code review L11)."""
+    statement = insert(AppSetting).values(key=STATE_KEY, value=patch)
+    await session.execute(statement.on_conflict_do_update(
+        index_elements=["key"], set_={"value": AppSetting.value.op("||")(statement.excluded.value)}))
 
 
 async def apply_result(session: AsyncSession, match_id: int, home_goals: int, away_goals: int,
@@ -81,10 +83,14 @@ def _tally(counts: dict[str, int], outcome: str) -> None:
 
 
 async def apply_espn_results(session: AsyncSession, today: date | None = None) -> dict[str, int]:
-    """Completed ESPN fixtures from the last `results.days_back` days -> linked matches."""
+    """Completed ESPN fixtures from the last `results.days_back` days -> linked matches; cancelled and postponed
+    ones -> their match's status (backend/settlement.py, code review L3)."""
+    from backend.settlement import apply_status
+
     today = today or date.today()
     cutoff = (today - timedelta(days=cfg("results.days_back"))).isoformat()
     finals = set(cfg("results.espn_final_statuses"))
+    states = [*cfg("results.void_statuses").get("espn", []), *cfg("results.postponed_statuses").get("espn", [])]
     rows = (await session.execute(
         select(ScrapedItem.data, ProviderEntityMapping.canonical_id)
         .join(ProviderEntityMapping, and_(
@@ -93,11 +99,15 @@ async def apply_espn_results(session: AsyncSession, today: date | None = None) -
             ProviderEntityMapping.status == MappingStatus.ACTIVE.value,
             ProviderEntityMapping.provider_entity_id == ScrapedItem.data["event_id"].astext))
         .where(ScrapedItem.spider == "espn_matches", ScrapedItem.item_type == "fixture",
-               ScrapedItem.data["completed"].astext == "true", ScrapedItem.data["date"].astext >= cutoff)
+               (ScrapedItem.data["completed"].astext == "true") | ScrapedItem.data["status"].astext.in_(states),
+               ScrapedItem.data["date"].astext >= cutoff)
     )).all()
     counts: dict[str, int] = {}
     for data, match_id in rows:
         home, away = data.get("home") or {}, data.get("away") or {}
+        if data.get("status") in states and match_id is not None:
+            _tally(counts, await apply_status(session, match_id, "espn", data.get("status")))
+            continue
         if data.get("status") not in finals or match_id is None:
             _tally(counts, "not_final")
             continue
@@ -136,8 +146,7 @@ async def stake_result_requests(session: AsyncSession, now: datetime | None = No
         .order_by(StakeFixture.start_time.desc())
         .limit(cfg("results.stake_batch"))
     )).all()
-    state["stake_requested_at"] = now.isoformat()
-    await _save_state(session, state)
+    await _save_state(session, {"stake_requested_at": now.isoformat()})
     if not rows:
         return None
     return [{"fixture_id": fixture_id, "request": {
@@ -173,10 +182,17 @@ def parse_stake_result(data: Any) -> dict[str, Any] | None:
         home, away = int(event["homeScore"]), int(event["awayScore"])
     except (KeyError, TypeError, ValueError):
         home = away = None
-    final = (match_status in cfg("results.stake_final_match_statuses")
-             or fixture_status in cfg("results.stake_final_fixture_statuses"))
+    def among(word: Any, key: str) -> bool:  # Stake's words in any case (code review L11)
+        return str(word or "").strip().lower() in {w.lower() for w in cfg(key)}
+
+    final = (among(match_status, "results.stake_final_match_statuses")
+             or among(fixture_status, "results.stake_final_fixture_statuses"))
+    # After extra time or penalties Stake's score is not the 90-minute score every market here is settled on
+    # (code review L11); the other sources give that one.
+    extra_time = among(match_status, "results.stake_extra_time_statuses")
     return {"fixture_id": fixture.get("id"), "match_status": match_status, "fixture_status": fixture_status,
-            "home": home, "away": away, "final": bool(final and home is not None and away is not None)}
+            "home": home, "away": away, "extra_time": extra_time,
+            "final": bool(final and not extra_time and home is not None and away is not None)}
 
 
 async def apply_stake_answer(session: AsyncSession, fixture_id: str, data: Any) -> dict[str, Any]:
@@ -187,17 +203,16 @@ async def apply_stake_answer(session: AsyncSession, fixture_id: str, data: Any) 
     if parsed:
         key = f"{parsed['match_status']}/{parsed['fixture_status']}"
         seen[key] = seen.get(key, 0) + 1
-        outcome = "not_final"
+        outcome = "extra_time" if parsed["extra_time"] else "not_final"
         if parsed["final"]:
             fixture = await session.get(StakeFixture, fixture_id)  # the fixture we asked about (ids in the answer can differ)
             outcome = "unlinked" if fixture is None or fixture.match_id is None else await apply_result(
                 session, fixture.match_id, parsed["home"], parsed["away"], "stake")
     counts = state.setdefault("stake_counts", {})
     counts[outcome] = counts.get(outcome, 0) + 1
-    state["stake_last"] = {"at": datetime.now(UTC).isoformat(), "fixture_id": fixture_id, "outcome": outcome,
-                           **({k: parsed[k] for k in ("match_status", "fixture_status", "home", "away")}
-                              if parsed else {})}
-    await _save_state(session, state)
+    last = {"at": datetime.now(UTC).isoformat(), "fixture_id": fixture_id, "outcome": outcome,
+            **({k: parsed[k] for k in ("match_status", "fixture_status", "home", "away")} if parsed else {})}
+    await _save_state(session, {"stake_statuses_seen": seen, "stake_counts": counts, "stake_last": last})
     await session.flush()
     return {"outcome": outcome, **(parsed or {})}
 
@@ -206,57 +221,76 @@ async def apply_stake_answer(session: AsyncSession, fixture_id: str, data: Any) 
 # One automation step
 # ---------------------------------------------------------------------------
 
-async def cycle(session_factory) -> dict[str, Any]:
-    """ESPN, football-data.org and API-Football results every cycle; football-data.co.uk's current season when due."""
-    report: dict[str, Any] = {}
-    async with session_factory() as session:
-        espn = await apply_espn_results(session)
-        state = await _state(session)
-        state["espn_last"] = {"at": datetime.now(UTC).isoformat(), **espn}
-        await _save_state(session, state)
-        await session.commit()
-    report["espn"] = espn
+async def _espn(session: AsyncSession) -> dict[str, Any]:
+    return await apply_espn_results(session)
 
+
+async def _fdorg(session: AsyncSession) -> dict[str, Any]:
     from backend.collector.fdorg_matches import apply_results as apply_fdorg_results
 
-    async with session_factory() as session:
-        fdorg = await apply_fdorg_results(session)
-        state = await _state(session)
-        state["fdorg_last"] = {"at": datetime.now(UTC).isoformat(), **fdorg}
-        await _save_state(session, state)
-        await session.commit()
-    report["football_data_org"] = fdorg
+    return await apply_fdorg_results(session)
 
-    from backend.collector.af_details import apply_kickoffs as apply_af_kickoffs
+
+async def _api_football(session: AsyncSession) -> dict[str, Any]:
+    from backend.collector.af_details import apply_kickoffs, apply_statuses
     from backend.collector.af_details import apply_results as apply_af_results
 
-    async with session_factory() as session:
-        af = await apply_af_results(session)
-        af_kickoffs = await apply_af_kickoffs(session)
-        if af_kickoffs:
-            af = {**af, "kickoffs_moved": af_kickoffs.get("moved", 0)}
-        state = await _state(session)
-        state["af_last"] = {"at": datetime.now(UTC).isoformat(), **af}
-        await _save_state(session, state)
-        await session.commit()
-    report["api_football"] = af
+    af = await apply_af_results(session)
+    statuses = await apply_statuses(session)
+    kickoffs = await apply_kickoffs(session)
+    return {**af, **({"statuses": statuses} if statuses else {}),
+            **({"kickoffs_moved": kickoffs.get("moved", 0), "merged": kickoffs.get("merged", 0)} if kickoffs else {})}
+
+
+SOURCES = (("espn", _espn), ("fdorg", _fdorg), ("af", _api_football))  # (state key prefix, step)
+
+
+async def cycle(session_factory) -> dict[str, Any]:
+    """ESPN, football-data.org and API-Football results every cycle; football-data.co.uk's current season when due.
+
+    Each source runs in its own session and its own try (code review L7): one that raises is rolled back and
+    recorded ({prefix}_error, and the log), and the sources after it still run."""
+    report: dict[str, Any] = {}
+    names = {"espn": "espn", "fdorg": "football_data_org", "af": "api_football"}
+    for prefix, run in SOURCES:
+        try:
+            async with session_factory() as session:
+                result = await run(session)
+                await _save_state(session, {f"{prefix}_last": {"at": datetime.now(UTC).isoformat(), **result},
+                                            f"{prefix}_error": None})
+                await session.commit()
+            report[names[prefix]] = result
+        except Exception as exc:
+            log.exception("results from %s failed: %s: %s", names[prefix], type(exc).__name__, exc)
+            report[names[prefix]] = {"error": f"{type(exc).__name__}: {exc}"}
+            async with session_factory() as session:
+                await _save_state(session, {f"{prefix}_error": {"at": datetime.now(UTC).isoformat(),
+                                                                "error": f"{type(exc).__name__}: {exc}"[:500]}})
+                await session.commit()
 
     async with session_factory() as session:
         state = await _state(session)
     last = state.get("fdcuk_at")
     due = not last or datetime.now(UTC) - datetime.fromisoformat(last) >= timedelta(hours=cfg("results.fdcuk_every_hours"))
     if due:
+        from backend.core.matchtime import earliest_league_today
         from backend.ingestion.fdcuk import import_all, season_start_for
 
-        results = await import_all(session_factory, seasons=[season_start_for(date.today())])
-        summary = {r.league: r.status for r in results}
-        async with session_factory() as session:
-            state = await _state(session)
-            state["fdcuk_at"] = datetime.now(UTC).isoformat()
-            state["fdcuk_last"] = summary
-            await _save_state(session, state)
-            await session.commit()
-        report["fdcuk"] = summary
+        try:
+            results = await import_all(session_factory, seasons=[season_start_for(earliest_league_today())])
+            summary = {r.league: r.status for r in results}
+            async with session_factory() as session:
+                await _save_state(session, {"fdcuk_at": datetime.now(UTC).isoformat(), "fdcuk_last": summary,
+                                            "fdcuk_error": None})
+                await session.commit()
+            report["fdcuk"] = summary
+        except Exception as exc:
+            log.exception("football-data.co.uk results import failed: %s: %s", type(exc).__name__, exc)
+            report["fdcuk"] = {"error": f"{type(exc).__name__}: {exc}"}
+            async with session_factory() as session:
+                await _save_state(session, {"fdcuk_error": {"at": datetime.now(UTC).isoformat(),
+                                                            "error": f"{type(exc).__name__}: {exc}"[:500]}})
+                await session.commit()
     return report
 
 

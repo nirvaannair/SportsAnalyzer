@@ -19,6 +19,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -310,7 +311,11 @@ class ModelRun(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    __table_args__ = (Index("ix_model_runs_model_kind", "model", "kind", "created_at"),)
+    __table_args__ = (
+        Index("ix_model_runs_model_kind", "model", "kind", "created_at"),
+        # One live run per model (code review L11): the training process and the loop's refresh used to race.
+        Index("uq_model_runs_live", "model", unique=True, postgresql_where=text("kind = 'live'")),
+    )
 
 
 class Prediction(Base):
@@ -450,6 +455,9 @@ class CollectorTask(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Not before this time: the back-off after a network error, 429 or 5xx, and when a failed task is queued again
+    # (code review D1).
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         UniqueConstraint("provider", "endpoint", "params", name="uq_collector_tasks_request"),
@@ -972,6 +980,8 @@ class BetLeg(Base):
     label: Mapped[str] = mapped_column(String(300), nullable=False)
     p_model: Mapped[float | None] = mapped_column(Float)
     p_used: Mapped[float | None] = mapped_column(Float)
+    # The model's chance before the forward-test temperature (code review L9): what the pick correction is fitted on.
+    p_untempered: Mapped[float | None] = mapped_column(Float)
     price: Mapped[float | None] = mapped_column(Float)
     price_source: Mapped[str | None] = mapped_column(String(32))
     slip_status: Mapped[str | None] = mapped_column(String(16))  # the whole bet: open won lost void

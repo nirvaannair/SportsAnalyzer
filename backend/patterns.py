@@ -392,16 +392,29 @@ async def cycle() -> dict[str, Any]:
     async with AsyncSessionFactory() as session:
         current = await latest_run(session, finished=False)
         if current is not None and current.status in ACTIVE:
+            from backend.core.process import kill_run
             from backend.scraping.run import pid_alive
 
             started = current.started_at or current.created_at
-            gone = current.status == "running" and not await asyncio.to_thread(pid_alive, current.pid)
+            gone = current.status == "running" and not await asyncio.to_thread(pid_alive, current.pid,
+                                                                               current.started_at)
             if not gone and datetime.now(UTC) - started < timedelta(hours=cfg("patterns.stale_hours")):
                 return {"patterns": f"run #{current.id} in progress"}
+            if not gone:  # hung: stop it, so it can't keep writing Pattern.key next to its replacement (L10)
+                await asyncio.to_thread(kill_run, current.pid, current.started_at)
             current.status, current.message = "failed", ("The pattern process stopped (app restart or crash)" if gone
-                                                          else "Stopped responding (marked failed by the automation loop)")
+                                                          else "Stopped responding (stopped by the automation loop)")
             current.finished_at = datetime.now(UTC)
             await session.commit()
+        # Failed runs in a row wait before the next try, doubling each time (code review L10: a failing run used to be
+        # relaunched, as a heavy process, every 15 minutes).
+        from backend.automation import retry_wait
+
+        recent = (await session.execute(select(PatternRun).order_by(PatternRun.id.desc())
+                                        .limit(cfg("patterns.history_runs")))).scalars().all()
+        wait = retry_wait(list(recent), cfg("patterns.remine_every_days"), "patterns.retry_after_failed_minutes")
+        if wait is not None:
+            return {"patterns": f"run #{recent[0].id} failed; trying again after {wait:%Y-%m-%d %H:%M} UTC"}
         training = (await session.execute(select(func.count()).select_from(TrainingRun)
                                           .where(TrainingRun.status.in_(TRAINING_ACTIVE)))).scalar_one()
         if training:

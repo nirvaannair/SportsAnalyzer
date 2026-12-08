@@ -259,6 +259,10 @@ async def overview() -> dict[str, Any]:
         fixtures = fixtures[: cfg("live.max_matches")]
         ids = [f[0].id for f in fixtures]
         preds = await _latest_live(session, ids)
+        from backend.forward import run_temperature, untemper_1x2
+
+        temperatures = {m: run_temperature(params) for m, params in (await session.execute(
+            select(ModelRun.model, ModelRun.params).where(ModelRun.kind == "live"))).all()}
         prices = await stake_prices(session, ids)
         from backend.evaluation.reference_prices import reference
 
@@ -283,10 +287,14 @@ async def overview() -> dict[str, Any]:
     for match, home, away, league, league_name, fixture, kickoff in fixtures:
         by_model = preds.get(match.id, {})
         main = by_model.get(default)
+        # The pick correction works on the model's chance before the forward-test temperature (code review L9).
+        untempered = dict(zip(("p_home", "p_draw", "p_away"), untemper_1x2(
+            main.p_home, main.p_draw, main.p_away, temperatures.get(default)), strict=True)) if main else {}
         selections = []
         for market, selection, column in SELECTIONS:
             p_raw = _p(main, column, market) if main else None
-            p = fix(default, market, league, float(p_raw)) if p_raw is not None else None
+            p_fit = untempered.get(column) if market == "1x2" else None
+            p = fix(default, market, league, float(p_raw), p_fit) if p_raw is not None else None
             key = (match.id, market, selection)
             price = prices.get(key, (None, None))[0]
             price_source = "stake" if price else None

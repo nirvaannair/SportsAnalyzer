@@ -25,7 +25,7 @@ STAKE_ANSWER = {"slugFixture": {
 def test_parse_stake_final_score() -> None:
     parsed = parse_stake_result(STAKE_ANSWER)
     assert parsed == {"fixture_id": "fx-1", "match_status": "ended", "fixture_status": "ended",
-                      "home": 2, "away": 1, "final": True}
+                      "home": 2, "away": 1, "extra_time": False, "final": True}
 
 
 def test_parse_stake_live_match_is_not_final() -> None:

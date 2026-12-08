@@ -31,9 +31,18 @@ def _clean(value: Any) -> Any:
 
 async def _store(session: AsyncSession, model: str, kind: str, preds: pd.DataFrame,
                  params: dict[str, Any], metrics: dict[str, Any], trained_until: date | None) -> int:
-    """Replace the previous run of this model+kind with this one."""
+    """Replace the previous run of this model+kind with this one. One writer per model+kind at a time (a Postgres
+    advisory lock until the transaction ends), so the training process and the loop's refresh can't both leave a
+    live run behind (code review L11)."""
+    from sqlalchemy import func
+
+    await session.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"sportsanalyzer.model_run:{model}:{kind}"))))
     if kind == "live":  # apply what the forward test has learned about this model (no-op until enough matches)
-        from backend.forward import calibrate_predictions
+        from backend.forward import active_temperature, calibrate_predictions
+
+        # The temperature applied is kept with the run, so the forward test can undo exactly that one later
+        # (code review L9: it used to undo whatever temperature was active at snapshot time).
+        params = {**params, "temperature": await active_temperature(session, model)}
         preds = await calibrate_predictions(session, model, preds)
     old_runs = (await session.execute(
         select(ModelRun.id).where(ModelRun.model == model, ModelRun.kind == kind)
