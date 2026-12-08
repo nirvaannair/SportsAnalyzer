@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, date, datetime
+from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from backend.core.leagues import LEAGUES_BY_CODE
+from backend.core.runs import show_dead
 from backend.database.engine import AsyncSessionFactory
 from backend.database.models import MatchPlayer, Player, ScrapedItem, ScrapeRun
 from backend.scraping import run as runner
@@ -86,12 +87,7 @@ async def spiders() -> list[dict[str, Any]]:
 async def runs(limit: int = 30) -> list[dict[str, Any]]:
     async with AsyncSessionFactory() as session:
         rows = (await session.execute(select(ScrapeRun).order_by(ScrapeRun.id.desc()).limit(limit))).scalars().all()
-        # A run whose process died without reporting back is marked failed.
-        for run in rows:
-            if run.status in ("running", "loading") and not await asyncio.to_thread(runner.pid_alive, run.pid):
-                run.status, run.finished_at = "failed", datetime.now(UTC)
-                run.message = run.message or "The scraper process ended unexpectedly (see log)."
-        await session.commit()
+        await show_dead(list(rows))  # a run whose process died shows as failed; the automation loop saves it (S5)
     return [_run_json(r) for r in rows]
 
 

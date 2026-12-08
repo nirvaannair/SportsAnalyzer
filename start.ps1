@@ -145,11 +145,17 @@ function SaveStamp($name, $hash) {
 }
 function UpdatePackages {
     Step "Packages"
-    $py = Changed 'pyproject.toml' 'python'
+    # Exactly the versions in requirements.lock, each checked against its hash (code review S6): an update can't pull
+    # in a new major version or a tampered package. The app itself is then installed without touching any package.
+    $py = Changed 'requirements.lock' 'python'
     if ($py.changed) {
         Write-Host "  Python package list changed: installing..."
-        if (-not (Run { & (Join-Path $venv 'python.exe') -m pip install --quiet --disable-pip-version-check -e $root })) {
+        $pip = Join-Path $venv 'python.exe'
+        if (-not (Run { & $pip -m pip install --quiet --disable-pip-version-check --require-hashes -r (Join-Path $root 'requirements.lock') })) {
             Fail "Installing the Python packages failed (see above)."
+        }
+        if (-not (Run { & $pip -m pip install --quiet --disable-pip-version-check --no-deps -e $root })) {
+            Fail "Installing the app failed (see above)."
         }
         SaveStamp 'python' $py.hash
     }

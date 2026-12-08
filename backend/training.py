@@ -29,7 +29,7 @@ import pandas as pd
 from sqlalchemy import select, update
 
 from backend.core.config import PROJECT_ROOT
-from backend.core.settings import cfg
+from backend.core.settings import cfg, data_file
 from backend.database.models import TrainingRun
 from backend.scraping.db import engine
 
@@ -451,7 +451,7 @@ async def _run_async(run_id: int, models: list[str], first: int, groups: dict[st
 
 def save_live_features(upcoming: pd.DataFrame) -> None:
     """Keep the model inputs of upcoming matches for the match analysis window (all groups, unblanked)."""
-    path = PROJECT_ROOT / cfg("analysis.live_features_file")
+    path = data_file("analysis.live_features_file")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     upcoming.reset_index(drop=True).to_pickle(tmp)

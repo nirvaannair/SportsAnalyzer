@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
 
 from backend import patterns
+from backend.core.runs import show_dead
 from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
 from backend.database.models import AppSetting, Pattern, PatternFinding, PatternRun
@@ -42,20 +43,12 @@ def _pattern(p: Pattern) -> dict[str, Any]:
             "acted_on": p.acted_on, "weight": p.weight, "columns": p.columns}
 
 
-async def _mark_dead(session, rows: list[PatternRun]) -> None:
-    for run in rows:
-        if run.status == "running" and not await asyncio.to_thread(pid_alive, run.pid):
-            run.status, run.finished_at = "failed", datetime.now(UTC)
-            run.message = run.message or "The pattern process ended unexpectedly (see data/patterns/run_N.log)."
-    await session.commit()
-
-
 @router.get("")
 async def overview() -> dict[str, Any]:
     async with AsyncSessionFactory() as session:
         runs = (await session.execute(select(PatternRun).order_by(PatternRun.id.desc())
                                       .limit(cfg("patterns.history_runs")))).scalars().all()
-        await _mark_dead(session, list(runs))
+        await show_dead(list(runs))  # shown, not saved (S5)
         rows = (await session.execute(select(Pattern))).scalars().all()
         proposals = await session.get(AppSetting, patterns.PROPOSALS_KEY)
         live = await patterns.live_record(session)

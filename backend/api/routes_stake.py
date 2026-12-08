@@ -13,12 +13,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -338,7 +337,12 @@ def kept_balances(before: dict[str, Any], balances: dict[str, Any] | None, now: 
 
 
 @router.post("/helper/heartbeat")
-async def heartbeat(body: Heartbeat) -> dict[str, Any]:
+async def heartbeat(body: Heartbeat, request: Request) -> dict[str, Any]:
+    if not getattr(request.state, "helper", False):
+        # No helper secret (a helper older than v0.1.11, or not the helper at all): only what is needed to load the
+        # new version. Nothing is stored and no Stake request is handed out (backend/api/guard.py, code review S1).
+        return {"learn_mode": False, "execution_enabled": False, "bet_list_request": None, "price_requests": [],
+                "result_requests": [], **_self_update_flags()}
     async with AsyncSessionFactory() as session:
         before = await _get(session, "stake_helper", {}) or {}
         _log_helper_changes(before, body)
@@ -460,13 +464,6 @@ async def helper_results(body: ResultAnswer) -> dict[str, Any]:
         result = await apply_stake_answer(session, body.fixture_id, _scrub(body.data or {}))
         await session.commit()
     return result
-
-
-@router.get("/helper/token")
-async def helper_token() -> dict[str, Any]:
-    """Fallback for when the Stake tab's own session cookie can't be read. Local helper only."""
-    token = os.getenv("STAKE_ACCESS_TOKEN", "").strip()
-    return {"token": token or None}
 
 
 class Captured(BaseModel):

@@ -33,8 +33,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from backend.core.config import ENV_FILE, PROJECT_ROOT
-from backend.core.settings import cfg
+from backend.core.config import ENV_FILE
+from backend.core.settings import cfg, data_file
 
 IDS = ("run_id", "order_id", "match_id", "bet_id")
 LEVELS = {"debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING,
@@ -160,7 +160,7 @@ def clean(event: dict[str, Any]) -> dict[str, Any]:
 # ----------------------------------------------------------------------------- spool file
 
 def spool_path() -> Path:
-    return PROJECT_ROOT / cfg("logs.spool_file")
+    return data_file("logs.spool_file")
 
 
 def _jsonable(event: dict[str, Any]) -> dict[str, Any]:

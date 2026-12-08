@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -20,13 +21,65 @@ class Patch(BaseModel):
     values: dict[str, Any]
 
 
+# Settings the dashboard may not change (code review S3): what start.ps1 runs and opens, the API's own trusted host
+# names, the log masking, and the pinned Stake bet request. Edit config/settings.toml by hand for these.
+READ_ONLY_SECTIONS = ("startup",)
+READ_ONLY_KEYS = ("app.allowed_hosts", "logs.secret_env_pattern", "logs.redact_patterns", "stake.bet_operation",
+                  "stake.bet_options")
+_PATH_OR_LINK_KEY = re.compile(r"(^|_)(file|log|url|dir|path)$")
+
+
+def _has_link(value: Any) -> bool:
+    if isinstance(value, str):
+        return "://" in value
+    if isinstance(value, dict):
+        return any(_has_link(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_link(v) for v in value)
+    return False
+
+
+def read_only(where: str, default: Any) -> bool:
+    """A file path, a web address (API keys are sent there), or a key listed above: not changeable from the API."""
+    key = where.rsplit(".", 1)[-1]
+    return (where.split(".", 1)[0] in READ_ONLY_SECTIONS
+            or any(where == k or where.startswith(k + ".") for k in READ_ONLY_KEYS)
+            or bool(_PATH_OR_LINK_KEY.search(key)) or _has_link(default))
+
+
+def read_only_keys(defaults: dict[str, Any], path: str = "") -> list[str]:
+    """Every read-only setting (the highest level that is read-only), for the Settings page."""
+    out = []
+    for key, value in defaults.items():
+        where = f"{path}{key}"
+        if read_only(where, value):
+            out.append(where)
+        elif isinstance(value, dict):
+            out += read_only_keys(value, f"{where}.")
+    return out
+
+
+def _patterns(where: str, value: Any) -> None:
+    """A pattern setting must be a valid regular expression before it is saved (a bad one breaks every read)."""
+    if "pattern" not in where.rsplit(".", 1)[-1]:
+        return
+    for text in value if isinstance(value, list) else [value]:
+        try:
+            re.compile(text)
+        except (re.error, TypeError) as exc:
+            raise HTTPException(400, f"{where!r}: not a valid pattern ({exc})") from exc
+
+
 def _check(patch: dict[str, Any], defaults: dict[str, Any], path: str = "") -> None:
-    """Only existing keys may be changed, and only to a value of the same kind."""
+    """Only existing keys may be changed, only to a value of the same kind, and never a read-only one."""
     for key, value in patch.items():
         where = f"{path}{key}"
         if key not in defaults:
             raise HTTPException(400, f"Unknown setting {where!r}")
         current = defaults[key]
+        if read_only(where, current):
+            raise HTTPException(400, f"{where!r} can't be changed from the dashboard (edit config/settings.toml)")
+        _patterns(where, value)
         if isinstance(current, dict):
             if not isinstance(value, dict):
                 raise HTTPException(400, f"{where!r} is a group of settings")
@@ -45,7 +98,7 @@ def _check(patch: dict[str, Any], defaults: dict[str, Any], path: str = "") -> N
 @router.get("")
 async def get_settings() -> dict[str, Any]:
     return {"effective": store.settings(), "defaults": store.defaults(), "overrides": store.overrides(),
-            "restart_sections": list(RESTART_SECTIONS)}
+            "restart_sections": list(RESTART_SECTIONS), "read_only": read_only_keys(store.defaults())}
 
 
 @router.patch("")

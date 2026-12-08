@@ -12,7 +12,7 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import delete, func, insert, select, union_all
 
-from backend.core.settings import cfg
+from backend.core.settings import cfg, data_file
 from backend.database.engine import AsyncSessionFactory
 from backend.database.models import (
     Competition,
@@ -72,9 +72,8 @@ async def _table() -> pd.DataFrame:
 
 
 def _table_path():
-    from backend.core.config import PROJECT_ROOT
 
-    return PROJECT_ROOT / cfg("players.table_file")
+    return data_file("players.table_file")
 
 
 def _load_saved() -> pd.DataFrame | None:

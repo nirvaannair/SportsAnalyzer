@@ -255,6 +255,16 @@ def refresh_due(now: datetime, last_refresh: datetime | None, failed_at: datetim
     return last_refresh is None or now - last_refresh >= every
 
 
+async def reap_runs() -> dict[str, Any]:
+    """Save training, pattern and scraper runs whose process died as failed (the pages only show them so)."""
+    from backend.core.runs import reap_dead_runs
+
+    async with AsyncSessionFactory() as session:
+        count = await reap_dead_runs(session)
+        await session.commit()
+    return {"dead_runs": count}
+
+
 async def prune_logs() -> dict[str, Any]:
     from backend.core.logstore import prune
 
@@ -297,6 +307,10 @@ async def loop() -> None:
                     refresh_failed_at, refresh_failures = now, refresh_failures + 1
                     state["last_refresh_error"] = {"at": now.isoformat(), "failures": refresh_failures,
                                                    "error": f"{type(exc).__name__}: {exc}"}
+            try:
+                await reap_runs()
+            except Exception:
+                log.exception("dead run check failed")
             try:  # scores first, so this cycle's settling sees them
                 results = await step("results", results_cycle)
             except Exception as exc:

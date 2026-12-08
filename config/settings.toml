@@ -15,6 +15,9 @@ settings_recheck_seconds = 1.0
 # The owner's day: "slips per day" and the daily real-bet count start again at midnight here (code review R13; it used
 # to be UTC midnight, 05:30 in India).
 day_timezone = "Asia/Kolkata"
+# The API answers only requests addressed to this computer by these names (code review S1: a web page re-pointed to
+# 127.0.0.1 sends its own name and is refused). The dashboard is allowed from these names on [startup] dashboard_port.
+allowed_hosts = ["127.0.0.1", "localhost"]
 
 # Data sources listed on the Overview / Data sources pages, and the .env variable holding each key.
 data_sources = [
@@ -25,7 +28,7 @@ data_sources = [
   { name = "clubelo", label = "ClubElo", key_env = "" },
   { name = "thesportsdb", label = "TheSportsDB", key_env = "THESPORTSDB_API_KEY" },
   { name = "odds_api", label = "The Odds API", key_env = "THE_ODDS_API_KEY" },
-  { name = "stake", label = "Stake", key_env = "STAKE_ACCESS_TOKEN" },
+  { name = "stake", label = "Stake", key_env = "" },
 ]
 
 # ---------------------------------------------------------------------------------------------

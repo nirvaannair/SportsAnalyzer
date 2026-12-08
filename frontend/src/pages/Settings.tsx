@@ -80,18 +80,22 @@ function Field({ value, onChange, onValid }: {
   )
 }
 
-function Group({ path, value, defaults, onChange, onValid }: {
+/** File paths, web addresses, log masking and the pinned Stake bet request can't be changed here (the API refuses
+ *  them): they are shown, not edited. */
+const isLocked = (locked: string[], where: string) => locked.some((k) => where === k || where.startsWith(`${k}.`))
+
+function Group({ path, value, defaults, onChange, onValid, locked }: {
   path: string; value: Tree; defaults: Tree
-  onChange: (key: string, v: unknown) => void; onValid: (path: string, ok: boolean) => void
+  onChange: (key: string, v: unknown) => void; onValid: (path: string, ok: boolean) => void; locked: string[]
 }) {
   return (
     <dl className="divide-y divide-zinc-800">
       {Object.entries(value).map(([key, v]) => (
-        isTree(v) && !Object.keys(v).every((k) => /^\d+$/.test(k)) ? (
+        isTree(v) && !Object.keys(v).every((k) => /^\d+$/.test(k)) && !isLocked(locked, `${path}.${key}`) ? (
           <div key={key} className="py-3">
             <div className="mb-1 text-xs font-medium text-zinc-500">{key.replaceAll('_', ' ')}</div>
             <div className="border-l border-zinc-800 pl-3">
-              <Group path={`${path}.${key}`} value={v} defaults={(defaults[key] as Tree) ?? {}} onValid={onValid}
+              <Group path={`${path}.${key}`} value={v} defaults={(defaults[key] as Tree) ?? {}} onValid={onValid} locked={locked}
                      onChange={(k, nv) => onChange(key, { ...v, [k]: nv })} />
             </div>
           </div>
@@ -101,10 +105,13 @@ function Group({ path, value, defaults, onChange, onValid }: {
               <div className="flex items-center gap-1.5">
                 {key.replaceAll('_', ' ')}
                 {!same(v, defaults[key]) && <Badge tone="warn">changed</Badge>}
+                {isLocked(locked, `${path}.${key}`) && <Badge>edit in settings.toml</Badge>}
               </div>
               <div className="font-mono text-[10px] text-zinc-500">{path}.{key}</div>
             </dt>
-            <dd><Field value={v} onChange={(nv) => onChange(key, nv)} onValid={(ok) => onValid(`${path}.${key}`, ok)} /></dd>
+            <dd>{isLocked(locked, `${path}.${key}`)
+              ? <pre className="overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-zinc-400">{typeof v === 'string' ? v : JSON.stringify(v, null, 1)}</pre>
+              : <Field value={v} onChange={(nv) => onChange(key, nv)} onValid={(ok) => onValid(`${path}.${key}`, ok)} />}</dd>
           </div>
         )
       ))}
@@ -190,7 +197,7 @@ export default function Settings() {
           {(save.error || reset.error) && <p className="px-5 pt-3 text-sm text-rose-400">{((save.error || reset.error) as Error).message}</p>}
           <div className="px-5 py-2">
             {current && draft && (isTree(draft.value) ? (
-              <Group key={`${current}-${data.dataUpdatedAt}`} path={current} value={draft.value} defaults={(data.data?.defaults[current] as Tree) ?? {}}
+              <Group key={`${current}-${data.dataUpdatedAt}`} path={current} value={draft.value} defaults={(data.data?.defaults[current] as Tree) ?? {}} locked={data.data?.read_only ?? []}
                      onValid={setValid} onChange={(k, v) => update((d) => ({ value: { ...(d.value as Tree), [k]: v } }))} />
             ) : (
               <div className="py-3">

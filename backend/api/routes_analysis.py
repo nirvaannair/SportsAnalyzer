@@ -19,8 +19,7 @@ from fastapi import APIRouter, HTTPException
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import aliased
 
-from backend.core.config import PROJECT_ROOT
-from backend.core.settings import cfg
+from backend.core.settings import cfg, data_file
 from backend.database.engine import AsyncSessionFactory
 from backend.database.models import (
     Competition,
@@ -48,7 +47,7 @@ def _num(value: Any) -> float | None:
 
 def live_features() -> pd.DataFrame | None:
     """Model inputs saved for upcoming matches at the last prediction refresh (re-read when it changes)."""
-    path = PROJECT_ROOT / cfg("analysis.live_features_file")
+    path = data_file("analysis.live_features_file")
     if not path.exists():
         return None
     mtime = path.stat().st_mtime

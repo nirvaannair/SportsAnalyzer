@@ -86,8 +86,9 @@ def test_live_features_round_trip(tmp_path, monkeypatch):
     from backend import training
     from backend.api import routes_analysis
 
-    monkeypatch.setattr(training, "PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr(routes_analysis, "PROJECT_ROOT", tmp_path)
+    # data_file() keeps the real file inside data/ (code review S3): the test writes its own to tmp_path
+    monkeypatch.setattr(training, "data_file", lambda key: tmp_path / "live_features.pkl")
+    monkeypatch.setattr(routes_analysis, "data_file", lambda key: tmp_path / "live_features.pkl")
     training.save_live_features(pd.DataFrame({"match_id": [7], "home_elo": [1600.0], "away_elo": [1500.0]}))
     frame = routes_analysis.live_features()
     row = frame[frame["match_id"] == 7].iloc[0].to_dict()

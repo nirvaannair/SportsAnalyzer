@@ -13,12 +13,12 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, text
 
 from backend.api import keep_listening
+from backend.api.guard import guard, helper_secret
 from backend.api.routes_analysis import router as analysis_router
 from backend.api.routes_bet_results import router as bet_results_router
 from backend.api.routes_collector import router as collector_router
@@ -61,6 +61,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     asyncio.get_running_loop().set_exception_handler(eventlog.asyncio_handler)
     eventlog.watch_status_changes()  # every Stake order / strategy bet status change becomes an event
     log = logging.getLogger("sportsanalyzer.api")
+    helper_secret()  # written into the extension folder for the Stake helper to read (backend/api/guard.py)
     # SA_BACKGROUND=0 starts a second, read-only API (e.g. to preview a branch) without the loops,
     # so it never settles, bets, scrapes or collects alongside the main one.
     background = os.getenv("SA_BACKGROUND", "1") != "0"
@@ -68,6 +69,12 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
              extra={"context": {"background": background}})
     tasks = []
     if background:
+        from backend.api.routes_strategies import ensure_starters
+
+        try:
+            await ensure_starters()
+        except Exception:
+            log.exception("could not make the starter strategies")
         tasks = [asyncio.create_task(loop()),  # fixtures, predictions, strategies (see backend/automation.py)
                  asyncio.create_task(collector_loop())]  # free-plan API collector
         eventlog.watch_task(tasks[0], "The automation loop", "automation")
@@ -86,7 +93,7 @@ app = FastAPI(title="SportsAnalyzer API", version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=[f"http://{host}:{cfg('startup.dashboard_port')}" for host in cfg("app.allowed_hosts")],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -110,16 +117,9 @@ app.include_router(slips_router)
 app.include_router(logs_router)
 
 
-@app.middleware("http")
-async def require_app_header(request: Request, call_next):
-    """Block cross-site requests: any other website open in the browser could otherwise send
-    POSTs to this local API (e.g. approve a bet). Our own dashboard and the Stake helper add a
-    custom header, which browsers never let a foreign site add without a CORS preflight we deny."""
-    path = request.url.path
-    sensitive = request.method not in ("GET", "HEAD", "OPTIONS") or path == "/api/stake/helper/token"
-    if path.startswith("/api/") and sensitive and request.headers.get("x-requested-by") != "sportsanalyzer":
-        return JSONResponse({"detail": "Missing X-Requested-By header"}, status_code=403)
-    return await call_next(request)
+# Only the dashboard and the Stake helper may drive the API: this computer's host name, no cross-site requests,
+# the custom header on writes, the helper secret on the helper's routes (backend/api/guard.py, code review S1/S5).
+app.middleware("http")(guard)
 
 
 @app.get("/api/health")
