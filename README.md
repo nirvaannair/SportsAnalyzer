@@ -57,7 +57,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-08, code review phase 1: loop keeps running + money rules stay on; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-08, code review phase 8: dashboard items + the impeccable redesign committed; phase 1: loop keeps running + money rules stay on; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -182,6 +182,30 @@ should read that file, take the next phase marked "To do" (Part A before Part B)
   to do (phase 7, P2).
 - Tests: `tests/test_review_phase1.py` (one group per finding, including a check that the old `IN` query really
   fails on Postgres with 40,000 ids).
+
+**The dashboard redesign is in `main` (PR #79, 2026-12-08).** The 2026-12-06 impeccable redesign had sat
+uncommitted in the owner's main checkout, which made `start.ps1` refuse every auto-update ("files changed by hand
+here"). It is now committed (with `DESIGN.md`, `PRODUCT.md`, `.impeccable/` and the design skill in
+`.claude/skills/impeccable/`), and the main checkout is clean again apart from the two review docs. **Previewing a
+branch:** `.claude/launch.json` starts a read-only API (`SA_BACKGROUND=0`, port 8010) and the dashboard on port 5180,
+so a preview never runs the loops next to the real app on 8000/5173. A worktree needs the main checkout's `.venv`
+(a junction) and a local copy of `.env`; both are git-ignored.
+
+**Phase 8 (done 2026-12-08): the code review's dashboard items** (details in `docs/review-phases.md`).
+- **Error boundary:** a page that throws (e.g. a setting key missing after an update) shows "This page couldn't be
+  drawn" with the error and a Reload / Try again button; the sidebar and every other page keep working. The crash
+  is logged under part **"dashboard"** on the Logs page (`POST /api/logs/dashboard`).
+- **Settings page:** sends only the values you changed, so the section's other defaults keep following
+  `settings.toml`; an empty or non-numeric number box (or bad JSON) is marked red and blocks Save instead of saving 0.
+- **Errors read properly:** a 422 shows its message ("values: Field required"), not "[object Object]".
+- **Logs:** "Load older events" freezes the newest page while you look back (no gap); "Back to the newest" resumes.
+- **Players** no longer re-asks the API every 15 s. **Value bets:** the slip header says what the strategy really
+  does (matches, total odds, likeliest picks, no value rule) and negative values print "−3.0%", not "+-3%".
+- **No hard-coded values:** `ui.matches.page_size`, `forward.value_min_edge` (Matches' value flag) and
+  `scraper.form_default_days`. **oxlint: 0 warnings** (was 16); new hooks in `frontend/src/lib/hooks.ts`
+  (`useResettable`, `useFollowActive`, `useNow`) replace "copy a prop into state and reset it in an effect".
+- **Left for the backend phases:** intervals on the Models page (ML 9) need per-match losses stored with each
+  backtest (phase 11; `/api/models` has none today); settings checks, ranges and dropping stale overrides (phase 7).
 
 ### Health check (2026-12-05): every page, every API route, every error
 Done before closing all old Claude sessions so the next one starts clean. **Sessions:** all 14 other sessions had

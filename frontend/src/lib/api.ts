@@ -453,11 +453,26 @@ export type LogSummary = {
   problems: LogProblem[]
 }
 
+/**
+ * The API's error as one readable line. FastAPI sends `detail` as text for our own errors, and as a list of
+ * `{loc, msg}` for a request that fails validation (HTTP 422), which used to show as "[object Object]".
+ */
+export function errorText(detail: unknown, fallback: string): string {
+  if (typeof detail === 'string' && detail) return detail
+  if (Array.isArray(detail) && detail.length) {
+    return detail.map((d: { loc?: unknown[]; msg?: string }) => {
+      const where = (d.loc ?? []).filter((part) => part !== 'body' && part !== 'query' && part !== 'path').join(' → ')
+      return where ? `${where}: ${d.msg ?? 'not valid'}` : d.msg ?? 'not valid'
+    }).join('; ')
+  }
+  return detail == null ? fallback : JSON.stringify(detail)
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
   if (!response.ok) {
     const body = await response.json().catch(() => null)
-    throw new Error(body?.detail ?? `${path} → HTTP ${response.status}`)
+    throw new Error(errorText(body?.detail, `${path} → HTTP ${response.status}`))
   }
   return response.json() as Promise<T>
 }
@@ -760,4 +775,7 @@ export const api = {
   logSummary: () => request<LogSummary>('/api/logs/summary'),
   logComponents: () => request<string[]>('/api/logs/components'),
   openLogWindow: () => post<{ ok: boolean; title: string }>('/api/logs/open-window'),
+  /** A page that crashed while drawing: kept in the app's log (Logs page, component "dashboard"). */
+  reportDashboardError: (body: { message: string; page: string; stack?: string }) =>
+    post<{ ok: boolean }>('/api/logs/dashboard', body),
 }

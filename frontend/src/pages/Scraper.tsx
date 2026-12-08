@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Guide } from '../components/Guide'
 import { Badge, Card, CardHeader, EmptyState, PageHeader, Stat, Stats, StatusDot } from '../components/ui'
 import { api, type ScrapeRun } from '../lib/api'
+import { useFollowActive } from '../lib/hooks'
 import { leagues, refresh, setting } from '../lib/settings'
 
 
@@ -24,10 +25,9 @@ const input = 'rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm ou
 
 function NewRun({ disabled }: { disabled: boolean }) {
   const queryClient = useQueryClient()
-  const today = new Date()
   const [chosen, setChosen] = useState<string[]>(() => leagues().slice(0, 1).map((l) => l.code))
-  const [from, setFrom] = useState(iso(new Date(today.getTime() - 14 * 864e5)))
-  const [to, setTo] = useState(iso(today))
+  const [from, setFrom] = useState(() => iso(new Date(Date.now() - setting<number>('scraper.form_default_days') * 864e5)))
+  const [to, setTo] = useState(() => iso(new Date()))
   const start = useMutation({
     mutationFn: () => api.startScrape({ spider: 'espn_matches', leagues: chosen, date_from: from, date_to: to, refetch: false }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['scraper'] }),
@@ -148,13 +148,12 @@ export default function Scraper() {
   const auto = useQuery({ queryKey: ['scraper', 'auto'], queryFn: api.scraperAuto, refetchInterval: refresh('normal') })
   const list = runs.data ?? []
   const active = list.find(isActive)
-  const [selected, setSelected] = useState<number | null>(null)
+  const [selected, setSelected] = useFollowActive(active?.id)  // follows a newly started run
   const runId = selected ?? active?.id ?? list[0]?.id ?? null
   const run = list.find((r) => r.id === runId)
   const [type, setType] = useState('')
   const [open, setOpen] = useState<number | null>(null)
 
-  useEffect(() => { if (active) setSelected(null) }, [active?.id]) // follow a newly started run
 
   const items = useQuery({
     queryKey: ['scraper', 'items', runId, type],

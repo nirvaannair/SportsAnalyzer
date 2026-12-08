@@ -1,12 +1,12 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import MatchAnalysisDialog from '../components/MatchAnalysis'
 import { Badge, Card, CardHeader, PageHeader } from '../components/ui'
 import { api, type MatchRow } from '../lib/api'
-import { leagues } from '../lib/settings'
+import { useResettable } from '../lib/hooks'
+import { leagues, setting } from '../lib/settings'
 
-const PAGE = 50
 
 function Select({ value, onChange, children }: {
   value: string | number
@@ -60,7 +60,7 @@ function outcomeOf(m: MatchRow) {
   return m.home_goals > m.away_goals ? 0 : m.home_goals === m.away_goals ? 1 : 2
 }
 
-/** Model probabilities. An outcome is flagged when the shown price pays more than the model's fair odds (edge > 5%). */
+/** Model probabilities. An outcome is flagged when the shown price pays more than the model's fair odds (edge above forward.value_min_edge). */
 function ModelCell({ m }: { m: MatchRow }) {
   const p = m.prediction
   if (!p) return <span className="text-zinc-400">—</span>
@@ -71,7 +71,7 @@ function ModelCell({ m }: { m: MatchRow }) {
     <div className="tabular flex justify-end gap-1">
       {probs.map((prob, i) => {
         const edge = prices ? prob * prices[i] - 1 : null
-        const value = edge !== null && edge > 0.05
+        const value = edge !== null && edge > setting<number>('forward.value_min_edge')
         return (
           <span
             key={i}
@@ -110,13 +110,13 @@ export default function Matches() {
   const competitions = useQuery({ queryKey: ['competitions'], queryFn: api.competitions })
   const [league, setLeague] = useState(() => leagues()[0]?.code ?? '')
   const [season, setSeason] = useState<number | null>(null)
-  const [page, setPage] = useState(0)
   const [openMatch, setOpenMatch] = useState<number | null>(null)
 
   const seasons = competitions.data?.find((c) => c.code === league)?.seasons ?? []
   const activeSeason = season ?? seasons[0]?.start_year ?? null
 
-  useEffect(() => setPage(0), [league, activeSeason])
+  const [page, setPage] = useResettable(0, `${league}/${activeSeason}`)
+  const PAGE = setting<number>('ui.matches.page_size')
 
   const matches = useQuery({
     queryKey: ['matches', league, activeSeason, page],

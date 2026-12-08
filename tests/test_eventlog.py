@@ -262,6 +262,13 @@ async def test_logs_routes(db_session, monkeypatch) -> None:
         ok = await client.post("/api/logs/helper", headers=headers,
                                json={"level": "error", "message": "price refresh: HTTP 403"})
         assert ok.json() == {"ok": True} and sent[0][0][0] == logging.ERROR
+        crashed = []
+        monkeypatch.setattr(routes_logs.dashboard_log, "error", lambda *a, **k: crashed.append((a, k)))
+        assert (await client.post("/api/logs/dashboard", json={"message": "x", "page": "/"})).status_code == 403
+        ok = await client.post("/api/logs/dashboard", headers=headers,
+                               json={"message": 'Setting "a.b" is missing', "page": "/value", "stack": "at X"})
+        assert ok.json() == {"ok": True} and crashed[0][0][1] == "/value"
+        assert crashed[0][1]["extra"]["context"]["stack"] == "at X"
 
 
 def test_parse_when() -> None:

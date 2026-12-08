@@ -1,5 +1,5 @@
 import { BookOpen, X } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { setting } from '../lib/settings'
 import { GUIDE_SLOT_ID } from './ui'
@@ -87,6 +87,8 @@ function Panel({ items, title, onClose, className }: { items: GuideItem[]; title
   )
 }
 
+const noSubscribe = () => () => {}
+
 /**
  * Plain-English explanations for a page, kept out of the way: a toggle in the page header opens them,
  * as a right-hand panel on wide screens and as a panel under the header otherwise.
@@ -94,12 +96,10 @@ function Panel({ items, title, onClose, className }: { items: GuideItem[]; title
 export function Guide({ items, title = 'What am I looking at?' }: { items: GuideItem[]; title?: string }) {
   const wide = useWide()
   const [open, setOpen] = useGuideOpen()
-  const [slot, setSlot] = useState<HTMLElement | null>(null)
-  const [rail, setRail] = useState<HTMLElement | null>(null)
-  useEffect(() => {
-    setSlot(document.getElementById(GUIDE_SLOT_ID))
-    setRail(document.getElementById(GUIDE_RAIL_ID))
-  }, [])
+  // The header slot and the side column are rendered by PageHeader and App in the same pass, so they exist only
+  // once React has committed; useSyncExternalStore re-reads them straight after and renders the portals then.
+  const slot = useSyncExternalStore(noSubscribe, () => document.getElementById(GUIDE_SLOT_ID))
+  const rail = useSyncExternalStore(noSubscribe, () => document.getElementById(GUIDE_RAIL_ID))
 
   const worst = items.some((i) => i.verdict === 'bad') ? 'bad' : items.some((i) => i.verdict === 'medium') ? 'medium' : null
   const toggle = (

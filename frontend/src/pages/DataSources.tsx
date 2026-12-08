@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, ExternalLink, RotateCcw } from 'lucide-react'
-import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Guide } from '../components/Guide'
 import { Badge, Card, CardHeader, PageHeader, StatusDot } from '../components/ui'
 import { api, type Collector, type CollectorProvider } from '../lib/api'
+import { useNow, useResettable } from '../lib/hooks'
 import { refresh } from '../lib/settings'
 
 function relative(iso: string | null) {
@@ -43,8 +43,8 @@ function ProviderCard({ p, masterOn, onChange }: {
   onChange: (body: { enabled?: boolean; daily_budget?: number }) => void
 }) {
   const queryClient = useQueryClient()
-  const [budget, setBudget] = useState(String(p.daily_budget))
-  useEffect(() => setBudget(String(p.daily_budget)), [p.daily_budget])
+  const [budget, setBudget] = useResettable(String(p.daily_budget))
+  const now = useNow(refresh('normal'))
   const retry = useMutation({
     mutationFn: () => api.retryCollector(p.name),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['collector'] }),
@@ -54,7 +54,7 @@ function ProviderCard({ p, masterOn, onChange }: {
   const held = p.on_hold.reduce((sum, h) => sum + h.pending, 0)
   const total = (q.pending ?? 0) + (q.done ?? 0) + (q.failed ?? 0) + (q.unavailable ?? 0)
   const running = masterOn && p.enabled && p.configured
-  const paused = p.paused_until && new Date(p.paused_until) > new Date()
+  const paused = p.paused_until && new Date(p.paused_until).getTime() > now
   const h = p.health
   const tone = h ? ({ off: 'off', working: 'ok', idle: 'ok', paused: 'warn', failing: 'bad', stalled: 'bad' } as const)[h.state]
     : !p.configured ? 'off' : running ? (paused ? 'warn' : 'ok') : 'off'

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { Guide, type GuideItem } from '../components/Guide'
 import { Badge, Card, CardHeader, EmptyState, PageHeader, StatusDot } from '../components/ui'
 import { api, type LogEvent, type LogFilter, type LogProblem } from '../lib/api'
+import { useNow, useResettable } from '../lib/hooks'
 import { refresh, setting } from '../lib/settings'
 
 const LEVEL_TONE = { debug: 'neutral', info: 'accent', warning: 'warn', error: 'bad', critical: 'bad' } as const
@@ -81,10 +82,11 @@ function EventRow({ e }: { e: LogEvent }) {
 
 function HealthStrip({ onComponent }: { onComponent: (c: string) => void }) {
   const summary = useQuery({ queryKey: ['logs', 'summary'], queryFn: api.logSummary, refetchInterval: refresh('normal') })
+  const now = useNow(refresh('normal'))
   const s = summary.data
   if (summary.isError) return <Card className="mb-6 px-5 py-4 text-sm text-rose-600">Can't read the log: {String(summary.error)}</Card>
   if (!s) return null
-  const cycleOk = s.last_cycle_at && Date.now() - new Date(s.last_cycle_at).getTime() < s.stall_minutes * 60000
+  const cycleOk = s.last_cycle_at && now - new Date(s.last_cycle_at).getTime() < s.stall_minutes * 60000
   const problems: LogProblem[] = s.problems
   return (
     <div className="mb-6 space-y-4">
@@ -163,21 +165,30 @@ const select = 'rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-sm
 export default function Logs() {
   const [filter, setFilter] = useState<LogFilter>({ level: '', component: '', since: '24h', q: '', regex: false, errors: false })
   const [typed, setTyped] = useState('')
-  const [older, setOlder] = useState<LogEvent[]>([])
   useEffect(() => {
     const t = setTimeout(() => setFilter((f) => ({ ...f, q: typed })), 400)
     return () => clearTimeout(t)
   }, [typed])
-  useEffect(() => setOlder([]), [filter])
+  // Older pages, kept until the filter changes. While any are shown the newest page is frozen (a snapshot taken at
+  // the first "Load older"): if it kept refreshing, events that slid off its end would fall between the pages.
+  const [paged, setPaged] = useResettable<{ head: LogEvent[]; older: LogEvent[]; lastFull: boolean } | null>(null, filter)
   const components = useQuery({ queryKey: ['logs', 'components'], queryFn: api.logComponents, refetchInterval: refresh('minute') })
-  const events = useQuery({ queryKey: ['logs', filter], queryFn: () => api.logs(filter), refetchInterval: refresh('fast') })
+  const events = useQuery({
+    queryKey: ['logs', filter], queryFn: () => api.logs(filter),
+    refetchInterval: paged ? false : refresh('fast'), refetchOnWindowFocus: !paged,
+  })
+  const limit = events.data?.limit ?? Infinity
+  const head = paged?.head ?? events.data?.events ?? []
   const more = useMutation({
-    mutationFn: () => api.logs(filter, (older.at(-1) ?? events.data?.events.at(-1))?.id),
-    onSuccess: (data) => setOlder((o) => [...o, ...data.events]),
+    mutationFn: () => api.logs(filter, (paged?.older.at(-1) ?? head.at(-1))?.id),
+    onSuccess: (data) => setPaged((p) => ({
+      head: p?.head ?? head, older: [...(p?.older ?? []), ...data.events], lastFull: data.events.length >= limit,
+    })),
   })
   const logWindow = useMutation({ mutationFn: api.openLogWindow })
-  const rows = [...(events.data?.events ?? []), ...older]
-  const pageFull = (more.data?.events.length ?? events.data?.events.length ?? 0) >= (events.data?.limit ?? Infinity)
+  const seen = new Set<number>()
+  const rows = [...head, ...(paged?.older ?? [])].filter((e) => !seen.has(e.id) && seen.add(e.id))
+  const pageFull = paged ? paged.lastFull : head.length >= limit
   const set = (patch: Partial<LogFilter>) => setFilter((f) => ({ ...f, ...patch }))
 
   const guide: GuideItem[] = [
@@ -253,13 +264,24 @@ export default function Logs() {
         ) : (
           <ul>{rows.map((e) => <EventRow key={e.id} e={e} />)}</ul>
         )}
-        {pageFull && (
-          <div className="border-t border-zinc-100 px-5 py-3 text-center dark:border-zinc-800">
-            <button type="button" onClick={() => more.mutate()} disabled={more.isPending} className="text-sm text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100">
-              {more.isPending ? 'Loading…' : 'Load older events'}
-            </button>
+        {(pageFull || paged) && (
+          <div className="flex items-center justify-center gap-4 border-t border-zinc-800 px-5 py-3 text-sm">
+            {pageFull && (
+              <button type="button" onClick={() => more.mutate()} disabled={more.isPending} className="text-zinc-400 transition-colors hover:text-zinc-100 disabled:opacity-50">
+                {more.isPending ? 'Loading…' : 'Load older events'}
+              </button>
+            )}
+            {paged && (
+              <span className="text-xs text-zinc-500">
+                New events are paused while older ones are shown.{' '}
+                <button type="button" onClick={() => setPaged(null)} className="text-zinc-300 underline underline-offset-2 transition-colors hover:text-zinc-50">
+                  Back to the newest
+                </button>
+              </span>
+            )}
           </div>
         )}
+        {more.isError && <div className="border-t border-zinc-800 px-5 py-3 text-sm text-rose-400">{more.error.message}</div>}
       </Card>
       <Guide items={guide} />
     </>

@@ -2,12 +2,15 @@ import { useQuery } from '@tanstack/react-query'
 import { Sparkles } from 'lucide-react'
 import { useState } from 'react'
 import MatchAnalysisDialog from '../components/MatchAnalysis'
-import { Badge, Card, CardHeader, EmptyState, PageHeader } from '../components/ui'
+import { Badge, Card, CardHeader, EmptyState, PageHeader, Stat, Stats } from '../components/ui'
 import { api } from '../lib/api'
 import { leagues, refresh, setting } from '../lib/settings'
 
 const MARKETS: Record<string, string> = { '': 'All markets', '1x2': 'Result', ou25: 'Goals 2.5', btts: 'Both score' }
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`
+/** A value that can be negative, printed like a statement: "+4.2%", "−3.0%" (true minus sign), never "+-3%". */
+const signedPct = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${pct(Math.abs(v))}`
+const signTone = (v: number) => (v > 0 ? 'text-emerald-400' : v < 0 ? 'text-rose-400' : 'text-zinc-400')
 
 function pickLabel(r: { market: string; selection: string; home: string; away: string }) {
   if (r.market === '1x2') return r.selection === 'home' ? `${r.home} to win` : r.selection === 'away' ? `${r.away} to win` : 'Draw'
@@ -40,7 +43,8 @@ function MultiSlip({ onOpen }: { onOpen: (id: number) => void }) {
     <Card className="mb-6">
       <CardHeader title={`As one multi · ${name}`} aside={
         <span className="text-xs text-zinc-500">
-          {strategy.enabled ? `on · ${mode}` : 'off'} · {strategy.multi_legs} legs, each {Math.round((strategy.leg_min_edge ?? 0) * 100)}%+ value and {Math.round(strategy.min_prob * 100)}%+ chance
+          {strategy.enabled ? `on · ${mode}` : 'off'} · {strategy.multi_legs ? `${strategy.multi_legs} matches` : 'any number of matches'}
+          {strategy.target_odds ? `, total odds ${strategy.target_odds}+` : ''} · the likeliest picks, no value rule
         </span>
       } />
       {!preview.data ? <p className="px-5 pb-4 text-sm text-zinc-500">Building the slip…</p> : !slip ? (
@@ -53,19 +57,22 @@ function MultiSlip({ onOpen }: { onOpen: (id: number) => void }) {
                 <span className="min-w-0 flex-1 truncate"><span className="font-medium">{l.pick}</span> <span className="text-xs text-zinc-500">{l.match}</span></span>
                 <span className="tabular w-16 text-right text-xs text-zinc-500">{pct(l.p)}</span>
                 <span className="tabular w-14 text-right">{l.price.toFixed(2)}{l.price_source === 'stake' && <span className="ml-0.5 text-[10px] text-emerald-600">S</span>}</span>
-                <span className="tabular w-16 text-right text-emerald-600 dark:text-emerald-400">+{pct(l.edge)}</span>
+                <span className={`tabular w-16 text-right ${signTone(l.edge)}`} title="Value at this price: model chance × price − 1">{signedPct(l.edge)}</span>
               </li>
             ))}
           </ul>
-          <div className="mt-3 grid grid-cols-2 gap-2 text-center text-sm sm:grid-cols-5">
-            <div className="rounded-lg bg-zinc-50 py-2 dark:bg-zinc-800/60"><div className="font-semibold tabular">{slip.price.toFixed(2)}×</div><div className="text-xs text-zinc-500">total odds</div></div>
-            <div className="rounded-lg bg-zinc-50 py-2 dark:bg-zinc-800/60"><div className="font-semibold tabular">{pct(slip.p)}</div><div className="text-xs text-zinc-500">model chance all win</div></div>
-            <div className="rounded-lg bg-emerald-50 py-2 dark:bg-emerald-950/40"><div className="font-semibold tabular">+{pct(slip.edge)}</div><div className="text-xs text-zinc-500">value on the slip</div></div>
-            <div className="rounded-lg bg-zinc-50 py-2 dark:bg-zinc-800/60"><div className="font-semibold tabular">₹{slip.stake.toLocaleString('en-IN')}</div><div className="text-xs text-zinc-500">stake</div></div>
-            <div className="rounded-lg bg-zinc-50 py-2 dark:bg-zinc-800/60"><div className="font-semibold tabular">₹{slip.returns.toLocaleString('en-IN')}</div><div className="text-xs text-zinc-500">returns if all win</div></div>
-          </div>
-          <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-            Preview only. The strategy places this automatically when it is on ({mode} now; change it on the Overview page). Real bets use Stake prices only (marked S), so legs priced at the market average can't go to Stake until the helper captures Stake's price.
+          <Stats className="mt-3 grid-cols-2 sm:grid-cols-5">
+            <Stat label="Total odds" value={`${slip.price.toFixed(2)}×`} />
+            <Stat label="Model chance all win" value={pct(slip.p)} />
+            <Stat label="Value on the slip" value={signedPct(slip.edge)}
+              hint={slip.edge < 0 ? 'Below the price: this strategy picks the likeliest slip, not value' : undefined} />
+            <Stat label="Stake" value={`₹${slip.stake.toLocaleString('en-IN')}`} />
+            <Stat label="Returns if all win" value={`₹${slip.returns.toLocaleString('en-IN')}`} />
+          </Stats>
+          <p className="mt-2 text-xs text-zinc-500">
+            Preview only. The strategy builds the slip with the best chance by the model that reaches its total odds, and
+            places it automatically when it is on ({mode} now; change it on the Overview page). Real bets use Stake prices
+            only (marked S), so legs priced at the market average can't go to Stake until the helper captures Stake's price.
           </p>
         </div>
       )}
@@ -161,9 +168,7 @@ export default function ValueBets() {
                     <td className="tabular px-3 py-2.5 text-right">
                       {r.price.toFixed(2)} {r.price_source === 'stake' ? <Badge tone="accent">Stake</Badge> : <span className="text-xs text-zinc-400">avg</span>}
                     </td>
-                    <td className={`tabular px-5 py-2.5 text-right font-semibold ${r.edge > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'}`}>
-                      {r.edge > 0 ? '+' : ''}{pct(r.edge)}
-                    </td>
+                    <td className={`tabular px-5 py-2.5 text-right font-semibold ${signTone(r.edge)}`}>{signedPct(r.edge)}</td>
                   </tr>
                 ))}
               </tbody>
