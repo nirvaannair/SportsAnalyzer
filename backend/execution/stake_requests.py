@@ -97,11 +97,25 @@ class TemplateError(ValueError):
     pass
 
 
+def order_seed(order: Any) -> str:
+    """What a real order's one-time key is made from: the same order always sends the same key, so Stake can tell a
+    repeat of it from a new bet (code review R1)."""
+    created = order.created_at.isoformat() if getattr(order, "created_at", None) else ""
+    return f"sportsanalyzer/stake-order/{order.id}/{created}"
+
+
+def _one_time_key(previous: str, seed: str | None) -> str:
+    """A one-time key in the same format Stake used (UUID or short code): random, or fixed by `seed`."""
+    key = uuid.uuid5(uuid.NAMESPACE_URL, seed) if seed else uuid.uuid4()
+    return str(key) if _UUID.match(previous) else key.hex[:max(len(previous), 8)]
+
+
 def build_bet_variables(sample: dict[str, Any], outcome_id: str | list[str], amount: float,
-                        currency: str) -> dict[str, Any]:
+                        currency: str, identifier_seed: str | None = None) -> dict[str, Any]:
     """Replace the bet-specific fields in a captured variables object; keep everything else.
 
-    `outcome_id` may be a list (a multi bet: every leg must win).
+    `outcome_id` may be a list (a multi bet: every leg must win). With `identifier_seed` (a real order), the one-time
+    key comes from it, so the same order always carries the same key; without it (previews), the key is random.
     """
     outcome_ids = list(outcome_id) if isinstance(outcome_id, list | tuple) else [outcome_id]
     variables = copy.deepcopy(sample)
@@ -126,8 +140,7 @@ def build_bet_variables(sample: dict[str, Any], outcome_id: str | list[str], amo
                     node[key] = currency
                     replaced.add("currency")
                 elif _IDENTIFIER.search(key) and isinstance(value, str) and value:
-                    # A fresh one-time key in the same format Stake used (UUID or short code).
-                    node[key] = str(uuid.uuid4()) if _UUID.match(value) else uuid.uuid4().hex[:max(len(value), 8)]
+                    node[key] = _one_time_key(value, identifier_seed)
                 else:
                     node[key] = walk(value)
         elif isinstance(node, list):
@@ -144,9 +157,9 @@ def build_bet_variables(sample: dict[str, Any], outcome_id: str | list[str], amo
 
 
 def build_bet_request(operation_name: str, query: str, sample: dict[str, Any], outcome_id: str | list[str],
-                      amount: float, currency: str) -> dict[str, Any]:
+                      amount: float, currency: str, identifier_seed: str | None = None) -> dict[str, Any]:
     return {"operationName": operation_name, "query": query,
-            "variables": build_bet_variables(sample, outcome_id, amount, currency)}
+            "variables": build_bet_variables(sample, outcome_id, amount, currency, identifier_seed)}
 
 
 def extract_outcomes(payload: Any) -> list[dict[str, Any]]:

@@ -1826,7 +1826,17 @@ active_list_operation = "FetchActiveSportBets"
 settled_list_minutes = 10
 settled_list_limit = 50
 settled_list_words = ["settled", "cashout", "cancelled"]   # a bet-list request asking for these statuses is the Settled list
+# A real order the helper sent but never answered becomes "unknown" after sent_timeout_minutes (it may have gone through,
+# so it is never sent again and its slip stays open). It is matched against your own Stake bets: same outcomes, same
+# amount (within amount_tolerance ₹), placed from clock_skew_minutes before it was sent to unknown_match_minutes after.
+# Only after unknown_give_up_hours, and once your Active bets list was read at least unknown_list_grace_minutes after
+# it was sent with no such bet in it, is it marked failed (code review R1).
 sent_timeout_minutes = 2
+clock_skew_minutes = 2
+unknown_match_minutes = 30
+unknown_give_up_hours = 24
+unknown_list_grace_minutes = 5
+amount_tolerance = 0.005
 cashout_leg_factor = 0.9617     # estimate only; calibrated on the owner's screen
 min_team_similarity = 0.45
 min_margin = 0.15

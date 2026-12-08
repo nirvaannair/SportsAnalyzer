@@ -151,6 +151,12 @@ async def summary(session: AsyncSession, now: datetime | None = None) -> dict[st
         problems.append({"level": "warning", "what": "stake", "order_id": row.id,
                          "detail": f"Stake order #{row.id} approved {_ago_text(row.approved_at, now)} ago "
                                    "but not sent (is Execution on and the helper connected?)."})
+    unknown = (await session.execute(text(
+        "SELECT id, sent_at FROM stake_orders WHERE status = 'unknown' ORDER BY id"))).all()
+    for row in unknown:  # sent, no answer: matched against your Stake bets as they are read (code review R1)
+        problems.append({"level": "warning", "what": "stake", "order_id": row.id,
+                         "detail": f"Stake order #{row.id} was sent {_ago_text(row.sent_at, now)} ago with no answer: "
+                                   "its slip stays open until it shows up in your Stake bets (keep a Stake tab open)."})
     settings = dict((await session.execute(text(
         "SELECT key, value FROM app_settings WHERE key IN ('stake_helper', 'stake_execution_enabled')"))).all())
     seen = (settings.get("stake_helper") or {}).get("last_seen")
