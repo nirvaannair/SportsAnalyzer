@@ -19,6 +19,7 @@ only) the market-average price. Every leg of every bet gets its own result row
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -58,6 +59,8 @@ from backend.strategies.core import (
     very_sure,
     won,
 )
+
+log = logging.getLogger("sportsanalyzer.strategies")
 
 REAL_MODES = ("approve", "auto")
 # One strategy cycle at a time: the 15-minute loop and the dashboard's "Run cycle now" button
@@ -192,18 +195,69 @@ async def strategy_bankroll(session: AsyncSession, strategy: Strategy):
     return bankroll(strategy.bankroll_start, strategy.reinvest_pct, profits, open_stakes)
 
 
-async def stake_wallet(session: AsyncSession) -> float | None:
-    """Money available in the owner's Stake wallet (read by the helper), in the betting currency."""
+async def open_real_stakes(session: AsyncSession, currency: str) -> float:
+    """Real money in bets that haven't settled: Stake has taken it out of the available balance, but it is still
+    the owner's. The helper's list of open Stake bets, plus orders Stake may already have taken that the list
+    can't show yet: sent with no answer, or placed since the list was last read."""
+    from backend.database.models import StakeBet
+
+    in_list = (await session.execute(select(func.coalesce(func.sum(StakeBet.amount), 0.0)).where(
+        StakeBet.active.is_(True), func.lower(StakeBet.currency) == currency))).scalar_one()
+    list_read = (await session.execute(select(func.max(StakeBet.updated_at)))).scalar_one()
+    newer = StakeOrder.status == "placed"
+    if list_read is not None:
+        newer &= func.coalesce(StakeOrder.finished_at, StakeOrder.created_at) > list_read
+    in_flight = (await session.execute(select(func.coalesce(func.sum(StakeOrder.amount), 0.0)).where(
+        StakeOrder.kind.in_(["bet", "multi"]), func.lower(StakeOrder.currency) == currency,
+        (StakeOrder.status == "sent") | newer))).scalar_one()
+    return float(in_list) + float(in_flight)
+
+
+async def wallet_reading(session: AsyncSession) -> dict[str, Any]:
+    """The helper's last good Stake wallet reading, in the betting currency (code review R2).
+
+    available: what Stake shows as available (None = never read); at: when it was read; fresh: younger than
+    strategies.sure_mode.max_wallet_age_minutes; in_play: stakes of real bets not settled yet; total: available
+    + in_play, the money the owner really has on Stake (what the "only very sure" threshold is compared with, so
+    money in flight never switches that rule off)."""
     from backend.database.models import AppSetting
 
     row = await session.get(AppSetting, "stake_helper")
-    balances = (row.value or {}).get("balances") if row and isinstance(row.value, dict) else None
-    value = ((balances or {}).get("available") or {}).get(Limits.from_env().currency)
-    return float(value) if value is not None else None
+    helper = row.value if row and isinstance(row.value, dict) else {}
+    currency = Limits.from_env().currency
+    value = (((helper.get("balances") or {}).get("available")) or {}).get(currency)
+    available = float(value) if value is not None else None
+    # Readings saved before balances_at existed: the heartbeat that brought them is the best time there is.
+    when = helper.get("balances_at") or (helper.get("last_seen") if available is not None else None)
+    at = datetime.fromisoformat(when) if when else None
+    max_age = timedelta(minutes=cfg("strategies.sure_mode.max_wallet_age_minutes"))
+    fresh = available is not None and at is not None and datetime.now(UTC) - at <= max_age
+    in_play = await open_real_stakes(session, currency) if available is not None else 0.0
+    return {"available": available, "at": at, "fresh": fresh, "in_play": in_play,
+            "total": None if available is None else available + in_play}
 
 
-async def sure_rule(session: AsyncSession) -> dict[str, Any] | None:
-    """The "only very sure" rule when it applies (Stake wallet above strategies.sure_mode.above), else None.
+def wallet_problem(reading: dict[str, Any]) -> str:
+    """Why real slips wait: without a recent wallet reading neither the wallet cap nor the "only very sure" rule
+    can be checked, so real money waits rather than going out unchecked (fail closed)."""
+    if reading["available"] is None or reading["at"] is None:
+        return "no real bets: the Stake helper hasn't read the wallet yet (open Stake in Chrome)"
+    age = (datetime.now(UTC) - reading["at"]).total_seconds() / 60
+    return (f"no real bets: the last Stake wallet reading is {age:,.0f} minutes old "
+            f"(more than {cfg('strategies.sure_mode.max_wallet_age_minutes')}); waiting for the helper")
+
+
+async def stake_wallet(session: AsyncSession) -> float | None:
+    """Money available in the owner's Stake wallet (the helper's last good reading), in the betting currency."""
+    return (await wallet_reading(session))["available"]
+
+
+async def sure_rule(session: AsyncSession, reading: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """The "only very sure" rule when it applies (money on Stake above strategies.sure_mode.above), else None.
+
+    The money on Stake is the last good wallet reading plus the stakes of real bets still open, so a heartbeat
+    without a balance, or a big slip in play, never switches the rule off (code review R2). With no reading at all
+    there is nothing to compare; real slips then wait anyway (`wallet_problem`).
 
     'blocked' is set when the rule applies but nothing may be bet at all (the selected-pick correction
     isn't trusted yet), so the strategy waits rather than betting on the models' raw, over-confident chances.
@@ -211,10 +265,12 @@ async def sure_rule(session: AsyncSession) -> dict[str, Any] | None:
     settings = cfg("strategies.sure_mode")
     if not settings["enabled"]:
         return None
-    wallet = await stake_wallet(session)
+    reading = reading if reading is not None else await wallet_reading(session)
+    wallet = reading["total"]
     if wallet is None or wallet <= settings["above"]:
         return None
-    rule = {"wallet": wallet, "above": settings["above"], "min_chance": settings["min_chance"],
+    rule = {"wallet": wallet, "available": reading["available"], "in_play": reading["in_play"],
+            "above": settings["above"], "min_chance": settings["min_chance"],
             "min_edge": settings["min_edge"], "blocked": None}
     if settings["require_correction"] and cfg("picks.apply_to_strategies"):
         from backend.evaluation.picks import load_state
@@ -227,7 +283,8 @@ async def sure_rule(session: AsyncSession) -> dict[str, Any] | None:
 
 
 def sure_note(rule: dict[str, Any]) -> str:
-    return (f"only-very-sure mode (Stake wallet ₹{rule['wallet']:,.0f} is above ₹{rule['above']:,.0f}): "
+    held = f", ₹{rule['in_play']:,.0f} of it in open bets" if rule.get("in_play") else ""
+    return (f"only-very-sure mode (₹{rule['wallet']:,.0f} on Stake{held} is above ₹{rule['above']:,.0f}): "
             f"bets need a {rule['min_chance']:.0%}+ chance and {rule['min_edge']:.0%}+ value")
 
 
@@ -488,14 +545,16 @@ async def plan(session: AsyncSession, strategy: Strategy,
 
     # Side information, not the reason for (not) betting: shown after the reason.
     out["skipped"] = describe(gathered["rejected"]) if real else None
-    if real:  # never more than is actually in the Stake wallet
-        wallet = await stake_wallet(session)
-        if wallet is not None:
-            cap = min(cap, wallet)
-            out["wallet"] = wallet
+    reading = await wallet_reading(session)
     if trace is not None:
         out["gathered"] = gathered
-    sure = await sure_rule(session)  # big wallet: only selections the models are very sure of
+    if real:  # never more than is actually in the Stake wallet, and never without knowing what that is
+        if not reading["fresh"]:
+            out["notes"].append(wallet_problem(reading))
+            return out
+        cap = min(cap, reading["available"])
+        out["wallet"] = reading["available"]
+    sure = await sure_rule(session, reading)  # big wallet: only selections the models are very sure of
     if sure is not None:
         out["sure_mode"] = sure
         if sure["blocked"]:
@@ -671,13 +730,23 @@ async def _run_cycle(session: AsyncSession) -> dict[str, Any]:
         select(Strategy).where(Strategy.archived.is_(False)).order_by(Strategy.id))).scalars().all()
     report: dict[str, Any] = {"settled": settled, "legs": legs, "strategies": {}}
     for strategy in strategies:
-        paused_now = await apply_drawdown_stop(session, strategy)
-        result = await generate(session, strategy)
-        result.update(id=strategy.id, mode=strategy.mode, enabled=strategy.enabled, bet_style=strategy.bet_style,
-                      model=strategy.model)
+        # Each strategy in its own savepoint: one that raises (a model that fails to predict, a bad setting) is
+        # rolled back and recorded on its own, and every other strategy still runs (code review L1).
+        name, info = strategy.name, dict(id=strategy.id, mode=strategy.mode, enabled=strategy.enabled,
+                                         bet_style=strategy.bet_style, model=strategy.model)
+        try:
+            async with session.begin_nested():
+                paused_now = await apply_drawdown_stop(session, strategy)
+                result = await generate(session, strategy)
+        except Exception as exc:
+            log.exception("strategy %s failed: %s: %s", name, type(exc).__name__, exc,
+                          extra={"component": "strategies", "context": {"strategy_id": info["id"]}})
+            report["strategies"][name] = {**info, "created": 0, "error": f"{type(exc).__name__}: {exc}"}
+            continue
+        result.update(info)
         if paused_now:
             result["paused"] = strategy.paused_reason
-        report["strategies"][strategy.name] = result
+        report["strategies"][name] = result
     await sync(session)  # rows for the bets just made
     await session.flush()
     return report

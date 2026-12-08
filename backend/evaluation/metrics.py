@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.settings import cfg
 from backend.database.models import OddsQuote
+from backend.database.sql import any_of
 
 EPS = 1e-12
 
@@ -68,7 +69,7 @@ async def load_prices(session: AsyncSession, match_ids: list[int]) -> pd.DataFra
     rows = (await session.execute(
         select(OddsQuote.match_id, OddsQuote.bookmaker, OddsQuote.market, OddsQuote.selection,
                OddsQuote.price, OddsQuote.is_closing)
-        .where(OddsQuote.match_id.in_(match_ids), OddsQuote.bookmaker.in_(["avg", "bet365", "pinnacle"]),
+        .where(any_of(OddsQuote.match_id, match_ids), OddsQuote.bookmaker.in_(["avg", "bet365", "pinnacle"]),
                OddsQuote.source == cfg("evaluation.backtest_price_source"))
     )).all()
     frame = pd.DataFrame(rows, columns=["match_id", "bookmaker", "market", "selection", "price", "is_closing"])

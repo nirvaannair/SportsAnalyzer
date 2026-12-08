@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import threading
+import time
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -47,8 +48,24 @@ def defaults() -> dict[str, Any]:
         return tomllib.load(f)
 
 
+def _recently_checked() -> bool:
+    """The files were checked less than app.settings_recheck_seconds ago (and are the same files). cfg() is called
+    in row loops: checking two file timestamps on every call cost seconds per request and froze the API (code
+    review P1). A save from the Settings page clears the stamp, so it still applies at once."""
+    data, checked = _cache["data"], _cache.get("checked")
+    if data is None or _cache["stamp"] is None or checked is None:
+        return False
+    at, files = checked
+    if files != (BASE_FILE, LOCAL_FILE):
+        return False
+    every = (data.get("app") or {}).get("settings_recheck_seconds") or 0
+    return time.monotonic() - at < every
+
+
 def settings() -> dict[str, Any]:
     """The effective settings (a fresh deep copy is not made; treat it as read-only)."""
+    if _recently_checked():
+        return _cache["data"]
     stamp = _stamp()
     with _lock:
         if _cache["stamp"] != stamp:
@@ -62,6 +79,7 @@ def settings() -> dict[str, Any]:
                     raise
                 return _cache["data"]
             _cache["data"], _cache["stamp"] = data, stamp
+        _cache["checked"] = (time.monotonic(), (BASE_FILE, LOCAL_FILE))
         return _cache["data"]
 
 

@@ -26,6 +26,8 @@ SELECTION_LABEL = {("1x2", "home"): "{home} to win", ("1x2", "draw"): "Draw", ("
 
 def _reason(result: dict[str, Any]) -> str:
     """One plain sentence: why this strategy did or didn't bet this cycle."""
+    if result.get("error"):
+        return f"Failed this cycle, the other strategies still ran: {result['error']}"
     if result.get("skipped") == "disabled":
         return "Switched off (its On switch on the Overview page is off)."
     if result.get("skipped") == "paused":

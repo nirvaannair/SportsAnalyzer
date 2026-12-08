@@ -394,12 +394,19 @@ async def _patterns(run_id: int, all_feats: pd.DataFrame, live: dict[str, pd.Dat
     try:
         report.stage("patterns", "patterns", "Looking for patterns in the betting model's mistakes")
         summary = await patterns.run(pattern_run, all_feats, progress=lambda m: report.stage("patterns", "patterns", m))
-        applied = await patterns.apply_live(live, upcoming) if cfg("patterns.apply_live") else {}
-        return {"run_id": pattern_run, **summary, "live": applied}
     except Exception as exc:  # the models are trained and stored either way
         log.exception("pattern run #%s after training failed", pattern_run, extra={"component": "patterns"})
         _set_pattern_failed(pattern_run, exc)
         return {"run_id": pattern_run, "error": f"{type(exc).__name__}: {exc}"}
+    # The run itself finished: a failure in the live step is that step's problem, and must not mark a finished
+    # pattern run failed (latest_run() would then fall back to an older run; code review M1).
+    try:
+        applied = await patterns.apply_live(live, upcoming) if cfg("patterns.apply_live") else {}
+    except Exception as exc:
+        log.exception("pattern run #%s: applying the corrector to live predictions failed", pattern_run,
+                      extra={"component": "patterns"})
+        applied = {"error": f"{type(exc).__name__}: {exc}"}
+    return {"run_id": pattern_run, **summary, "live": applied}
 
 
 def _set_pattern_failed(pattern_run: int, exc: Exception) -> None:

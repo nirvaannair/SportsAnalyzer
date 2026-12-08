@@ -37,6 +37,7 @@ from backend.database.models import (
     StrategyBet,
     Team,
 )
+from backend.database.sql import any_of, none_of
 from backend.strategies.core import won
 
 SELECTION_LABEL = {("1x2", "home"): "{home} to win", ("1x2", "draw"): "Draw", ("1x2", "away"): "{away} to win",
@@ -152,9 +153,9 @@ async def _ensure_rows(session: AsyncSession) -> int:
         select(BetLeg.stake_order_id).where(BetLeg.stake_order_id.is_not(None)))).scalars())
     bets = (await session.execute(
         select(StrategyBet, Strategy.model).join(Strategy, Strategy.id == StrategyBet.strategy_id)
-        .where(StrategyBet.id.not_in(have_bets or {0})))).all()
+        .where(none_of(StrategyBet.id, have_bets)))).all()
     orders = {o.id: o for o in (await session.execute(select(StakeOrder).where(
-        StakeOrder.id.in_({b.stake_order_id for b, _ in bets if b.stake_order_id} or {0})))).scalars()}
+        any_of(StakeOrder.id, {b.stake_order_id for b, _ in bets if b.stake_order_id})))).scalars()}
     selections = {b.id: bet_selections(b, orders.get(b.stake_order_id)) for b, _ in bets}
     info = await _match_info(session, {s["match_id"] for legs in selections.values() for s in legs})
     created = 0
@@ -179,7 +180,7 @@ async def _ensure_rows(session: AsyncSession) -> int:
         select(StrategyBet.stake_order_id).where(StrategyBet.stake_order_id.is_not(None)))).scalars())
     loose = (await session.execute(select(StakeOrder).where(
         StakeOrder.kind.in_(["bet", "multi"]), StakeOrder.status == "placed",
-        StakeOrder.id.not_in((have_orders | with_bets) or {0})))).scalars().all()
+        none_of(StakeOrder.id, have_orders | with_bets)))).scalars().all()
     for order in loose:
         ids = list(order.outcome_ids or [order.outcome_id])
         outcomes = {o.outcome_id: o for o in (await session.execute(

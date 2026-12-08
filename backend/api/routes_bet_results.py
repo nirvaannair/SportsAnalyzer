@@ -11,6 +11,7 @@ from sqlalchemy import select
 from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
 from backend.database.models import BetLeg, Strategy
+from backend.database.sql import any_of
 from backend.evaluation.bet_summary import summary as build_summary
 
 router = APIRouter(prefix="/api/bet-results")
@@ -88,7 +89,7 @@ async def legs_by_bet(session, bet_ids: set[int]) -> dict[int, list[dict[str, An
     if not bet_ids:
         return {}
     out: dict[int, list[dict[str, Any]]] = {}
-    for leg in (await session.execute(select(BetLeg).where(BetLeg.strategy_bet_id.in_(bet_ids))
+    for leg in (await session.execute(select(BetLeg).where(any_of(BetLeg.strategy_bet_id, bet_ids))
                                       .order_by(BetLeg.leg_index))).scalars():
         out.setdefault(leg.strategy_bet_id, []).append(leg_json(leg))
     return out
@@ -98,7 +99,7 @@ async def legs_by_order(session, order_ids: set[int]) -> dict[int, list[dict[str
     if not order_ids:
         return {}
     out: dict[int, list[dict[str, Any]]] = {}
-    for leg in (await session.execute(select(BetLeg).where(BetLeg.stake_order_id.in_(order_ids))
+    for leg in (await session.execute(select(BetLeg).where(any_of(BetLeg.stake_order_id, order_ids))
                                       .order_by(BetLeg.leg_index))).scalars():
         out.setdefault(leg.stake_order_id, []).append(leg_json(leg))
     return out

@@ -47,8 +47,8 @@ def _patch(monkeypatch, candidates, wallet, correction_active=True):
         return {"candidates": list(candidates), "analysed": len(candidates), "priced": len(candidates),
                 "rejected": Counter()}
 
-    async def stake_wallet(session):
-        return wallet
+    async def wallet_reading(session):
+        return {"available": wallet, "at": None, "fresh": True, "in_play": 0.0, "total": wallet}
 
     async def load_state(session):
         return {"active": correction_active}
@@ -56,7 +56,7 @@ def _patch(monkeypatch, candidates, wallet, correction_active=True):
     from backend.evaluation import picks
 
     monkeypatch.setattr(engine, "gather_candidates", gather)
-    monkeypatch.setattr(engine, "stake_wallet", stake_wallet)
+    monkeypatch.setattr(engine, "wallet_reading", wallet_reading)
     monkeypatch.setattr(picks, "load_state", load_state)
 
 
