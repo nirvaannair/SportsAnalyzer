@@ -171,7 +171,7 @@ export type StrategyRow = {
   min_prob: number; max_prob: number; multi_legs: number; leg_min_edge: number | null
   markets: string[]; leagues: string[]; max_bets_per_day: number; drawdown_stop_pct: number
   bankroll: { pot: number; available: number; banked: number; open_stakes: number; profit: number;
-              drawdown_pct: number; roi: number | null }
+              drawdown_pct: number; peak: number; pot_mode: 'real' | 'paper'; roi: number | null }
   bets: Record<string, number>
 }
 export type GrowthStep = { step: number; stake: number; returns: number; profit: number; banked: number

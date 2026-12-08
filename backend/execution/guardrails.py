@@ -10,13 +10,17 @@ daily limits on 2026-12-05, so real stakes are capped only by the Stake wallet a
     STAKE_MAX_BETS_PER_DAY=10
     STAKE_APPROVAL_ABOVE=3000    bets above this always wait for your click, even in Auto mode; when missing,
                                  stake.default_approval_above in config/settings.toml applies (never "no approval")
-A value that isn't a number blocks every real bet (with a message saying which) rather than being ignored.
+A value that isn't a finite number of 0 or more ("abc", "nan", "inf", "-5") blocks every real bet, with a
+message saying which, rather than being ignored (code review R13).
 """
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from backend.core.settings import cfg
 
@@ -43,10 +47,13 @@ class Limits:
             if not raw:
                 return None
             try:
-                return float(raw)
+                value = float(raw)
             except ValueError:
+                value = math.nan
+            if not math.isfinite(value) or value < 0:  # "nan" or "inf" would silently switch a limit off (R13)
                 invalid.append(name)
                 return None
+            return value
 
         per_day = number("max_bets_per_day")
         return cls(
@@ -75,7 +82,7 @@ class GuardrailError(ValueError):
 
 def check_new_order(amount: float, currency: str, limits: Limits) -> None:
     if limits.invalid:
-        raise GuardrailError(f"{', '.join(limits.invalid)} in .env is not a number: fix or remove it.")
+        raise GuardrailError(f"{', '.join(limits.invalid)} in .env is not a usable number: fix or remove it.")
     if amount <= 0:
         raise GuardrailError("Stake must be more than zero.")
     if currency.lower() != limits.currency:
@@ -99,3 +106,9 @@ def check_dispatch(amount: float, currency: str, limits: Limits, exposure: Expos
 def needs_approval(amount: float, limits: Limits) -> bool:
     """Large bets always wait for a human click, whatever the strategy's mode."""
     return limits.approval_above is not None and amount > limits.approval_above
+
+
+def day_start(now: datetime | None = None) -> datetime:
+    """Midnight of the owner's day (app.day_timezone), as a UTC time: the one day boundary for every daily count."""
+    local = (now or datetime.now(UTC)).astimezone(ZoneInfo(cfg("app.day_timezone")))
+    return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)

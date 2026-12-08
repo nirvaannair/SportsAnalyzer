@@ -134,7 +134,7 @@ export default function Stake() {
             {s ? [s.limits.max_bet == null ? 'no per-bet limit' : `${rupees(s.limits.max_bet)} per bet`,
               s.limits.max_bets_per_day == null ? 'no daily limit' : `${s.limits.max_bets_per_day}/day`,
               s.limits.approval_above == null ? null : `approval above ${rupees(s.limits.approval_above)}`,
-              s.limits.invalid?.length ? `${s.limits.invalid.join(', ')} in .env is not a number: real bets blocked` : null,
+              s.limits.invalid?.length ? `${s.limits.invalid.join(', ')} in .env is not a usable number: real bets blocked` : null,
             ].filter(Boolean).join(' · ') : '…'}
           </div>
           <div className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">{s ? `${s.bets_today} sent today · change in .env` : ''}</div>

@@ -17,6 +17,10 @@ cancel and the helper taking the order can't silently overwrite each other.
 
 R7: a strategy switched off or archived has its queued real orders cancelled, and every order is checked against its
 strategy and the approval threshold again right before it is sent.
+
+R3: right before it is sent, an order's total price on Stake is compared with its price when it was made; a price
+more than strategies.real.max_price_drop worse stops it, and a strategy's slip must still pass its value rule and
+the "only very sure" rule at the new price. Stake's own price for the placed bet is kept (`placed_price`).
 """
 
 from __future__ import annotations
@@ -37,6 +41,8 @@ log = logging.getLogger("sportsanalyzer.stake")
 QUEUED = ("pending_approval", "approved")
 IN_FLIGHT = ("sent", "unknown")  # Stake may have taken the money: never voided, never rolled on
 AUTO_APPROVED = "Auto mode: approved by strategy"  # status_detail of an order no person approved
+APPROVED_BY_HAND = "Approved by you"
+HELD_PREFIX = "Waiting (approved by you; it goes out once this clears, until kick-off): "
 
 
 async def set_status_if(session: AsyncSession, order: StakeOrder, allowed: tuple[str, ...], status: str,
@@ -51,6 +57,25 @@ async def set_status_if(session: AsyncSession, order: StakeOrder, allowed: tuple
 
 
 # ----------------------------------------------------------------------------- the helper's answer
+
+def placed_multiplier(response: dict[str, Any] | None) -> float | None:
+    """The total price Stake placed a bet at, from its answer: `potentialMultiplier`, else the product of its legs'
+    odds (code review R3)."""
+    data = (response or {}).get("data") if isinstance(response, dict) else None
+    for value in data.values() if isinstance(data, dict) else []:
+        if not isinstance(value, dict) or not value.get("id"):
+            continue
+        multiplier = value.get("potentialMultiplier")
+        if isinstance(multiplier, int | float) and not isinstance(multiplier, bool) and multiplier > 0:
+            return round(float(multiplier), 4)
+        odds = [leg.get("odds") for leg in value.get("outcomes") or [] if isinstance(leg, dict)]
+        if odds and all(isinstance(o, int | float) and not isinstance(o, bool) and o > 0 for o in odds):
+            total = 1.0
+            for o in odds:
+                total *= o
+            return round(total, 4)
+    return None
+
 
 def classify_answer(response: dict[str, Any] | None, error: str | None) -> tuple[str, str | None, str]:
     """(placed | failed | unknown, Stake bet id, message) for the helper's answer to a bet order.
@@ -157,6 +182,7 @@ async def resolve_unknown(session: AsyncSession) -> dict[str, int]:
             if await set_status_if(session, order, ("unknown",), "placed", stake_bet_id=bet.id, finished_at=now,
                                    status_detail="Placed: found in your Stake bets after the helper's answer was lost"):
                 linked.add(bet.id)
+                await record_placed_price(session, order, bet.potential_multiplier)
                 counts["placed"] += 1
                 log.info("Stake order #%s had no answer but was placed (Stake bet %s)", order.id, bet.id,
                          extra={"context": {"order_id": order.id, "stake_bet_id": bet.id}})
@@ -183,6 +209,56 @@ async def cancel_queued_orders(session: AsyncSession, strategy_id: int, reason: 
                                    .values(status="rejected", finished_at=datetime.now(UTC), status_detail=reason)
                                    .execution_options(synchronize_session=False))
     return result.rowcount
+
+
+def price_floor(price_at_creation: float | None) -> float | None:
+    """The lowest total price an order may go out at (stored as the order's min_price when it is made)."""
+    if not price_at_creation:
+        return None
+    return round(price_at_creation * (1 - cfg("strategies.real.max_price_drop")), 4)
+
+
+async def price_problem(session: AsyncSession, order: StakeOrder, price_now: float | None) -> str | None:
+    """Why an order must not go out at Stake's price now (R3), or None. The price may rise freely; it may fall by
+    strategies.real.max_price_drop at most, and a strategy's slip must still pass its value rule and, when it
+    applies, the "only very sure" rule at the new price."""
+    if price_now is None:
+        return None  # a leg without a price is already a leg problem (market closed)
+    floor = order.min_price or price_floor(order.price_at_creation)
+    if floor is not None and price_now < floor:
+        drop = cfg("strategies.real.max_price_drop")
+        return (f"Stake's price fell from {order.price_at_creation:.2f} to {price_now:.2f} "
+                f"(more than {drop:.0%} worse than when the slip was made)")
+    bet = (await session.execute(select(StrategyBet).where(StrategyBet.stake_order_id == order.id)
+                                 .limit(1))).scalars().first()
+    if bet is None:
+        return None  # a manual test order: only the price itself is checked
+    strategy = await session.get(Strategy, bet.strategy_id)
+    edge = bet.p_model * price_now - 1
+    if strategy is not None and strategy.pick_by != "chance" and edge < strategy.min_edge:
+        return (f"no longer value at Stake's price {price_now:.2f}: {edge:.0%} "
+                f"(this strategy needs {strategy.min_edge:.0%})")
+    from backend.strategies.engine import sure_rule
+
+    sure = await sure_rule(session)
+    if sure is not None:
+        if sure["blocked"]:
+            return sure["blocked"]
+        if bet.p_model < sure["min_chance"] or edge < sure["min_edge"]:
+            return (f"not sure enough at Stake's price {price_now:.2f} for only-very-sure mode: "
+                    f"{bet.p_model:.0%} chance, {edge:.0%} value (needs {sure['min_chance']:.0%} and "
+                    f"{sure['min_edge']:.0%})")
+    return None
+
+
+async def record_placed_price(session: AsyncSession, order: StakeOrder, price: float | None) -> None:
+    """Keep the price Stake placed the bet at, on the order and on its strategy slip (its result and value then use
+    the real price, not the one seen when the slip was made)."""
+    if price is None:
+        return
+    order.placed_price = price
+    for bet in (await session.execute(select(StrategyBet).where(StrategyBet.stake_order_id == order.id))).scalars():
+        bet.price, bet.edge = price, round(bet.p_model * price - 1, 4)
 
 
 async def dispatch_problem(session: AsyncSession, order: StakeOrder, limits: Limits) -> tuple[str, str] | None:

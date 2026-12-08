@@ -54,7 +54,11 @@ def parse_start(value: str | None) -> datetime | None:
             return None
 
 
-def _selection(code: str, name: str, index: int, home: str | None, away: str | None) -> str | None:
+def _words(text: str | None) -> set[str]:
+    return set(re.findall(r"\w+", (text or "").lower()))
+
+
+def _selection(code: str, name: str, home: str | None, away: str | None) -> str | None:
     lowered = (name or "").strip().lower()
     if code == MARKET_1X2:
         if lowered == "draw":
@@ -63,7 +67,13 @@ def _selection(code: str, name: str, index: int, home: str | None, away: str | N
             return "home"
         if away and lowered == away.lower():
             return "away"
-        return ("home", "draw", "away")[index] if index < 3 else None
+        # Stake's outcome name is often a shorter or longer form of the team's ("Venezia" / "Venezia FC"). Only a
+        # name whose words sit inside exactly one team's (or the other way round) is mapped; never the outcome's
+        # place in the list, which can put money on the wrong side (code review R13).
+        words = _words(name)
+        sides = [side for side, team in (("home", home), ("away", away))
+                 if team and words and ((team_words := _words(team)) and (words <= team_words or team_words <= words))]
+        return sides[0] if len(sides) == 1 else None
     if code == MARKET_TOTAL:
         return "over" if lowered.startswith("over") else "under" if lowered.startswith("under") else None
     if code == MARKET_BTTS:
@@ -127,13 +137,13 @@ def parse_payload(data: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]
             }
             for market in _markets(node):
                 code = str(market.get("extId") or "")
-                for index, outcome in enumerate(market.get("outcomes") or []):
+                for outcome in market.get("outcomes") or []:
                     if not outcome.get("id") or not isinstance(outcome.get("odds"), int | float):
                         continue
                     outcomes[outcome["id"]] = {
                         "outcome_id": str(outcome["id"]), "stake_fixture_id": node["id"],
                         "market_code": code or None, "specifiers": market.get("specifiers") or None,
-                        "selection": _selection(code, outcome.get("name") or "", index, home, away),
+                        "selection": _selection(code, outcome.get("name") or "", home, away),
                         "fixture_name": node["name"], "market_name": market.get("name"),
                         "name": outcome.get("name") or "?", "price": float(outcome["odds"]),
                         "active": bool(outcome.get("active")) and market.get("status") == "active",

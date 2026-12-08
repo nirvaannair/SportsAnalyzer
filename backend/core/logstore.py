@@ -144,13 +144,22 @@ async def summary(session: AsyncSession, now: datetime | None = None) -> dict[st
                 problems.append({"level": "error", "what": table.removesuffix("s"), "run_id": row.id,
                                  "detail": f"{label} #{row.id} is marked {row.status} but its process "
                                            f"(pid {row.pid}) is gone."})
+    from backend.execution.reconcile import HELD_PREFIX
+
     stuck = (await session.execute(text("""
-        SELECT id, approved_at FROM stake_orders WHERE status = 'approved' AND approved_at < :before
+        SELECT id, status, approved_at, sent_at, status_detail FROM stake_orders
+        WHERE (status = 'approved' AND approved_at < :before) OR (status = 'sent' AND sent_at < :before)
         ORDER BY id"""), {"before": now - timedelta(minutes=cfg("logs.order_stuck_minutes"))})).all()
     for row in stuck:
-        problems.append({"level": "warning", "what": "stake", "order_id": row.id,
-                         "detail": f"Stake order #{row.id} approved {_ago_text(row.approved_at, now)} ago "
-                                   "but not sent (is Execution on and the helper connected?)."})
+        if row.status == "sent":  # the next strategy cycle makes it "unknown" and matches it (code review R13)
+            detail = (f"Stake order #{row.id} was sent {_ago_text(row.sent_at, now)} ago and the helper hasn't "
+                      "answered yet.")
+        elif (row.status_detail or "").startswith(HELD_PREFIX):  # approved by you, waiting for Stake (R13)
+            detail = f"Stake order #{row.id}: {row.status_detail}"
+        else:
+            detail = (f"Stake order #{row.id} approved {_ago_text(row.approved_at, now)} ago "
+                      "but not sent (is Execution on and the helper connected?).")
+        problems.append({"level": "warning", "what": "stake", "order_id": row.id, "detail": detail})
     unknown = (await session.execute(text(
         "SELECT id, sent_at FROM stake_orders WHERE status = 'unknown' ORDER BY id"))).all()
     for row in unknown:  # sent, no answer: matched against your Stake bets as they are read (code review R1)

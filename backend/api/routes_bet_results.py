@@ -75,9 +75,9 @@ async def refresh() -> dict[str, Any]:
     """Re-read every leg's result now and refit the correction (also done every automation cycle)."""
     from backend.bet_results import sync
     from backend.evaluation.picks import refresh as refit
-    from backend.strategies.engine import CYCLE_LOCK
+    from backend.strategies.engine import cycle_lock
 
-    async with CYCLE_LOCK, AsyncSessionFactory() as session:  # never alongside a strategy cycle
+    async with AsyncSessionFactory() as session, cycle_lock(session):  # never alongside a strategy cycle
         legs = await sync(session)
         picks = await refit(session, force=True)
         await session.commit()

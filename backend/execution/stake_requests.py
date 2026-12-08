@@ -24,7 +24,6 @@ _OUTCOME_ONE = re.compile(r"^outcomeId$", re.I)
 _IDENTIFIER = re.compile(r"^identifier$|idempotency", re.I)
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 
-BET_MUTATION_HINT = re.compile(r"bet", re.I)
 _OPERATION = re.compile(r"^\s*(query|mutation|subscription)(?![A-Za-z0-9_])\s*([A-Za-z_][A-Za-z0-9_]*)?")
 _FIRST_FIELD = re.compile(r"\{\s*([A-Za-z_][A-Za-z0-9_]*)")
 
@@ -50,9 +49,9 @@ def describe_operation(operation_name: str | None, query: str) -> tuple[str, str
 
 
 def is_bet_mutation(operation_name: str, kind: str) -> bool:
-    """A request that places a bet. Cash-out requests also mention "Bet" and are never one."""
-    return (kind == "mutation" and bool(BET_MUTATION_HINT.search(operation_name))
-            and "cashout" not in operation_name.lower())
+    """The request that places a sports bet: exactly the mutation named stake.bet_operation (code review R5). Any
+    other learned mutation with "bet" in its name (a casino game, a cash-out, another product) is never one."""
+    return kind == "mutation" and operation_name == cfg("stake.bet_operation")
 
 
 def active_bet_list(payload: Any) -> list[Any] | None:
@@ -110,6 +109,21 @@ def _one_time_key(previous: str, seed: str | None) -> str:
     return str(key) if _UUID.match(previous) else key.hex[:max(len(previous), 8)]
 
 
+def pin_bet_options(variables: Any) -> None:
+    """Set the options in stake.bet_options wherever the learned request has them, so a bet placed by hand with other
+    options (Stake Shield on, "accept any odds") never changes what automatic bets are sent with (code review R4)."""
+    options = cfg("stake.bet_options")
+    if isinstance(variables, dict):
+        for key, value in variables.items():
+            if key in options:
+                variables[key] = options[key]
+            else:
+                pin_bet_options(value)
+    elif isinstance(variables, list):
+        for value in variables:
+            pin_bet_options(value)
+
+
 def build_bet_variables(sample: dict[str, Any], outcome_id: str | list[str], amount: float,
                         currency: str, identifier_seed: str | None = None) -> dict[str, Any]:
     """Replace the bet-specific fields in a captured variables object; keep everything else.
@@ -148,6 +162,7 @@ def build_bet_variables(sample: dict[str, Any], outcome_id: str | list[str], amo
         return node
 
     walk(variables)
+    pin_bet_options(variables)
     missing = {"outcome", "amount", "currency"} - replaced
     if missing:
         raise TemplateError(
@@ -250,11 +265,18 @@ def _num(value: Any) -> float | None:
         return None
 
 
-def parse_sport_bets(payload: Any) -> list[dict[str, Any]]:
+def _is_owner(user: dict[str, Any], owner_id: str | None) -> bool:
+    """A `user` object is the owner's unless both ids are known and differ."""
+    return owner_id is None or user.get("id") is None or str(user["id"]) == owner_id
+
+
+def parse_sport_bets(payload: Any, owner_id: str | None = None) -> list[dict[str, Any]]:
     """The OWNER's sports bets (singles and multis) from a Stake "My Bets" response.
 
     Only bets inside a `user { ... }` object count. Stake pages also show other people's bets
-    (e.g. the public high-roller board); those never sit under `user` and are ignored.
+    (e.g. the public high-roller board); those never sit under `user` and are ignored. With `owner_id` (your Stake
+    user id, sent by the helper), a `user` object that carries another id is someone else's and is ignored too
+    (code review R13).
     """
     bets: dict[str, dict[str, Any]] = {}
 
@@ -291,7 +313,7 @@ def parse_sport_bets(payload: Any) -> list[dict[str, Any]]:
             }
             return
         for key, value in node.items():
-            walk(value, own or (key == "user" and isinstance(value, dict)))
+            walk(value, own or (key == "user" and isinstance(value, dict) and _is_owner(value, owner_id)))
 
     walk(payload)
     return list(bets.values())

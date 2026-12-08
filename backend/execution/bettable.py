@@ -31,6 +31,11 @@ from backend.identity.team_resolver import name_similarity
 from backend.team_scope import Division, in_scope, team_divisions
 
 SIMULATED = "simulated (SRL / virtual) fixture, not a real match"
+SUSPENDED = "market closed or suspended on Stake"
+STALE = "Stake price not refreshed recently"
+# Problems that can clear up by themselves before kick-off (Stake reopens a market, the next price refresh): an order
+# the owner approved by hand waits through them instead of being blocked for good (code review R13).
+CAN_CLEAR = (SUSPENDED, STALE)
 
 
 @dataclass(frozen=True)
@@ -65,9 +70,9 @@ def leg_problem(row: LegRow, now: datetime, max_age: timedelta | None, divisions
     if is_simulated(row.fixture_name, row.fixture_tournament, row.fixture_country, row.stake_home, row.stake_away):
         return SIMULATED
     if not row.active or not row.price:
-        return "market closed or suspended on Stake"
+        return SUSPENDED
     if max_age is not None and row.seen_at < now - max_age:
-        return "Stake price not refreshed recently"
+        return STALE
     if row.fixture_start is None:
         return "Stake kick-off unknown"
     if row.fixture_start <= now + timedelta(minutes=cfg("strategies.min_minutes_before_kickoff")):
@@ -142,20 +147,31 @@ async def bettable_legs(session: AsyncSession, match_ids: list[int], real: bool,
     return ok
 
 
-async def order_problems(session: AsyncSession, outcome_ids: list[str]) -> list[str]:
-    """Just before a real bet is sent: what is wrong with any of its legs (empty = send it)."""
+@dataclass
+class LegCheck:
+    """Just before a real bet is sent: what is wrong with its legs (empty = send it), whether every problem can
+    clear up by itself before kick-off, and the slip's total price on Stake now (None if a leg has no price)."""
+    problems: list[str]
+    can_clear: bool
+    price: float | None
+
+
+async def order_problems(session: AsyncSession, outcome_ids: list[str]) -> LegCheck:
     rows = {r.outcome_id: r for r in await leg_rows(session, outcome_ids=outcome_ids)}
     divisions = await team_divisions(session)
-    problems = []
+    problems, can_clear, price = [], True, 1.0
     for outcome_id in outcome_ids:
         row = rows.get(outcome_id)
         if row is None:
             problems.append("a leg's Stake fixture is no longer linked to one of our matches")
+            can_clear, price = False, None
             continue
+        price = price * row.price if price is not None and row.price else None
         problem = leg_problem(row, datetime.now(row.seen_at.tzinfo), max_age(True), divisions)
         if problem:
             problems.append(f"{row.fixture_name}: {problem}")
-    return problems
+            can_clear = can_clear and problem in CAN_CLEAR
+    return LegCheck(problems, can_clear and bool(problems), price)
 
 
 def describe(rejected: Counter) -> str | None:

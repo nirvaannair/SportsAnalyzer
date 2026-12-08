@@ -12,6 +12,9 @@ user_agent = "SportsAnalyzer/0.1 (personal research tool)"
 # How often running processes look at whether this file (or settings.local.json) changed. cfg() is called in row
 # loops, so it must not check on every call; a save from the Settings page applies at once either way.
 settings_recheck_seconds = 1.0
+# The owner's day: "slips per day" and the daily real-bet count start again at midnight here (code review R13; it used
+# to be UTC midnight, 05:30 in India).
+day_timezone = "Asia/Kolkata"
 
 # Data sources listed on the Overview / Data sources pages, and the .env variable holding each key.
 data_sources = [
@@ -1639,6 +1642,7 @@ calibration_min_count = 20
 
 [strategies]
 min_stake = 1.0                 # ₹, Stake's smallest INR bet we use
+stake_increment = 0.01          # ₹: Stake takes INR stakes to the paisa (₹6.99 in your bets); chain stakes round down to it (R13)
 min_minutes_before_kickoff = 10
 lookahead_days = 4
 stake_price_max_age_hours = 6    # paper trading and the Value bets page
@@ -1667,6 +1671,16 @@ orders_shown = 40               # latest real orders listed
 # only lists some matches at a time and most are days away, so an age limit blocked every slip). The bet request
 # carries no price: Stake places it at its current price, and refuses a closed or suspended market itself.
 price_max_age_minutes = 0
+# Right before a real bet goes out (code review R3): its total price on Stake (the product of the legs' prices) may
+# be at most this much worse than when the slip was made (0.05 = 5%; a higher price is always fine). A strategy's
+# slip must also still pass its value rule and the "only very sure" rule at the new price.
+max_price_drop = 0.05
+# How many strategies may have real money on the same Stake outcome in open slips at once (code review R10): 1 = a
+# real slip never uses an outcome another strategy already has real money on, so the stake can't double.
+max_strategies_per_outcome = 1
+# A real slip that won by the final scores but whose result Stake never reports (Stake's settled list shows only its
+# newest bets) rolls on with our own result after this many days, and says so on the slip; 0 = always wait (R13).
+stake_result_fallback_days = 3
 kickoff_tolerance_minutes = 180 # Stake's kick-off must be this close to ours (when we know ours)
 team_scope = "tracked"          # both teams must play in these divisions this season ([teams.scopes])
 
@@ -1838,6 +1852,10 @@ unknown_match_minutes = 30
 unknown_give_up_hours = 24
 unknown_list_grace_minutes = 5
 amount_tolerance = 0.005
+# The request that places a sports bet, by its exact name (code review R5): only this mutation, learned from a bet you
+# placed by hand with Learn mode on, is used as the bet request (the multi version is stored as "<name>#multi"). Any
+# other learned mutation with "bet" in its name (a casino game, another product) is never used to place a bet.
+bet_operation = "BetSlipFooter_SportBet"
 cashout_leg_factor = 0.9617     # estimate only; calibrated on the owner's screen
 min_team_similarity = 0.45
 min_margin = 0.15
@@ -1845,6 +1863,14 @@ min_margin = 0.15
 # country "Simulated Reality League"): never linked, analysed or bet. Whole words, any case, matched in the
 # fixture, tournament, country and team names (backend/execution/stake_parse.py is_simulated).
 simulated_markers = ["srl", "simulated reality", "simulated", "virtual", "esoccer", "e-soccer", "ebasketball"]
+
+# Options every automatic bet is sent with, whatever the bet you placed by hand to teach the request used (R4).
+# oddsChange "higher": Stake accepts a price change only when it is higher; Stake Shield off; a sports bet. An option
+# missing from the learned request is left to Stake's own default.
+[stake.bet_options]
+oddsChange = "higher"
+stakeShieldEnabled = false
+betType = "sports"
 
 [identity]
 min_fixtures = 5

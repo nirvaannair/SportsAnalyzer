@@ -183,6 +183,28 @@ should read that file, take the next phase marked "To do" (Part A before Part B)
 - Tests: `tests/test_review_phase1.py` (one group per finding, including a check that the old `IN` query really
   fails on Postgres with 40,000 ids).
 
+**Phase 2b (done 2026-12-08): the rest of the real-money path** (details in `docs/review-phases.md`).
+- **R3:** right before a real bet goes out, its total price on Stake is checked: more than
+  `strategies.real.max_price_drop` (5%) worse than when the slip was made stops it, and a strategy's slip must still
+  pass its value and "only very sure" rules at the new price. Stake's own price for the placed bet is kept
+  (`placed_price`, and the slip's price). An order **you** approved waits through problems that can clear up (a
+  suspended market, a price drop) until kick-off instead of being blocked; Auto orders are blocked and planned again.
+- **R4/R5:** automatic bets use the options in `[stake.bet_options]` (odds change "higher", Stake Shield off) and
+  only the bet request named `stake.bet_operation`, whatever you placed by hand in Learn mode.
+- **R9:** a slip you cashed out on Stake ends its chain. **R10:** real money never goes on the same Stake outcome
+  from two strategies (`strategies.real.max_strategies_per_outcome`); same-setup strategies get a note.
+- **R11:** real money and paper keep separate pots (a slip is sized from its own mode's pot); Resume resets the
+  peak; the strategy card has a "Pause after a drop of" box (default still 100%).
+- **R13:** cycle committed inside its lock plus a Postgres advisory lock; `.env` limits of `nan`/`inf`/negative block
+  real bets; stakes round down to ₹0.01 (`strategies.stake_increment`), so a ₹1 win at 1.9 rolls on as ₹1.90; the
+  daily counts start at midnight India time (`app.day_timezone`) and skip voided slips; a won real slip rolls on by
+  our result if Stake's result hasn't come in 3 days; cash-outs go first; 1X2 prices are mapped by team name only;
+  starter strategies are made once (renaming one no longer brings it back).
+- Helper **v0.1.10** (loads by itself from v0.1.9): runs only on stake.com, takes orders only from a logged-in tab
+  that just read the wallet, and sends your Stake user id so only your bet lists count. If Chrome still shows v0.1.8,
+  reload the extension by hand once (see Phase 2a).
+- Database: migration `a4c6e8f0b2d4` (`start.ps1` runs it). Tests: `tests/test_review_phase2b.py`.
+
 **Phase 2a (done 2026-12-08): real money can't be lost or doubled** (details and file list in `docs/review-phases.md`).
 - **R1:** a real order sent with no answer is now **`unknown`**, not failed: its slip stays open (never voided or rolled
   on, so a chain can't fund a second real slip from the same win) and its stake counts as money in play. Only a clear

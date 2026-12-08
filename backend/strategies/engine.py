@@ -21,10 +21,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import false, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -40,7 +41,7 @@ from backend.database.models import (
     Strategy,
     StrategyBet,
 )
-from backend.execution.guardrails import GuardrailError, Limits
+from backend.execution.guardrails import GuardrailError, Limits, day_start
 from backend.execution.orders import create_stake_order
 from backend.strategies.core import (
     Candidate,
@@ -54,6 +55,7 @@ from backend.strategies.core import (
     ladder_next_stake,
     likeliest_multi,
     multi_result,
+    round_down,
     settle_profit,
     stake_size,
     very_sure,
@@ -66,6 +68,16 @@ REAL_MODES = ("approve", "auto")
 # One strategy cycle at a time: the 15-minute loop and the dashboard's "Run cycle now" button
 # share this lock, so the same bet can never be created twice.
 CYCLE_LOCK = asyncio.Lock()
+CYCLE_LOCK_NAME = "sportsanalyzer.strategy_cycle"  # the Postgres advisory lock's name (hashed to its key)
+
+
+@asynccontextmanager
+async def cycle_lock(session: AsyncSession):
+    """One strategy cycle at a time, in this process (CYCLE_LOCK) and across processes: a Postgres advisory lock held
+    until the session's transaction ends, so the caller must commit before leaving (code review R13)."""
+    async with CYCLE_LOCK:
+        await session.execute(select(func.pg_advisory_xact_lock(func.hashtext(CYCLE_LOCK_NAME))))
+        yield
 
 
 # ----------------------------------------------------------------------------- inputs
@@ -200,14 +212,23 @@ async def _multi_outcome(session: AsyncSession, bet: StrategyBet) -> bool | None
     return multi_result(results)
 
 
-async def strategy_bankroll(session: AsyncSession, strategy: Strategy):
+async def strategy_bankroll(session: AsyncSession, strategy: Strategy, real: bool | None = None):
+    """The strategy's pot for real money or for paper (code review R11): each starts at its starting bankroll and
+    counts only its own slips, so paper results never size real stakes and real losses never hide in paper wins.
+    real=None: the pot of the strategy's current mode. The peak counts from the last Resume (peak_reset_at)."""
+    real = strategy.mode in REAL_MODES if real is None else real
+    in_pot = StrategyBet.mode.in_(REAL_MODES) if real else StrategyBet.mode.not_in(REAL_MODES)
     rows = (await session.execute(
-        select(StrategyBet.status, StrategyBet.profit, StrategyBet.stake)
-        .where(StrategyBet.strategy_id == strategy.id).order_by(StrategyBet.settled_at.nulls_last(), StrategyBet.id)
+        select(StrategyBet.status, StrategyBet.profit, StrategyBet.stake, StrategyBet.settled_at)
+        .where(StrategyBet.strategy_id == strategy.id, in_pot)
+        .order_by(StrategyBet.settled_at.nulls_last(), StrategyBet.id)
     )).all()
-    profits = [p for status, p, _ in rows if status in ("won", "lost") and p is not None]
-    open_stakes = [s for status, _, s in rows if status == "open"]
-    return bankroll(strategy.bankroll_start, strategy.reinvest_pct, profits, open_stakes)
+    settled = [(p, at) for status, p, _, at in rows if status in ("won", "lost") and p is not None]
+    open_stakes = [s for status, _, s, _ in rows if status == "open"]
+    reset = strategy.peak_reset_at
+    peak_from = 0 if reset is None else sum(1 for _, at in settled if at is not None and at <= reset)
+    return bankroll(strategy.bankroll_start, strategy.reinvest_pct, [p for p, _ in settled], open_stakes,
+                    peak_from=peak_from)
 
 
 async def open_real_stakes(session: AsyncSession, currency: str) -> float:
@@ -334,18 +355,31 @@ async def ensure_simple_setup(session: AsyncSession) -> int:
 
 def _unrolled_wins(strategy: Strategy):
     """Won bets of this strategy whose return hasn't been put on a next slip yet (a next slip that was voided,
-    i.e. never placed, doesn't count)."""
+    i.e. never placed, doesn't count). A slip the owner cashed out on Stake ends its chain: the money came off the
+    table by their choice, so it is never staked again (code review R9)."""
     child = aliased(StrategyBet)
     return select(StrategyBet).where(
         StrategyBet.strategy_id == strategy.id, StrategyBet.status == "won",
+        StrategyBet.stake_result.is_distinct_from("cashout"),
         ~select(child.id).where(child.chain_from == StrategyBet.id, child.status != "void").exists())
+
+
+def _stake_result_overdue():
+    """A real slip won by the final scores whose Stake result hasn't appeared within
+    strategies.real.stake_result_fallback_days (Stake's settled list shows only its newest bets): it rolls on with
+    our own result rather than leaving its chain waiting for ever (code review R13). 0 = always wait for Stake."""
+    days = cfg("strategies.real.stake_result_fallback_days")
+    if not days:
+        return false()
+    return StrategyBet.settled_at < datetime.now(UTC) - timedelta(days=days)
 
 
 async def chain_waiting(session: AsyncSession, strategy: Strategy) -> StrategyBet | None:
     """The oldest won bet of this strategy whose return is ready to roll on. A real (Stake) slip is ready only
     once Stake's own result is in, so the next slip stakes what Stake actually paid (bet_results.sync puts
-    Stake's payout into its profit)."""
-    ready = StrategyBet.mode.not_in(REAL_MODES) | StrategyBet.stake_result.is_not(None)
+    Stake's payout into its profit), or once that result is overdue (_stake_result_overdue)."""
+    ready = (StrategyBet.mode.not_in(REAL_MODES) | StrategyBet.stake_result.is_not(None)
+             | _stake_result_overdue())
     return (await session.execute(_unrolled_wins(strategy).where(ready)
                                   .order_by(StrategyBet.settled_at, StrategyBet.id).limit(1))).scalars().first()
 
@@ -353,7 +387,7 @@ async def chain_waiting(session: AsyncSession, strategy: Strategy) -> StrategyBe
 async def chain_awaiting_stake(session: AsyncSession, strategy: Strategy) -> StrategyBet | None:
     """A real slip that won by the final scores but whose payout Stake hasn't reported yet."""
     return (await session.execute(_unrolled_wins(strategy).where(
-        StrategyBet.mode.in_(REAL_MODES), StrategyBet.stake_result.is_(None))
+        StrategyBet.mode.in_(REAL_MODES), StrategyBet.stake_result.is_(None), ~_stake_result_overdue())
         .order_by(StrategyBet.settled_at, StrategyBet.id).limit(1))).scalars().first()
 
 
@@ -394,6 +428,7 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
     open_legs = (await session.execute(select(StrategyBet.legs).where(
         StrategyBet.strategy_id == strategy.id, StrategyBet.status == "open", StrategyBet.market == "multi"))).scalars()
     in_multis = {leg["match_id"] for legs in open_legs for leg in (legs or [])}
+    taken = await real_outcomes_elsewhere(session, strategy) if real else {}
     ids = [p["match_id"] for p in preds]
     from backend.evaluation.picks import corrector
 
@@ -442,6 +477,9 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
             else:
                 note(pred, market, selection, p, "unpriced")
                 continue
+            if outcome_id is not None and outcome_id in taken:
+                note(pred, market, selection, p, "taken", by=taken[outcome_id])
+                continue
             priced.add(pred["match_id"])
             chance = fix(strategy.model, market, pred["league"], float(p))
             views = [chance]
@@ -463,6 +501,39 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
             note(pred, market, selection, p, "priced", candidate=c, failed=failed)
     return {"candidates": candidates, "analysed": len(preds), "priced": len(priced), "rejected": rejected,
             "match_ids": ids, "leg_edge": leg_edge}
+
+
+async def real_outcomes_elsewhere(session: AsyncSession, strategy: Strategy) -> dict[str, list[str]]:
+    """Stake outcomes other strategies already have real money on in open slips, when that is
+    strategies.real.max_strategies_per_outcome strategies or more: outcome id -> their names. A real slip never
+    adds to them, so two strategies can't double the stake on the same outcomes (code review R10)."""
+    rows = (await session.execute(select(Strategy.name, StrategyBet.legs).join(
+        Strategy, Strategy.id == StrategyBet.strategy_id).where(
+        StrategyBet.strategy_id != strategy.id, StrategyBet.status == "open",
+        StrategyBet.mode.in_(REAL_MODES)))).all()
+    by_outcome: dict[str, set[str]] = {}
+    for name, legs in rows:
+        for leg in legs or []:
+            if leg.get("outcome_id"):
+                by_outcome.setdefault(leg["outcome_id"], set()).add(name)
+    limit = cfg("strategies.real.max_strategies_per_outcome")
+    return {o: sorted(names) for o, names in by_outcome.items() if len(names) >= limit}
+
+
+SETUP_FIELDS = ("kind", "bet_style", "pick_by", "model", "markets", "leagues", "target_odds", "multi_legs",
+                "min_price", "max_price", "min_prob", "max_prob", "min_edge", "leg_min_edge")
+
+
+def same_setups(strategies: list[Strategy]) -> dict[int, list[str]]:
+    """Switched-on strategies whose setup (what they pick, not how much they stake) is identical: strategy id ->
+    the names of the others. They would build the same slips (code review R10)."""
+    groups: dict[tuple, list[Strategy]] = {}
+    for s in strategies:
+        if s.enabled and not s.archived:
+            key = tuple(tuple(v) if isinstance(v := getattr(s, f), list) else v for f in SETUP_FIELDS)
+            groups.setdefault(key, []).append(s)
+    return {s.id: [o.name for o in group if o.id != s.id] for group in groups.values() if len(group) > 1
+            for s in group}
 
 
 def models_agree(c: Candidate) -> bool:
@@ -544,10 +615,11 @@ async def plan(session: AsyncSession, strategy: Strategy,
     mode = slip_mode(strategy, funded)
     real = mode in REAL_MODES
     limits = Limits.from_env()
-    bank = await strategy_bankroll(session, strategy)
-    today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    bank = await strategy_bankroll(session, strategy, real=real)  # the slip's own pot: real or paper (R11)
+    # Slips made today that count: a voided one (never placed) doesn't use up a slip of the day (R13).
     today_count = (await session.execute(select(func.count()).select_from(StrategyBet).where(
-        StrategyBet.strategy_id == strategy.id, StrategyBet.created_at >= today_start))).scalar_one()
+        StrategyBet.strategy_id == strategy.id, StrategyBet.created_at >= day_start(),
+        StrategyBet.status != "void"))).scalar_one()
     gathered = (await gather_candidates(session, strategy, real) if trace is None
                 else await gather_candidates(session, strategy, real, trace=trace))
     candidates = gathered["candidates"]
@@ -585,6 +657,9 @@ async def plan(session: AsyncSession, strategy: Strategy,
     if funded is not None:
         out["chain_from"] = funded.id
         out["chain_stake"] = chain_next_stake(funded.stake, funded.profit or 0.0, strategy.reinvest_pct)
+        if funded.mode in REAL_MODES and funded.stake_result is None:
+            out["notes"].append(f"slip #{funded.id} rolls on by our own result: Stake never reported its payout "
+                                f"within {cfg('strategies.real.stake_result_fallback_days')} days")
         if mode != strategy.mode:
             out["notes"].append(f"rolls on slip #{funded.id}'s winnings in that slip's own mode ({mode}: "
                                 f"{'real money on Stake' if real else 'pretend money'}), not the strategy's "
@@ -604,7 +679,7 @@ async def plan(session: AsyncSession, strategy: Strategy,
     def size(p: float, price: float, available: float) -> float:
         if strategy.kind in ("fixed", "chain"):  # the same stake every time, or a won slip's return rolling on
             wanted_fixed = out.get("chain_stake") or strategy.starting_bet or cfg("strategies.min_stake")
-            stake = float(int(min(wanted_fixed, cap, available)))
+            stake = round_down(min(wanted_fixed, cap, available), cfg("strategies.stake_increment"))
             if stake < wanted_fixed:
                 out["notes"].append(f"stake ₹{wanted_fixed:g} trimmed to ₹{stake:g} "
                                     f"({'the Stake wallet, max stake or a per-bet limit in .env' if real else 'max stake or pot'})")
@@ -612,7 +687,7 @@ async def plan(session: AsyncSession, strategy: Strategy,
         if not ladder:
             return stake_size(strategy.kind, available, p, price, stake_pct=strategy.stake_pct,
                               kelly_fraction=strategy.kelly_fraction, max_stake=cap)
-        stake = float(int(min(wanted, cap, available)))
+        stake = round_down(min(wanted, cap, available), cfg("strategies.stake_increment"))
         if stake < wanted:
             out["notes"].append(f"ladder stake ₹{wanted:g} trimmed to ₹{stake:g} "
                                 f"({'the Stake wallet, max stake or a per-bet limit in .env' if real else 'max stake or pot'})")
@@ -718,20 +793,26 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
 
 
 async def apply_drawdown_stop(session: AsyncSession, strategy: Strategy) -> bool:
+    """Pause the strategy when the pot of its current mode (real or paper, R11) fell drawdown_stop_pct from its
+    peak since the last Resume."""
     bank = await strategy_bankroll(session, strategy)
     if not strategy.paused_reason and bank.drawdown_pct >= strategy.drawdown_stop_pct:
-        strategy.paused_reason = (f"Paused automatically: pot fell {bank.drawdown_pct:.0f}% from its peak "
+        pot = "real-money pot" if strategy.mode in REAL_MODES else "paper pot"
+        strategy.paused_reason = (f"Paused automatically: {pot} fell {bank.drawdown_pct:.0f}% from its peak "
                                   f"(stop at {strategy.drawdown_stop_pct:.0f}%)")
         return True
     return False
 
 
 async def run_cycle(session: AsyncSession, trigger: str = "automation") -> dict[str, Any]:
-    async with CYCLE_LOCK:
+    """One cycle, committed before the lock is released: the next cycle or "Run cycle now" always sees this one's
+    bets, never the state from before them (code review R13)."""
+    async with cycle_lock(session):
         report = await _run_cycle(session)
         from backend.autopilot import record
 
         await record(session, report, trigger)
+        await session.commit()
         return report
 
 
@@ -744,6 +825,7 @@ async def _run_cycle(session: AsyncSession) -> dict[str, Any]:
     strategies = (await session.execute(
         select(Strategy).where(Strategy.archived.is_(False)).order_by(Strategy.id))).scalars().all()
     report: dict[str, Any] = {"settled": settled, "legs": legs, "strategies": {}}
+    twins = same_setups(list(strategies))
     for strategy in strategies:
         # Each strategy in its own savepoint: one that raises (a model that fails to predict, a bad setting) is
         # rolled back and recorded on its own, and every other strategy still runs (code review L1).
@@ -759,6 +841,10 @@ async def _run_cycle(session: AsyncSession) -> dict[str, Any]:
             report["strategies"][name] = {**info, "created": 0, "error": f"{type(exc).__name__}: {exc}"}
             continue
         result.update(info)
+        if strategy.id in twins:
+            result.setdefault("notes", []).append(
+                f"same setup as {', '.join(twins[strategy.id])}: they build the same slips (real money never goes on "
+                "the same outcome twice, but paper results will repeat)")
         if paused_now:
             result["paused"] = strategy.paused_reason
         report["strategies"][name] = result
