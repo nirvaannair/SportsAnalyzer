@@ -47,21 +47,37 @@ def _json(s: Strategy) -> dict[str, Any]:
         "max_bets_per_day", "drawdown_stop_pct", "starting_bet", "pick_by", "archived", "created_at")}
 
 
+STARTERS_MADE = "strategy_starters_made"  # app setting: starter name in settings -> the id of the strategy made from it
+
+
 async def _ensure_defaults(session) -> None:
-    """Add any starter strategy that doesn't exist yet (all off, paper mode)."""
-    existing = set((await session.execute(select(Strategy.name))).scalars())
-    missing = [dict(d) for d in cfg("strategies.starters") if d["name"] not in existing]
-    if not missing:
-        if await ensure_simple_setup(session):
-            await session.commit()
-        return
+    """Make each starter strategy in settings once (all off, paper mode), and remember its id: renaming, archiving or
+    deleting it never brings it back (code review R13). A starter added to the settings later is made once too."""
+    row = await session.get(AppSetting, STARTERS_MADE)
+    made: dict[str, int | None] = dict(row.value) if row is not None and isinstance(row.value, dict) else {}
+    by_name = {name: id_ for id_, name in (await session.execute(select(Strategy.id, Strategy.name))).all()}
+    if row is None and by_name:
+        # Before starters were remembered: every starter that exists by name, or ever existed (there are strategies),
+        # counts as made.
+        made = {d["name"]: by_name.get(d["name"]) for d in cfg("strategies.starters")}
+    missing = [dict(d) for d in cfg("strategies.starters") if d["name"] not in made]
     for d in missing:
         d.setdefault("model", cfg("strategies.default_model"))
-        session.add(Strategy(**{"mode": "paper", "enabled": False, "markets": ["1x2", "ou25", "btts"], "leagues": [],
-                                **cfg("strategies.starter_defaults"), **d}))
-    await session.flush()
-    await ensure_simple_setup(session)
-    await session.commit()
+        if d["name"] in by_name:  # a strategy of that name already exists (made by hand): that is the starter
+            made[d["name"]] = by_name[d["name"]]
+            continue
+        strategy = Strategy(**{"mode": "paper", "enabled": False, "markets": ["1x2", "ou25", "btts"], "leagues": [],
+                               **cfg("strategies.starter_defaults"), **d})
+        session.add(strategy)
+        await session.flush()
+        made[d["name"]] = strategy.id
+    changed = row is None or missing
+    if row is None:
+        session.add(AppSetting(key=STARTERS_MADE, value=made))
+    elif missing:
+        row.value = made
+    if await ensure_simple_setup(session) or changed:
+        await session.commit()
 
 
 @router.get("")
@@ -82,7 +98,8 @@ async def list_strategies(include_archived: bool = False) -> list[dict[str, Any]
             ladder = await ladder_stake(session, s) if s.kind == "compound" else None
             out.append({**_json(s), "next_ladder_stake": ladder, "tracker": await tracker(session, s), "bankroll": {
                 "pot": bank.pot, "available": bank.available, "banked": bank.banked, "open_stakes": bank.open_stakes,
-                "profit": bank.profit, "drawdown_pct": round(bank.drawdown_pct, 1),
+                "profit": bank.profit, "drawdown_pct": round(bank.drawdown_pct, 1), "peak": bank.peak_pot,
+                "pot_mode": "real" if s.mode in ("approve", "auto") else "paper",
                 "roi": round(bank.profit / staked, 4) if staked else None,
             }, "bets": counts})
         return out
@@ -206,8 +223,8 @@ async def update_strategy(strategy_id: int, fields: StrategyFields) -> dict[str,
         was_live = strategy.enabled and not strategy.archived
         for key, value in values.items():
             setattr(strategy, key, value)
-        if fields.resume:
-            strategy.paused_reason = None
+        if fields.resume:  # the pot's peak starts again from here, or the next cycle pauses it again (R11)
+            strategy.paused_reason, strategy.peak_reset_at = None, datetime.now(UTC)
         if was_live and (not strategy.enabled or strategy.archived):
             # Real bets still waiting to go out are cancelled with it; nothing it queued goes out later (R7).
             from backend.execution.reconcile import cancel_queued_orders

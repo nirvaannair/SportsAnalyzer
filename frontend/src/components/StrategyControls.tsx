@@ -109,6 +109,9 @@ function SimpleSetup({ s, onSave }: { s: StrategyRow; onSave: (body: Partial<Str
         onSave={(v) => onSave({ starting_bet: v })} />
       <NumberField label="Slips per day" value={s.max_bets_per_day} step={1} hint="At most this many slips a day; each uses different matches. A new one can be made every 15 minutes."
         onSave={(v) => onSave({ max_bets_per_day: v })} />
+      <NumberField label="Pause after a drop of" value={s.drawdown_stop_pct} step={5} suffix="%"
+        hint={`The strategy pauses when its ${s.mode === 'paper' ? 'paper' : 'real-money'} pot falls this far below its highest point (real money and paper keep separate pots). 100 = only when the whole pot is gone. Resume starts the count again from the pot at that moment.`}
+        onSave={(v) => { if (v > 0 && v <= 100) onSave({ drawdown_stop_pct: v }) }} />
     </div>
   )
 }

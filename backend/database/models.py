@@ -872,6 +872,7 @@ class Strategy(Base):
     mode: Mapped[str] = mapped_column(String(16), nullable=False, server_default="paper")
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     paused_reason: Mapped[str | None] = mapped_column(String(200))
+    peak_reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # Resume: the peak counts from here
     model: Mapped[str] = mapped_column(String(32), nullable=False, server_default="blend")
     bankroll_start: Mapped[float] = mapped_column(Float, nullable=False)
     reinvest_pct: Mapped[float] = mapped_column(Float, nullable=False, server_default="100")

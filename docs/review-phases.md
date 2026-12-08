@@ -18,7 +18,7 @@ API-Football Pro, and tidy-up. Phase 8 is the code review's dashboard items, don
 |---|---|---|---|
 | 1 | Keep the loop running and the money rules on | L1, L2, M1, R2, R12, P1 | **Done** (2026-12-08) |
 | 2a | Real money can't be lost or doubled | R1, R6, R7, R8 | **Done** (2026-12-08) |
-| 2b | The rest of the real-money path | R3, R4, R5, R9, R10, R11, the money items of R13 | To do |
+| 2b | The rest of the real-money path | R3, R4, R5, R9, R10, R11, the money items of R13 | **Done** (2026-12-08) |
 | 3 | Only the dashboard can drive the API | S1–S7 | To do |
 | 4 | Settlement and self-healing need no person | L3–L11, D1, D3, D4, D5, D7 | To do |
 | 5 | The code review's model findings | M2, M4–M12 | To do |
@@ -39,6 +39,23 @@ those against the model review's own wording, then follows its "Recommended orde
 | 11 | Uncertainty on every model comparison, used in decisions | ML 9 (stored per-match losses, intervals on the Models page), ML 3, ML 5, ML 7 | To do |
 | 12 | Ensemble and neural net | ML 6, ML 7 (ensemble from the global variants) | To do |
 | 13 | Smaller items | ML 13, ML 14, ML 16, the review's "smaller notes" | To do |
+
+## Phase 2b: the rest of the real-money path (done 2026-12-08)
+
+Tests: `tests/test_review_phase2b.py`. Helper **v0.1.10** (loads by itself from v0.1.9). Migration
+`a4c6e8f0b2d4` (`strategies.peak_reset_at`).
+
+| Finding | What changed | Where |
+|---|---|---|
+| **R3** nothing checked the price at placement | Each order stores its lowest allowed total price (`min_price` = price when made × (1 − `strategies.real.max_price_drop`), 5%). Right before it goes out, the legs' current Stake prices are multiplied and compared with it; a strategy's slip must also still pass its value rule and the "only very sure" rule at the new price. Stake's own price for the placed bet (`potentialMultiplier`, else the legs' odds) is kept as `placed_price` and becomes the slip's price, also for an unknown order matched later. | `price_floor`, `price_problem`, `placed_multiplier`, `record_placed_price` in `backend/execution/reconcile.py`; `LegCheck` in `bettable.py`; `next_order`, `order_result` in `routes_stake.py` |
+| **R4** the owner's last manual bet options were copied into every bet | `oddsChange`, `stakeShieldEnabled` and `betType` are pinned in `[stake.bet_options]` and set wherever the learned request has them. | `pin_bet_options` in `stake_requests.py` |
+| **R5** any learned mutation with "bet" in its name could become the bet request | Only the mutation named `stake.bet_operation` (`BetSlipFooter_SportBet`, and its `#multi` copy) is the bet request. | `is_bet_mutation` in `stake_requests.py` |
+| **R9** a cash-out rolled its payout onto the next slip | A slip with `stake_result = "cashout"` ends its chain. | `_unrolled_wins` in `engine.py` |
+| **R10** different strategies bet the same slips | A real slip never uses a Stake outcome another strategy already has real money on in an open slip (`strategies.real.max_strategies_per_outcome`, 1); the Bet slips funnel counts these as "Real money already on it from another strategy". Switched-on strategies with the same setup get a note in each cycle's report. | `real_outcomes_elsewhere`, `same_setups` in `engine.py`; `RULE_LABELS` in `backend/slips.py` |
+| **R11** pots mixed paper and real money; the drawdown stop was effectively off | Each strategy has a real-money pot and a paper pot, each from its starting bankroll and counting only its own slips; a slip is sized from its own mode's pot and the stop looks at the current mode's pot. Resume resets the peak (`peak_reset_at`). The strategy card has a "Pause after a drop of" box (the default stays 100%, the owner's choice). | `strategy_bankroll`, `apply_drawdown_stop` in `engine.py`; `bankroll(peak_from=)` in `core.py`; `update_strategy`; `StrategyControls.tsx` |
+| **R13** smaller money-path items | Cycle committed inside the lock, plus a Postgres advisory lock (`cycle_lock`). Health strip flags orders "sent" with no answer and shows why a held order waits. An order approved by hand waits through a suspended market, a stale price or a price drop until kick-off (auto orders are blocked as before). `.env` limits that are `nan`, `inf` or negative block real bets. Chain and ladder stakes round down to `strategies.stake_increment` (₹0.01; Stake's own list has stakes like ₹6.99). The daily slip count skips voided slips and starts at midnight in `app.day_timezone` (India), as does the daily real-bet count. A real slip whose Stake result never appears rolls on by our result after `strategies.real.stake_result_fallback_days` (3), with a note. The helper runs only on stake.com, takes orders only after reading the wallet (a logged-out tab can't take and fail one), sends the owner's Stake user id (bet lists under another user are ignored), and an abandoned tick can't free a newer one. Cash-outs go before bets. The manual test list shows only fixtures linked to our matches. 1X2 is mapped by name only (exact, or one name inside the other on one side only; never the list position: on the stored prices this mapped 0 to the wrong side and left 11 of 927 unmapped). Starter strategies are made once and remembered by id. | `engine.py`, `logstore.py`, `guardrails.py` (`day_start`), `core.round_down`, `stake_parse._selection`, `parse_sport_bets`, `routes_strategies._ensure_defaults`, `extension/content.js` |
+
+Not done (the review notes it as the owner's choice only): a daily real-money ceiling in `.env`.
 
 ## Phase 2a: real money can't be lost or doubled (done 2026-12-08)
 

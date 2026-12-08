@@ -10,6 +10,7 @@ banked (locked away). A losing stake comes out of the pot. 100% = full compoundi
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -38,11 +39,15 @@ class Bankroll:
 
 
 def bankroll(start: float, reinvest_pct: float, settled_profits: Iterable[float],
-             open_stakes: Iterable[float] = ()) -> Bankroll:
-    """Replay settled profits in order (oldest first)."""
+             open_stakes: Iterable[float] = (), peak_from: int = 0) -> Bankroll:
+    """Replay settled profits in order (oldest first). The peak counts from the `peak_from`-th profit on (Resume
+    resets it to the pot at that point), so the drawdown stop measures only what was lost since."""
     share = min(max(reinvest_pct, 0.0), 100.0) / 100.0
+    profits = list(settled_profits)
     pot, banked, peak, total = start, 0.0, start, 0.0
-    for p in settled_profits:
+    for i, p in enumerate(profits):
+        if i == peak_from:
+            peak = pot
         total += p
         if p > 0:
             pot += p * share
@@ -50,6 +55,8 @@ def bankroll(start: float, reinvest_pct: float, settled_profits: Iterable[float]
         else:
             pot += p
         peak = max(peak, pot)
+    if peak_from >= len(profits):
+        peak = pot
     return Bankroll(pot=round(pot, 2), banked=round(banked, 2), open_stakes=round(sum(open_stakes), 2),
                     peak_pot=round(peak, 2), profit=round(total, 2))
 
@@ -59,6 +66,15 @@ def kelly_fraction_full(p: float, price: float) -> float:
     if price <= 1:
         return 0.0
     return max(0.0, (p * price - 1) / (price - 1))
+
+
+def round_down(amount: float, step: float) -> float:
+    """`amount` rounded down to a whole number of `step`s (Stake's stake increment), never up: a stake never goes
+    above what the pot, the wallet or a limit allows."""
+    if step <= 0:
+        return amount
+    decimals = max(0, -math.floor(math.log10(step)))
+    return round(math.floor(amount / step + 1e-9) * step, decimals)
 
 
 def stake_size(kind: str, available: float, p: float, price: float, *, stake_pct: float,

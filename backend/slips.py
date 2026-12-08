@@ -160,7 +160,8 @@ def _rule_text(code: str, c: Candidate, s: Strategy, leg_edge: float) -> str:
 
 # Selection funnel: rules in the order they are counted (a selection failing several counts at the first).
 RULE_ORDER = ("market", "no_value", "correction", "band", "price", "agree", "outcome")
-RULE_LABELS = {"used": "Already bet by this strategy", "unpriced": "No usable price",
+RULE_LABELS = {"used": "Already bet by this strategy",
+               "taken": "Real money already on it from another strategy", "unpriced": "No usable price",
                "market": "Market not used by this strategy", "no_value": "No value by the model's chance",
                "correction": "Value removed by the pick correction", "band": "Chance outside the strategy's band",
                "price": "Odds outside the strategy's range", "agree": "The other models disagree",
@@ -351,7 +352,7 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
     for row in trace:
         fate[row["stage"] if row["stage"] != "priced" else (first_rule(row, leg_edge) or "candidate")] += 1
     selections = [{"key": "total", "label": "Selections with a model chance", "count": len(trace)}]
-    selections += [{"key": k, "label": RULE_LABELS[k], "count": -fate[k]} for k in ("used", "unpriced", *RULE_ORDER)]
+    selections += [{"key": k, "label": RULE_LABELS[k], "count": -fate[k]} for k in ("used", "taken", "unpriced", *RULE_ORDER)]
     selections.append({"key": "candidates", "label": "Pass every rule", "count": fate["candidate"]})
     if sure and not sure["blocked"]:
         selections.append({"key": "not_sure", "label": RULE_LABELS["not_sure"], "count": -len(not_sure)})

@@ -41,6 +41,7 @@ from backend.execution.guardrails import (
     GuardrailError,
     Limits,
     check_dispatch,
+    day_start,
 )
 from backend.execution.orders import (
     bet_operation,
@@ -49,8 +50,14 @@ from backend.execution.orders import (
     create_stake_order,
 )
 from backend.execution.reconcile import (
+    APPROVED_BY_HAND,
+    AUTO_APPROVED,
+    HELD_PREFIX,
     classify_answer,
     dispatch_problem,
+    placed_multiplier,
+    price_problem,
+    record_placed_price,
     reopen_voided_slip,
     sweep_unanswered,
 )
@@ -106,10 +113,14 @@ async def _exposure(session: AsyncSession) -> Exposure:
     """Every order ever handed to Stake counts, whatever its result: if unsure, assume it was spent."""
     spent = (await session.execute(select(func.coalesce(func.sum(StakeOrder.amount), 0.0))
                                    .where(StakeOrder.sent_at.is_not(None)))).scalar_one()
-    today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     bets_today = (await session.execute(select(func.count()).select_from(StakeOrder).where(
-        StakeOrder.sent_at >= today))).scalar_one()
+        StakeOrder.sent_at >= day_start()))).scalar_one()
     return Exposure(spent_total=float(spent), bets_today=int(bets_today))
+
+
+async def _owner_id(session: AsyncSession) -> str | None:
+    """Your Stake user id, as the helper last read it with your balance (None until a helper from 0.1.10)."""
+    return (await _get(session, "stake_helper", {}) or {}).get("user_id")
 
 
 def _order_json(o: StakeOrder) -> dict[str, Any]:
@@ -171,15 +182,19 @@ async def settings(body: SettingsBody) -> dict[str, Any]:
 
 @router.get("/outcomes")
 async def outcomes(q: str = "", main_markets: bool = True, limit: int = 120,
-                   include_started: bool = False) -> list[dict[str, Any]]:
+                   include_started: bool = False, linked_only: bool = True) -> list[dict[str, Any]]:
     """Outcomes seen on Stake, for matches in our leagues first (1X2 / totals / BTTS by default).
-    Matches that have kicked off are left out unless include_started (their prices can't be bet)."""
+    Matches that have kicked off are left out unless include_started (their prices can't be bet), and so are
+    fixtures not linked to one of our matches unless linked_only is off: a bet on one is always blocked before it
+    is sent (code review R13)."""
     async with AsyncSessionFactory() as session:
         query = (select(StakeOutcome, StakeFixture)
                  .join(StakeFixture, StakeFixture.id == StakeOutcome.stake_fixture_id, isouter=True)
                  .order_by(StakeFixture.league_code.is_(None), StakeFixture.start_time, StakeOutcome.market_code,
                            StakeOutcome.specifiers, StakeOutcome.id)
                  .limit(limit))
+        if linked_only:
+            query = query.where(StakeFixture.match_id.is_not(None))
         if not include_started:
             query = query.where((StakeFixture.start_time.is_(None)) | (StakeFixture.start_time > func.now()))
         if main_markets:
@@ -249,7 +264,8 @@ async def _transition(order_id: int, allowed: tuple[str, ...], new_status: str, 
 
 @router.post("/orders/{order_id}/approve")
 async def approve(order_id: int) -> dict[str, Any]:
-    return await _transition(order_id, ("pending_approval",), "approved", approved_at=datetime.now(UTC))
+    return await _transition(order_id, ("pending_approval",), "approved", approved_at=datetime.now(UTC),
+                             status_detail=APPROVED_BY_HAND)
 
 
 @router.post("/orders/{order_id}/reject")
@@ -267,6 +283,7 @@ class Heartbeat(BaseModel):
     token_source: str | None = None
     error: str | None = None
     hook: dict[str, int] | None = None  # in-page listener counters (diagnostics only)
+    user_id: str | None = None  # your Stake user id: only bet lists under it are yours (code review R13)
 
 
 def helper_latest_version() -> str | None:
@@ -330,7 +347,7 @@ async def heartbeat(body: Heartbeat) -> dict[str, Any]:
         await _put(session, "stake_helper", {
             "last_seen": now, "version": body.version, "host": body.host,
             "balances": balances, "balances_at": balances_at, "token_source": body.token_source,
-            "error": body.error, "hook": body.hook,
+            "error": body.error, "hook": body.hook, "user_id": body.user_id or before.get("user_id"),
         })
         learn = bool(await _get(session, "stake_learn_mode", False))
         enabled = bool(await _get(session, "stake_execution_enabled", False))
@@ -494,7 +511,7 @@ async def captured(body: Captured) -> dict[str, Any]:
             fixtures, outcomes = parse_payload(data)
             await store_parsed(session, fixtures, outcomes)
             outcomes_seen += len(outcomes)
-            bets = parse_sport_bets(data)
+            bets = parse_sport_bets(data, await _owner_id(session))
             if bets:
                 await _store_stake_bets(session, bets)
                 if response.get("operationName"):  # remember it: the helper re-runs it
@@ -509,66 +526,80 @@ async def captured(body: Captured) -> dict[str, Any]:
 
 @router.post("/helper/next")
 async def next_order() -> dict[str, Any]:
-    """Hand the oldest approved order to the helper, if every guardrail still allows it."""
+    """Hand the next approved order to the helper, if every guardrail still allows it.
+
+    Cash-outs go first: they only take money off the table and don't wait for Execution (code review R13). Each bet
+    is then checked again: its strategy and the approval threshold (R7), every leg on Stake, and its price (R3). An
+    order the owner approved by hand waits through problems that can clear up before kick-off (a suspended market, a
+    price that fell); everything else that fails is blocked, and its slip is voided at the next settle."""
+    from backend.execution.bettable import order_problems
+
     limits = Limits.from_env()
     async with AsyncSessionFactory() as session:
         # An order "sent" but never answered becomes "unknown" (never re-sent: it may have gone through; R1).
         await sweep_unanswered(session)
         # skip_locked: an order a cancel or an expiry is changing right now is left alone, not waited for (R6)
-        order = (await session.execute(select(StakeOrder).where(StakeOrder.status == "approved")
-                                       .order_by(StakeOrder.approved_at).limit(1)
-                                       .with_for_update(skip_locked=True))).scalar_one_or_none()
-        if order is None:
-            await session.commit()
-            return {"order": None}
+        queue = (await session.execute(select(StakeOrder).where(StakeOrder.status == "approved")
+                                       .order_by(StakeOrder.kind != "cashout", StakeOrder.approved_at)
+                                       .with_for_update(skip_locked=True))).scalars().all()
         enabled = bool(await _get(session, "stake_execution_enabled", False))
-        if order.kind == "cashout":
-            # Your own click; it only takes money off the table, so it doesn't wait for Execution.
-            # The helper presses Stake's own Cashout button: Stake's exact value, Stake's own flow.
-            order.status, order.sent_at = "sent", datetime.now(UTC)
+        reason = None
+        for order in queue:
+            if order.kind == "cashout":
+                # Your own click. The helper presses Stake's own Cashout button: Stake's exact value, Stake's own flow.
+                order.status, order.sent_at = "sent", datetime.now(UTC)
+                await session.commit()
+                preview = order.request_preview or {}
+                return {"order": {"id": order.id, "kind": "cashout", "description": order.description,
+                                  "iid": preview.get("iid"), "bet_id": preview.get("bet_id"),
+                                  "estimate": preview.get("estimate")}}
+            if not enabled:
+                reason = "Execution is off"
+                break  # left approved; they go out once Execution is on
+            op = await bet_operation(session, multi=order.kind == "multi")
+            if op is None:
+                reason = "Bet request not learned yet"
+                continue
+            stop = await dispatch_problem(session, order, limits)  # the strategy or the threshold changed since (R7)
+            if stop is not None:
+                order.status, order.status_detail = stop
+                if order.status == "rejected":
+                    order.finished_at = datetime.now(UTC)
+                else:
+                    order.approved_at = None
+                reason = order.status_detail
+                continue
+            # Every leg right before sending: open on Stake, not kicked off, same fixture; then the price (R3).
+            check = await order_problems(session, list(order.outcome_ids or []) if order.kind == "multi"
+                                         else [order.outcome_id])
+            price = None if check.problems else await price_problem(session, order, check.price)
+            problems = check.problems + ([price] if price else [])
+            if problems:
+                text = "; ".join(problems)
+                if order.status_detail != AUTO_APPROVED and (check.can_clear or not check.problems):
+                    # approved by you: it waits (until kick-off, when settle expires it) rather than being lost
+                    order.status_detail = f"{HELD_PREFIX}{text}"[:500]
+                else:
+                    order.status, order.finished_at = "blocked", datetime.now(UTC)
+                    order.status_detail = f"Not sent: {text}"[:500]
+                reason = text
+                continue
+            try:
+                check_dispatch(order.amount, order.currency, limits, await _exposure(session), enabled)
+                outcome = order.outcome_ids if order.kind == "multi" else order.outcome_id
+                request = build_bet_request(op.operation_name.replace(MULTI_SUFFIX, ""), op.query,
+                                            op.sample_variables, outcome, order.amount, order.currency,
+                                            identifier_seed=order_seed(order))
+            except (GuardrailError, TemplateError) as exc:
+                order.status, order.status_detail, order.finished_at = "blocked", str(exc), datetime.now(UTC)
+                reason = str(exc)
+                continue
+            order.status, order.sent_at, order.request_preview = "sent", datetime.now(UTC), request["variables"]
             await session.commit()
-            preview = order.request_preview or {}
-            return {"order": {"id": order.id, "kind": "cashout", "description": order.description,
-                              "iid": preview.get("iid"), "bet_id": preview.get("bet_id"),
-                              "estimate": preview.get("estimate")}}
-
-        op = await bet_operation(session, multi=order.kind == "multi")
-        if op is None or not enabled:
-            await session.commit()  # leave it approved; it goes out once both are true
-            return {"order": None, "reason": "Execution is off" if not enabled else "Bet request not learned yet"}
-        stop = await dispatch_problem(session, order, limits)  # the strategy or the threshold changed since (R7)
-        if stop is not None:
-            order.status, order.status_detail = stop
-            if order.status == "rejected":
-                order.finished_at = datetime.now(UTC)
-            else:
-                order.approved_at = None
-            await session.commit()
-            return {"order": None, "reason": order.status_detail}
-        from backend.execution.bettable import order_problems
-
-        # Re-check every leg right before sending: still open on Stake, fresh price, not kicked off, same fixture.
-        problems = await order_problems(session, list(order.outcome_ids or []) if order.kind == "multi"
-                                        else [order.outcome_id])
-        if problems:
-            order.status, order.finished_at = "blocked", datetime.now(UTC)
-            order.status_detail = ("Not sent: " + "; ".join(problems))[:500]
-            await session.commit()  # the strategy bet is voided at the next settle
-            return {"order": None, "reason": order.status_detail}
-        try:
-            check_dispatch(order.amount, order.currency, limits, await _exposure(session), enabled)
-            outcome = order.outcome_ids if order.kind == "multi" else order.outcome_id
-            request = build_bet_request(op.operation_name.replace(MULTI_SUFFIX, ""), op.query, op.sample_variables,
-                                        outcome, order.amount, order.currency, identifier_seed=order_seed(order))
-        except (GuardrailError, TemplateError) as exc:
-            order.status, order.status_detail, order.finished_at = "blocked", str(exc), datetime.now(UTC)
-            await session.commit()
-            return {"order": None, "reason": str(exc)}
-
-        order.status, order.sent_at, order.request_preview = "sent", datetime.now(UTC), request["variables"]
+            return {"order": {"id": order.id, "description": order.description, "amount": order.amount,
+                              "currency": order.currency, "min_price": order.min_price, "request": request}}
         await session.commit()
-        return {"order": {"id": order.id, "description": order.description, "amount": order.amount,
-                          "currency": order.currency, "min_price": order.min_price, "request": request}}
+        return {"order": None, **({"reason": reason} if reason else {})}
 
 
 class OrderResult(BaseModel):
@@ -613,6 +644,7 @@ async def order_result(order_id: int, body: OrderResult) -> dict[str, Any]:
             was = order.status
             order.status, order.stake_bet_id, order.finished_at = "placed", bet_id, now
             order.status_detail = message if was == "sent" else f"Placed (Stake's answer came late; was {was})"
+            await record_placed_price(session, order, placed_multiplier(body.response))
             if was == "failed":  # given up on, but Stake did take it: its slip is real money again
                 await reopen_voided_slip(session, order)
         elif state == "failed":
@@ -646,10 +678,10 @@ async def helper_bets(body: BetList) -> dict[str, Any]:
     Settled); this stores the result. Results per bet and per leg are read from it by
     backend/bet_results.py at the next cycle."""
     data = _scrub(body.data or {})
-    bets = parse_sport_bets(data)
     listed = active_bet_list(data)
     closed = 0
     async with AsyncSessionFactory() as session:
+        bets = parse_sport_bets(data, await _owner_id(session))
         await _store_stake_bets(session, bets)
         if listed is None:  # not the Active list: the Settled one was read
             await _put(session, "stake_settled_list_at", datetime.now(UTC).isoformat())

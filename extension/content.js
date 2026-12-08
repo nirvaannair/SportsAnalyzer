@@ -3,7 +3,7 @@
 // learned, and, ONLY if execution is switched on in the dashboard, asks for the next bet
 // you approved and places it from this tab, using this tab's own logged-in session.
 
-const VERSION = '0.1.9';
+const VERSION = '0.1.10';
 const MARK = '__sportsanalyzer__';
 const POLL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 30000; // a request that hangs (e.g. the app restarting) is given up after this
@@ -13,6 +13,8 @@ const BALANCES = `query UserBalances { user { id balances { available { amount c
 let learnMode = false;
 let busy = false;
 let busySince = 0;
+let tickToken = 0; // each tick's own number: an abandoned tick finishing late never frees a newer tick's turn
+let ownerId = null; // your Stake user id, from the balance read: only bet lists under this user are yours
 let captured = { operations: [], responses: [] };
 let hookStats = null; // what the in-page listener has noticed (counts only)
 let lastBetList = 0; // when your Stake bets were last refreshed
@@ -89,7 +91,10 @@ async function balances() {
   const data = await graphql({ operationName: 'UserBalances', query: BALANCES, variables: {} });
   if (data.errors) throw new Error(data.errors.map((e) => e.message).join('; '));
   const out = { available: {}, vault: {} };
-  for (const entry of (data.data && data.data.user && data.data.user.balances) || []) {
+  const user = data.data && data.data.user;
+  if (!user) throw new Error('not logged in to Stake in this tab');
+  if (user.id) ownerId = String(user.id);
+  for (const entry of user.balances || []) {
     for (const kind of ['available', 'vault']) {
       const item = entry[kind];
       if (item && item.currency) out[kind][item.currency.toLowerCase()] = Number(item.amount || 0);
@@ -224,6 +229,7 @@ async function placeNext() {
 
 async function tick() {
   if (busy && Date.now() - busySince < WATCHDOG_MS) return;
+  const token = ++tickToken;
   busy = true;
   busySince = Date.now();
   try {
@@ -237,7 +243,8 @@ async function tick() {
     const { source } = await accessToken();
     const beat = await send({
       type: 'heartbeat',
-      payload: { version: VERSION, host: location.host, balances: bal, token_source: source, error, hook: hookStats },
+      payload: { version: VERSION, host: location.host, balances: bal, token_source: source, error, hook: hookStats,
+                 user_id: ownerId },
     });
     if (!beat || !beat.ok) return;
     // A newer helper on disk: reload into it now, before any bet starts, so a reload never cuts a bet short (R8).
@@ -283,9 +290,12 @@ async function tick() {
     // Bets you approved, and cash-outs you clicked (cash-outs don't need Execution to be on). Answers the app hasn't
     // received yet go first; no new order is taken while one is still undelivered.
     if (await deliverResults()) return;
+    // Orders only from a tab that is logged in and read your wallet just now: a logged-out tab, or another Stake
+    // site's tab, must not take an approved order and fail it (code review R13).
+    if (bal === null) return;
     await placeNext();
   } finally {
-    busy = false;
+    if (token === tickToken) busy = false; // only the newest tick frees the helper (R13)
   }
 }
 

@@ -82,8 +82,10 @@ def test_build_bet_request_swaps_only_bet_fields() -> None:
     body = build_bet_request("SportBet", "mutation SportBet { x }", SAMPLE, "new-outcome", 1.0, "inr")
     v = body["variables"]
     assert v["outcomeIds"] == ["new-outcome"] and v["amount"] == 1.0 and v["currency"] == "inr"
-    assert v["identifier"] != "abc123" and v["oddsChange"] == "none" and v["betType"] == "sports"
-    assert SAMPLE["outcomeIds"] == ["old-outcome"]  # template not mutated
+    assert v["identifier"] != "abc123" and v["betType"] == "sports"
+    # The options in stake.bet_options are pinned, whatever the bet placed by hand used (code review R4).
+    assert v["oddsChange"] == cfg("stake.bet_options")["oddsChange"]
+    assert SAMPLE["outcomeIds"] == ["old-outcome"] and SAMPLE["oddsChange"] == "none"  # template not mutated
 
 
 def test_build_refuses_unrecognised_template() -> None:
@@ -92,12 +94,14 @@ def test_build_refuses_unrecognised_template() -> None:
 
 
 def test_bet_mutation_detection() -> None:
-    assert is_bet_mutation("SportBet", "mutation")
-    assert not is_bet_mutation("SportBet", "query")
+    name = cfg("stake.bet_operation")
+    assert is_bet_mutation(name, "mutation")
+    assert not is_bet_mutation(name, "query")
     assert not is_bet_mutation("UserBalances", "query")
-    # Cash-out requests mention "Bet" but must never be used to place a bet.
+    # Cash-out requests mention "Bet" but must never be used to place a bet; nor may any other "bet" mutation (R5).
     assert not is_bet_mutation("SportBetPreview_CashoutSportBet", "mutation")
-    assert is_bet_mutation("BetSlipFooter_SportBet", "mutation")
+    assert not is_bet_mutation("SportBet", "mutation")
+    assert not is_bet_mutation("CasinoBet", "mutation")
 
 
 def test_active_bet_list_only_from_own_list() -> None:
