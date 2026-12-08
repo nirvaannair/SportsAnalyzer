@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.settings import cfg
 from backend.database.models import OddsQuote
+from backend.database.sql import any_of
 
 SOURCE = "odds_api"
 MARKET_SELECTIONS = {"1x2": ("home", "draw", "away"), "ou25": ("over", "under"), "btts": ("yes", "no")}
@@ -52,7 +53,7 @@ async def reference(session: AsyncSession, match_ids: list[int], closing: bool =
     rows = (await session.execute(
         select(OddsQuote.match_id, OddsQuote.market, OddsQuote.selection, OddsQuote.bookmaker, OddsQuote.price,
                OddsQuote.captured_at)
-        .where(OddsQuote.source == SOURCE, OddsQuote.match_id.in_(match_ids), OddsQuote.is_closing.is_(closing))
+        .where(OddsQuote.source == SOURCE, any_of(OddsQuote.match_id, match_ids), OddsQuote.is_closing.is_(closing))
     )).all()
     books: dict[tuple[int, str], dict[str, dict[str, float]]] = {}
     when: dict[tuple[int, str, str], datetime] = {}

@@ -580,7 +580,9 @@ def ensemble(parts: list[pd.DataFrame]) -> pd.DataFrame:
         common &= set(p["match_id"])
     aligned = [p[p["match_id"].isin(common)].set_index("match_id").sort_index()[list(OUTPUT_COLUMNS)]
                for p in parts]
-    mean = sum(aligned) / len(aligned)
+    # float64: XGBoost and torch give float32, and pandas refuses float64 values written into float32 columns
+    # later (the pattern corrector's live step, code review M1)
+    mean = sum(a.astype("float64") for a in aligned) / len(aligned)
     return mean.reset_index()
 
 

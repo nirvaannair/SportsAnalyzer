@@ -57,7 +57,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-05, health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-08, code review phase 1: loop keeps running + money rules stay on; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -147,6 +147,40 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **One log for the whole app** (owner, 2026-12-04/05: find what went wrong without asking anyone): every event from every process in the `log_events` table; Logs page with filters and a health strip; **salog** (Rust) in a normal terminal window, opened by start-up and by the Logs page | ✅ (2026-12-05) | `backend/core/eventlog.py`, `logstore.py`, `backend/api/routes_logs.py`, `frontend/src/pages/Logs.tsx`, `tools/salog/`, `salog.ps1`, `[logs]` |
 | **Settings re-read safely**: a running process keeps its last good settings when `config/settings.toml` is missing or half-written for a moment (git pull, editor save); training run #8 crashed on that on 2026-12-04 | ✅ | `settings()` in `backend/core/settings.py`, `tests/test_self_healing.py` |
 | **Stake helper updates itself** (v0.1.8, 2026-12-05): every heartbeat answer carries the version in `extension/manifest.json`; an older helper reloads the extension (Chrome re-reads the unpacked folder, which is `SportsAnalyzer\extension`) and then its Stake tab, once per version per `stake.helper_update_retry_minutes`. The Stake page says when a newer helper is waiting. Helpers before 0.1.8 can't do this: **reload once by hand** (`chrome://extensions` → SportsAnalyzer Stake Helper → reload, or restart Chrome) | ✅ | `selfUpdate` in `extension/content.js`, `helper_latest_version` in `backend/api/routes_stake.py`, `[stake]` helper_* settings, `tests/test_helper_self_update.py` |
+
+### Working through the 2026-12-06 reviews (started 2026-12-08)
+Two in-depth reviews were written on 2026-12-06: `docs/code-review-2026-12-06.md` (code, security, data, platform)
+and `docs/ml-model-review.md` (the models). They are the owner's reference documents: **never edit them** (on the
+owner's laptop they sit untracked in the main checkout's `docs/`). The plan and progress live in
+**`docs/review-phases.md`**: eight phases, one PR each, in the code review's "Fix first" order. A new chat should
+read that file, take the next phase marked "To do", and update its table when done.
+
+**Phase 1 (done 2026-12-08): the loop keeps running and the money rules stay on.**
+- **L1:** the fixtures/predictions refresh and the strategies step can no longer stop a cycle: results, retrain,
+  forward test, patterns, edge reality and the scraper always run. A failed refresh waits
+  `automation.refresh_retry_minutes` (15), doubling per failure in a row, at most `refresh_hours`; each strategy runs
+  in its own savepoint, so one that raises is rolled back, logged and shown on Autopilot ("Failed this cycle, the
+  other strategies still ran"), and the rest still bet. The start-up wait is `automation.startup_delay_seconds`.
+- **L2:** id lists that grow with history (every back-test match, every bet) go to Postgres as **one array
+  parameter** (`backend/database/sql.py`: `any_of`, `none_of`), so retraining and the edge reality check can't hit
+  asyncpg's 32,767-parameter limit (it was about 740 matches away). Use these helpers for any new query over a list
+  that grows.
+- **M1:** pattern run #4's `Invalid value … for dtype 'float32'` is fixed (`ensemble()` returns float64;
+  `patterns.with_corrected` widens the columns), so an **adopted corrector now really changes live predictions**; a
+  failure in the live step no longer marks a finished pattern run failed. README open problem 2 below is fixed.
+- **R2:** the heartbeat keeps the **last good wallet reading** with its time (`balances_at`). Real slips **wait**
+  (note on the strategy) when there is no reading or it is older than `strategies.sure_mode.max_wallet_age_minutes`
+  (30), instead of going out with no wallet cap. "Only very sure" compares **available + stakes of open real bets**
+  (`wallet_reading`, `open_real_stakes` in `backend/strategies/engine.py`) with ₹5,000, so a slip in play no longer
+  switches it off.
+- **R12:** the slip search's window grows by at least `strategies.simple.min_window_step` and stops after
+  `max_window_rounds`; `max_over_target = 0` used to hang every cycle.
+- **P1:** `cfg()` checks the settings files at most every `app.settings_recheck_seconds` (1 s): 135,000 calls (one
+  Bet slips request) went from about 19.5 s to 0.07 s. A Settings page save still applies at once. This is the main
+  cause of README open problem 1 below (slow Bet slips, API stalls); sharing predictions across strategies is still
+  to do (phase 7, P2).
+- Tests: `tests/test_review_phase1.py` (one group per finding, including a check that the old `IN` query really
+  fails on Postgres with 40,000 ids).
 
 ### Health check (2026-12-05): every page, every API route, every error
 Done before closing all old Claude sessions so the next one starts clean. **Sessions:** all 14 other sessions had

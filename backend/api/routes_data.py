@@ -22,6 +22,7 @@ from backend.database.models import (
     Season,
     Team,
 )
+from backend.database.sql import any_of
 from backend.identity.mappings import MappingStatus, ResolutionMethod
 
 router = APIRouter(prefix="/api")
@@ -36,7 +37,7 @@ async def _predictions_for(session, match_ids: list[int], model: str) -> dict[in
     rows = (await session.execute(
         select(Prediction, ModelRun.kind)
         .join(ModelRun, ModelRun.id == Prediction.run_id)
-        .where(Prediction.match_id.in_(match_ids), ModelRun.model == model)
+        .where(any_of(Prediction.match_id, match_ids), ModelRun.model == model)
     )).all()
     out: dict[int, dict[str, Any]] = {}
     for prediction, kind in sorted(rows, key=lambda r: r[1] == "live"):  # live overwrites backtest

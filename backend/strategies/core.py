@@ -270,8 +270,9 @@ def best_chance_multi(candidates: Iterable[Candidate], target_odds: float, *, ma
     odds) is not required: the owner wants the likeliest slip for the odds they asked for. None when nothing fits.
 
     With a set number of matches (min_legs == max_legs, the owner's "N matches, total odds at least T"): if no slip of
-    exactly N matches lands in that window, the cap is raised by `max_over` at a time until one does (or no N-match
-    slip on offer can reach the target), so "at least" holds even when N matches can't land close to T.
+    exactly N matches lands in that window, the cap is raised by `max_over` at a time (at least
+    strategies.simple.min_window_step, for at most strategies.simple.max_window_rounds rounds) until one does (or no
+    N-match slip on offer can reach the target), so "at least" holds even when N matches can't land close to T.
     """
     import math
 
@@ -287,8 +288,11 @@ def best_chance_multi(candidates: Iterable[Candidate], target_odds: float, *, ma
         if len(prices) < min_legs or math.prod(prices) < target_odds:
             return None
         top = math.prod(prices)
-    ceiling = target_odds * (1 + max_over)
-    while True:
+    # The window grows by at least strategies.simple.min_window_step a round and stops after max_window_rounds:
+    # max_over = 0 once made this loop forever while holding the strategy cycle lock (code review R12).
+    step = 1 + max(max_over, cfg("strategies.simple.min_window_step"))
+    ceiling = target_odds * (1 + max(max_over, 0.0))
+    for _ in range(max(1, cfg("strategies.simple.max_window_rounds"))):
         hi = math.log(ceiling)
         best: Multi | None = None
         for (n, _), (_, legs) in _slip_states(candidates, hi, max_legs, price_step).items():
@@ -301,7 +305,8 @@ def best_chance_multi(candidates: Iterable[Candidate], target_odds: float, *, ma
                 best = multi
         if best is not None or ceiling >= top:
             return best
-        ceiling *= 1 + max_over
+        ceiling *= step
+    return None
 
 
 def likeliest_multi(candidates: Iterable[Candidate], legs: int) -> Multi | None:

@@ -312,6 +312,19 @@ async def latest_run(session, finished: bool = True) -> PatternRun | None:
     return (await session.execute(query)).scalar_one_or_none()
 
 
+def with_corrected(raw: pd.DataFrame, fixed: pd.DataFrame, adopted: list[str]) -> pd.DataFrame:
+    """`raw` live predictions with the corrected chances of the adopted markets written in."""
+    live = raw.set_index("match_id")
+    update_cols = [c for m in adopted for c in (("p_home", "p_draw", "p_away") if m == "1x2"
+                                                else ("p_over25",) if m == "ou25" else ("p_btts",))]
+    new = fixed.set_index("match_id")[update_cols].astype("float64")
+    # Model chances can arrive as float32 (XGBoost, torch), and pandas 3 refuses float64 values written into float32
+    # columns: pattern run #4's error, which kept every adopted corrector out of live bets (code review M1).
+    live[update_cols] = live[update_cols].astype("float64")
+    live.loc[new.index, update_cols] = new.to_numpy()
+    return live.reset_index()
+
+
 async def apply_live(preds: dict[str, pd.DataFrame], upcoming: pd.DataFrame) -> dict[str, Any]:
     """Run the betting model's live predictions through the latest corrector: markets whose corrector was
     adopted are replaced in `preds` (in place); every market's would-be effect and the patterns that apply
@@ -351,12 +364,7 @@ async def apply_live(preds: dict[str, pd.DataFrame], upcoming: pd.DataFrame) -> 
             "patterns": matched.get(int(match_id), []),
         }
     if adopted:
-        live = raw.set_index("match_id")
-        update_cols = [c for m in adopted for c in (("p_home", "p_draw", "p_away") if m == "1x2"
-                                                    else ("p_over25",) if m == "ou25" else ("p_btts",))]
-        new = fixed.set_index("match_id")[update_cols]
-        live.loc[new.index, update_cols] = new.to_numpy()
-        preds[model] = live.reset_index()
+        preds[model] = with_corrected(raw, fixed, adopted)
     async with AsyncSessionFactory() as session:
         statement = insert(AppSetting).values(key=LIVE_KEY, value=record)
         await session.execute(statement.on_conflict_do_update(index_elements=["key"],

@@ -302,14 +302,27 @@ def _log_helper_changes(before: dict[str, Any], body: Heartbeat) -> None:
         log.info("Stake helper error cleared (was: %s)", before.get("error"))
 
 
+def kept_balances(before: dict[str, Any], balances: dict[str, Any] | None, now: str) -> tuple[Any, str | None]:
+    """(balances, when they were read) to store. A heartbeat without a balance (a logged-out tab, a token refresh,
+    a Stake hiccup) keeps the last good reading and its time: it must not switch the wallet cap or "only very sure"
+    off (code review R2). Readings from before balances_at existed take the heartbeat time they came with."""
+    if balances:
+        return balances, now
+    kept = before.get("balances")
+    return kept, (before.get("balances_at") or (before.get("last_seen") if kept else None))
+
+
 @router.post("/helper/heartbeat")
 async def heartbeat(body: Heartbeat) -> dict[str, Any]:
     async with AsyncSessionFactory() as session:
-        _log_helper_changes(await _get(session, "stake_helper", {}) or {}, body)
+        before = await _get(session, "stake_helper", {}) or {}
+        _log_helper_changes(before, body)
+        now = datetime.now(UTC).isoformat()
+        balances, balances_at = kept_balances(before, body.balances, now)
         await _put(session, "stake_helper", {
-            "last_seen": datetime.now(UTC).isoformat(), "version": body.version, "host": body.host,
-            "balances": body.balances, "token_source": body.token_source, "error": body.error,
-            "hook": body.hook,
+            "last_seen": now, "version": body.version, "host": body.host,
+            "balances": balances, "balances_at": balances_at, "token_source": body.token_source,
+            "error": body.error, "hook": body.hook,
         })
         learn = bool(await _get(session, "stake_learn_mode", False))
         enabled = bool(await _get(session, "stake_execution_enabled", False))

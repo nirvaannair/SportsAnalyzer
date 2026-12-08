@@ -244,6 +244,17 @@ async def step(name: str, call) -> Any:
     return result
 
 
+def refresh_due(now: datetime, last_refresh: datetime | None, failed_at: datetime | None, failures: int) -> bool:
+    """Is the fixtures + predictions refresh due? Every automation.refresh_hours after the last good one; after
+    failures in a row, again after automation.refresh_retry_minutes, doubling per failure, at most refresh_hours
+    (a source that is down is not retried first thing in every cycle, and never blocks the rest of it)."""
+    every = timedelta(hours=cfg("automation.refresh_hours"))
+    if failures and failed_at is not None:
+        minutes = min(cfg("automation.refresh_retry_minutes") * 2 ** (failures - 1), every.total_seconds() / 60)
+        return now - failed_at >= timedelta(minutes=minutes)
+    return last_refresh is None or now - last_refresh >= every
+
+
 async def prune_logs() -> dict[str, Any]:
     from backend.core.logstore import prune
 
@@ -258,8 +269,10 @@ async def loop() -> None:
 
     state: dict[str, Any] = {"started_at": datetime.now(UTC).isoformat()}
     last_refresh: datetime | None = None
+    refresh_failed_at: datetime | None = None
+    refresh_failures = 0
     last_prune: datetime | None = None
-    await asyncio.sleep(20)  # let the server finish starting
+    await asyncio.sleep(cfg("automation.startup_delay_seconds"))  # let the server finish starting
     log.info("automation loop started", extra={"context": {"step": "loop"}})
     while True:
         now = datetime.now(UTC)
@@ -270,19 +283,31 @@ async def loop() -> None:
                 from backend.patterns import finished_since
 
                 if await finished_since(last_refresh):
-                    last_refresh = None
+                    last_refresh, refresh_failed_at, refresh_failures = None, None, 0
             except Exception:
                 log.exception("pattern run check failed", extra={"component": "patterns"})
-            if last_refresh is None or now - last_refresh >= timedelta(hours=cfg("automation.refresh_hours")):
-                state["last_refresh"] = {"at": now.isoformat(), **(await step("refresh", refresh_fixtures_and_predictions))}
-                last_refresh = now
+            if refresh_due(now, last_refresh, refresh_failed_at, refresh_failures):
+                try:  # a failed refresh (a source down, a model that raises) must not stop settling and betting
+                    state["last_refresh"] = {"at": now.isoformat(),
+                                             **(await step("refresh", refresh_fixtures_and_predictions))}
+                    last_refresh, refresh_failed_at, refresh_failures = now, None, 0
+                    state.pop("last_refresh_error", None)
+                except Exception as exc:
+                    failed.append("refresh")
+                    refresh_failed_at, refresh_failures = now, refresh_failures + 1
+                    state["last_refresh_error"] = {"at": now.isoformat(), "failures": refresh_failures,
+                                                   "error": f"{type(exc).__name__}: {exc}"}
             try:  # scores first, so this cycle's settling sees them
                 results = await step("results", results_cycle)
             except Exception as exc:
                 failed.append("results")
                 results = {"error": f"{type(exc).__name__}: {exc}"}
-            state["last_cycle"] = {"at": datetime.now(UTC).isoformat(), **(await step("strategies", strategy_cycle)),
-                                   "results": results}
+            state["last_cycle"] = {"at": datetime.now(UTC).isoformat(), "results": results}
+            try:  # settling and strategies; a failure here must not skip retraining, the forward test or the scraper
+                state["last_cycle"].update(await step("strategies", strategy_cycle))
+            except Exception as exc:
+                failed.append("strategies")
+                state["last_cycle"]["strategies_error"] = f"{type(exc).__name__}: {exc}"
             try:
                 state["last_cycle"].update(await step("retrain", retrain_cycle))
             except Exception as exc:
