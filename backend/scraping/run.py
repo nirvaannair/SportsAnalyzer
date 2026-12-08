@@ -62,31 +62,27 @@ def launch(run_id: int) -> int:
     return process.pid
 
 
-def stop(run_id: int) -> None:
+def stop(run_id: int, message: str = "Stopped from the dashboard") -> bool:
+    """Stop a queued or running crawl. False when there is no such run or it had already ended (nothing changes:
+    a finished run never becomes "stopped")."""
+    from backend.core.process import kill_run
+
     with engine().connect() as connection:
-        run = connection.execute(select(ScrapeRun.pid, ScrapeRun.status).where(ScrapeRun.id == run_id)).one()
-    if run.pid and run.status in ("queued", "running", "loading"):
-        try:
-            if sys.platform == "win32":
-                subprocess.run(["taskkill", "/PID", str(run.pid), "/T", "/F"], capture_output=True, check=False)
-            else:
-                os.kill(run.pid, 15)
-        except OSError:
-            pass
-    _set(run_id, status="stopped", finished_at=datetime.now(UTC), message="Stopped from the dashboard")
+        run = connection.execute(select(ScrapeRun.pid, ScrapeRun.status, ScrapeRun.started_at)
+                                 .where(ScrapeRun.id == run_id)).one_or_none()
+    if run is None or run.status not in ("queued", "running", "loading"):
+        return False
+    kill_run(run.pid, run.started_at)  # only if it is still the run's own process (code review L4)
+    _set(run_id, status="stopped", finished_at=datetime.now(UTC), message=message)
+    return True
 
 
-def pid_alive(pid: int | None) -> bool:
-    if not pid:
-        return False
-    if sys.platform == "win32":
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True)
-        return str(pid) in out.stdout
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
+def pid_alive(pid: int | None, started_at: datetime | None = None) -> bool:
+    """The run's process is still running (backend/core/process.py: a reused id after a restart doesn't count
+    when the run's own `started_at` is given)."""
+    from backend.core.process import run_alive
+
+    return run_alive(pid, started_at)
 
 
 def _crawl(run_id: int, spider: str, args: dict[str, str]) -> None:

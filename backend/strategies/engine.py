@@ -22,7 +22,7 @@ import asyncio
 import logging
 from collections import Counter
 from contextlib import asynccontextmanager
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import false, func, select
@@ -54,12 +54,10 @@ from backend.strategies.core import (
     ineligible_reasons,
     ladder_next_stake,
     likeliest_multi,
-    multi_result,
     round_down,
     settle_profit,
     stake_size,
     very_sure,
-    won,
 )
 
 log = logging.getLogger("sportsanalyzer.strategies")
@@ -83,24 +81,38 @@ async def cycle_lock(session: AsyncSession):
 # ----------------------------------------------------------------------------- inputs
 
 async def upcoming_predictions(session: AsyncSession, model: str) -> list[dict[str, Any]]:
+    """The model's live chances for matches still to come. "Still to come" is decided by kick-off time, else by the
+    match date in its league's zone (code review L5: the laptop's India date dropped evening matches early).
+
+    p_untempered: the model's own chances before the forward-test temperature (code review L9), which is what the
+    pick correction is fitted on and applied to."""
+    from backend.core.matchtime import earliest_league_today, league_today
+    from backend.forward import run_temperature, untemper_1x2
+
     now = datetime.now(UTC)
+    first_day = earliest_league_today(now)
     rows = (await session.execute(
-        select(Prediction, Match, Competition.code)
+        select(Prediction, Match, Competition.code, ModelRun.params)
         .join(ModelRun, ModelRun.id == Prediction.run_id)
         .join(Match, Match.id == Prediction.match_id)
         .join(Competition, Competition.id == Match.competition_id)
         .where(ModelRun.model == model, ModelRun.kind == "live", Match.status == "scheduled",
-               Match.match_date.between(date.today(), date.today() + timedelta(days=cfg("strategies.lookahead_days"))))
+               Match.match_date.between(first_day, first_day + timedelta(days=cfg("strategies.lookahead_days"))))
     )).all()
     out = []
-    for p, m, league in rows:
+    for p, m, league, params in rows:
         if m.kickoff_at and m.kickoff_at < now + timedelta(minutes=cfg("strategies.min_minutes_before_kickoff")):
             continue
-        out.append({"match_id": m.id, "league": league, "p": {
+        if m.kickoff_at is None and m.match_date < league_today(league, now):
+            continue  # a time-less match from a day that is over where it is played
+        chances = {
             ("1x2", "home"): p.p_home, ("1x2", "draw"): p.p_draw, ("1x2", "away"): p.p_away,
             ("ou25", "over"): p.p_over25, ("ou25", "under"): None if p.p_over25 is None else 1 - p.p_over25,
             ("btts", "yes"): p.p_btts, ("btts", "no"): None if p.p_btts is None else 1 - p.p_btts,
-        }})
+        }
+        home, draw, away = untemper_1x2(p.p_home, p.p_draw, p.p_away, run_temperature(params))
+        out.append({"match_id": m.id, "league": league, "p": chances,
+                    "p_untempered": {**chances, ("1x2", "home"): home, ("1x2", "draw"): draw, ("1x2", "away"): away}})
     return out
 
 
@@ -160,12 +172,16 @@ async def settle(session: AsyncSession) -> int:
     # order "sent" for ever.
     await sweep_unanswered(session)
     await resolve_unknown(session)
+    from backend.core.matchtime import kicked_off
+    from backend.settlement import leg_result, void_reason
+
     open_bets = (await session.execute(
-        select(StrategyBet, Match).join(Match, Match.id == StrategyBet.match_id).where(StrategyBet.status == "open")
+        select(StrategyBet, Match, Competition.code).join(Match, Match.id == StrategyBet.match_id)
+        .join(Competition, Competition.id == Match.competition_id).where(StrategyBet.status == "open")
     )).all()
     settled = 0
     now = datetime.now(UTC)
-    for bet, match in open_bets:
+    for bet, match, code in open_bets:
         order = await session.get(StakeOrder, bet.stake_order_id) if bet.stake_order_id else None
         if order is not None and order.status in ("failed", "blocked", "rejected"):
             bet.status, bet.profit, bet.settled_at = "void", 0.0, now  # the real bet never happened
@@ -173,43 +189,51 @@ async def settle(session: AsyncSession) -> int:
             continue
         if order is not None and order.status in IN_FLIGHT:
             continue  # Stake may have taken it: never settled, voided or rolled on until that is known (R1)
-        kicked_off = match.kickoff_at is not None and match.kickoff_at <= now or match.match_date < date.today()
-        if order is not None and order.status in ("pending_approval", "approved") and kicked_off:
+        # Kick-off from its time, else the match date in its league's zone (code review L5: the laptop's India date
+        # expired evening orders about 1.5 h early). A cancelled match ends a queued order too (code review L3).
+        void_now = void_reason(match, code, now, real=True)
+        if order is not None and order.status in ("pending_approval", "approved") and (
+                void_now or kicked_off(match.kickoff_at, match.match_date, code, now)):
             # Only if it is still queued: the helper may have taken it a moment ago (R6).
+            detail = (f"Void: {void_now}" if void_now else "Expired: the match started before the bet was placed")
             if await set_status_if(session, order, ("pending_approval", "approved"), "rejected", finished_at=now,
-                                   status_detail="Expired: the match started before the bet was placed"):
+                                   status_detail=detail):
                 bet.status, bet.profit, bet.settled_at = "void", 0.0, now
                 settled += 1
             continue
+        real = order is not None  # placed on Stake: only a void status voids it here; Stake decides the rest
         if bet.market == "multi":
-            is_win = await _multi_outcome(session, bet)
-            if is_win is None:
+            outcome = await _multi_outcome(session, bet, now, real)
+            if outcome is None:
                 continue
-            bet.status = "won" if is_win else "lost"
-            bet.profit = settle_profit(bet.stake, bet.price, is_win)
-            bet.settled_at = now
-            settled += 1
-            continue
-        if match.status != "finished" or match.home_goals is None or match.away_goals is None:
-            continue
-        is_win = won(bet.market, bet.selection, match.home_goals, match.away_goals)
-        bet.status = "won" if is_win else "lost"
-        bet.profit = settle_profit(bet.stake, bet.price, is_win)
+            status, price = outcome
+        else:
+            status, price = leg_result(bet.market, bet.selection, match, code, now, real=real), bet.price
+            if status is None:
+                continue
+        bet.status = status
+        bet.profit = 0.0 if status == "void" else settle_profit(bet.stake, price, status == "won")
         bet.settled_at = now
         settled += 1
     await session.flush()
     return settled
 
 
-async def _multi_outcome(session: AsyncSession, bet: StrategyBet) -> bool | None:
-    results = []
+async def _multi_outcome(session: AsyncSession, bet: StrategyBet, now: datetime | None = None,
+                         real: bool = False) -> tuple[str, float] | None:
+    """(status, price) of a multi: a void leg counts at price 1.0, as Stake settles it (code review L3)."""
+    from backend.settlement import leg_result, multi_settlement
+
+    results, prices = [], []
     for leg in bet.legs or []:
-        match = await session.get(Match, leg["match_id"])
-        if match is None or match.status != "finished" or match.home_goals is None or match.away_goals is None:
-            results.append(None)
-        else:
-            results.append(won(leg["market"], leg["selection"], match.home_goals, match.away_goals))
-    return multi_result(results)
+        row = (await session.execute(select(Match, Competition.code).join(
+            Competition, Competition.id == Match.competition_id).where(Match.id == leg["match_id"]))).first()
+        match, code = (row[0], row[1]) if row else (None, None)
+        results.append(leg_result(leg["market"], leg["selection"], match, code, now, real=real))
+        prices.append(leg.get("price"))
+    if not results:
+        return None
+    return multi_settlement(results, prices)
 
 
 async def strategy_bankroll(session: AsyncSession, strategy: Strategy, real: bool | None = None):
@@ -438,7 +462,9 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
     if strategy.pick_by == "chance":
         for name in cfg("strategies.simple.check_models"):
             if name != strategy.model:
-                checks[name] = {row["match_id"]: row["p"] for row in await upcoming_predictions(session, name)}
+                checks[name] = {row["match_id"]: {k: (v, (row.get("p_untempered") or row["p"]).get(k))
+                                                  for k, v in row["p"].items() if v is not None}
+                                for row in await upcoming_predictions(session, name)}
     rejected: Counter = Counter()
     stake_px = await stake_prices(session, ids, real=real, rejected=rejected)
     market_px = {} if real else await market_prices(session, ids)
@@ -481,13 +507,15 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
                 note(pred, market, selection, p, "taken", by=taken[outcome_id])
                 continue
             priced.add(pred["match_id"])
-            chance = fix(strategy.model, market, pred["league"], float(p))
+            p_fit = (pred.get("p_untempered") or pred["p"]).get((market, selection))
+            chance = fix(strategy.model, market, pred["league"], float(p), p_fit)
             views = [chance]
             for name, by_match in checks.items():
                 other = (by_match.get(pred["match_id"]) or {}).get((market, selection))
                 if other is not None:
-                    views.append(fix(name, market, pred["league"], float(other)))
+                    views.append(fix(name, market, pred["league"], *other))
             c = Candidate(pred["match_id"], market, selection, chance, price, source, outcome_id, p_raw=float(p),
+                          p_untempered=None if p_fit is None else float(p_fit),
                           models_low=min(views) if checks else None, models_high=max(views) if checks else None,
                           models_n=len(views) if checks else 0)
             # Multis judge value on the whole slip; each leg only has to be fair value or better.
@@ -731,6 +759,7 @@ async def plan(session: AsyncSession, strategy: Strategy,
 def _leg_json(c: Candidate) -> dict[str, Any]:
     return {"match_id": c.match_id, "market": c.market, "selection": c.selection, "p": round(c.p, 4),
             "p_raw": round(c.p if c.p_raw is None else c.p_raw, 4),
+            "p_untempered": None if c.p_untempered is None else round(c.p_untempered, 4),
             "price": c.price, "outcome_id": c.outcome_id, "price_source": c.price_source}
 
 

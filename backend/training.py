@@ -97,18 +97,24 @@ def launch(run_id: int) -> int:
     return process.pid
 
 
-def stop(run_id: int) -> None:
+def stop(run_id: int, message: str = "Stopped from the dashboard") -> bool | None:
+    """Stop a queued or running run (code review L11). None = no such run; False = it had already ended, so
+    nothing changes (a finished run is never marked "stopped"). The process is killed only if it is still the
+    run's own (code review L4)."""
+    from backend.core.process import kill_run
+
     with engine().connect() as connection:
-        run = connection.execute(select(TrainingRun.pid, TrainingRun.status).where(TrainingRun.id == run_id)).one()
-    if run.pid and run.status in ACTIVE:
-        try:
-            if sys.platform == "win32":
-                subprocess.run(["taskkill", "/PID", str(run.pid), "/T", "/F"], capture_output=True, check=False)
-            else:
-                os.kill(run.pid, 15)
-        except OSError:
-            pass
-    _set(run_id, status="stopped", finished_at=datetime.now(UTC), message="Stopped from the dashboard")
+        run = connection.execute(select(TrainingRun.pid, TrainingRun.status, TrainingRun.started_at)
+                                 .where(TrainingRun.id == run_id)).one_or_none()
+    if run is None:
+        return None
+    if run.status not in ACTIVE:
+        return False
+    kill_run(run.pid, run.started_at)
+    with engine().begin() as connection:
+        connection.execute(update(TrainingRun).where(TrainingRun.id == run_id, TrainingRun.status.in_(ACTIVE))
+                           .values(status="stopped", finished_at=datetime.now(UTC), message=message))
+    return True
 
 
 class _Reporter:
@@ -379,7 +385,35 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
         results["patterns"] = await _patterns(run_id, all_feats, live_ensemble, upcoming_rows(all_feats, pd.Timestamp(as_of)),
                                               report)
         await store("ml_ensemble", "live", live_ensemble["ml_ensemble"], {"members": models})
+    results["statistical"] = await _statistical_backtests(first_test_season, report)
     return results
+
+
+async def _statistical_backtests(first_test_season: int, report: Any) -> dict[str, Any]:
+    """Refresh the Elo, Dixon-Coles and blend back-tests with every training run (code review L11: only the CLI ran
+    them, so they had been stale since 2026-11-25). Starts at the first match of the first test season, the same
+    seasons the ML models are tested on. Never fails the training run."""
+    if not cfg("training.refresh_statistical_backtests"):
+        return {"status": "off"}
+    from sqlalchemy import func
+
+    from backend.database.engine import AsyncSessionFactory
+    from backend.database.models import Match, Season
+    from backend.pipeline import backtest_and_store
+
+    try:
+        report.stage("statistical", "backtest", "Refreshing the Elo, Dixon-Coles and blend back-tests")
+        async with AsyncSessionFactory() as session:
+            start = (await session.execute(select(func.min(Match.match_date)).join(Season, Season.id == Match.season_id)
+                                           .where(Season.start_year == first_test_season))).scalar_one()
+            if start is None:
+                return {"status": f"no matches in season {first_test_season}"}
+            summary = await backtest_and_store(session, start, lambda m: report.stage("statistical", "backtest", m))
+            await session.commit()
+        return {"start": str(start), **{m: {"n": s["n"], "logloss_1x2": s["1x2"]["logloss"]} for m, s in summary.items()}}
+    except Exception as exc:
+        log.exception("refreshing the statistical back-tests failed", extra={"component": "training"})
+        return {"error": f"{type(exc).__name__}: {exc}"}
 
 
 async def _patterns(run_id: int, all_feats: pd.DataFrame, live: dict[str, pd.DataFrame], upcoming: pd.DataFrame,
@@ -421,8 +455,15 @@ def execute(run_id: int) -> None:
     with engine().connect() as connection:
         run = connection.execute(select(TrainingRun.models, TrainingRun.args).where(TrainingRun.id == run_id)).one()
     gpu = gpu_name()
-    _set(run_id, status="running", started_at=datetime.now(UTC), pid=os.getpid(),
-         device=f"GPU: {gpu}" if gpu else "CPU (no CUDA GPU found)")
+    # Claim the run only while it is still queued: one the loop already gave up on (failed) or the owner stopped
+    # is left alone, so it can't run next to its replacement (code review L11).
+    with engine().begin() as connection:
+        claimed = connection.execute(update(TrainingRun).where(TrainingRun.id == run_id, TrainingRun.status == "queued")
+                                     .values(status="running", started_at=datetime.now(UTC), pid=os.getpid(),
+                                             device=f"GPU: {gpu}" if gpu else "CPU (no CUDA GPU found)")).rowcount
+    if not claimed:
+        log.warning("training run #%s is no longer queued; not starting it", run_id)
+        return
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     try:
@@ -444,7 +485,9 @@ async def _run_async(run_id: int, models: list[str], first: int, groups: dict[st
     from backend.database.engine import dispose_database_engine
 
     try:
-        return await _train(run_id, models, first, date.today(), groups, auto)
+        from backend.core.matchtime import earliest_league_today
+
+        return await _train(run_id, models, first, earliest_league_today(), groups, auto)
     finally:
         await dispose_database_engine()
 

@@ -97,6 +97,7 @@ class RunStatsExtension:
             "http_errors": {k.split("/")[-1]: v for k, v in raw.items()
                             if k.startswith("downloader/response_status_count/") and not k.endswith("/200")},
             "finish_reason": reason,
+            "beat_at": datetime.now(UTC).isoformat(),  # heartbeat: the automation loop stops a crawl that goes quiet
         }
         with engine().begin() as connection:
             connection.execute(update(ScrapeRun).where(ScrapeRun.id == self.run_id)

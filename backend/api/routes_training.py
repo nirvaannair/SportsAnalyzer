@@ -124,5 +124,7 @@ async def start(body: StartTraining) -> dict[str, Any]:
 
 @router.post("/runs/{run_id}/stop")
 async def stop(run_id: int) -> dict[str, Any]:
-    await asyncio.to_thread(training.stop, run_id)
-    return {"ok": True}
+    stopped = await asyncio.to_thread(training.stop, run_id)
+    if stopped is None:
+        raise HTTPException(404, "No such training run")
+    return {"ok": True, "stopped": stopped}  # False: it had already ended, so it keeps its status

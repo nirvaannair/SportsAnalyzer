@@ -57,7 +57,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-08, code review phases 1, 2a, 2b, 3 + 8: only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-08, code review phases 1, 2a, 2b, 3, 4 + 8: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -182,6 +182,38 @@ should read that file, take the next phase marked "To do" (Part A before Part B)
   to do (phase 7, P2).
 - Tests: `tests/test_review_phase1.py` (one group per finding, including a check that the old `IN` query really
   fails on Postgres with 40,000 ids).
+
+**Phase 4 (done 2026-12-08): settlement and self-healing need no person** (details in `docs/review-phases.md`).
+- **L3:** cancelled, abandoned and awarded matches (each source's words in `results.void_statuses`) make every pick
+  on them **void**, as Stake does: a single returns its stake, a void leg counts at price 1.0 in a multi. A
+  postponed match stays scheduled and is void if not played within `results.postponed_void_hours` (48); with no
+  result at all after `results.no_result_void_hours` (168) paper slips, mock bets and legs are void. Real slips are
+  voided here only by a void status (Stake decides the rest); a queued order on a void match is rejected. Code:
+  `backend/settlement.py`.
+- **L4:** a run counts as alive only if its process id belongs to a process created **before** the run started, so
+  an id reused after a restart is never "alive" and Stop never kills an unrelated program (`backend/core/process.py`).
+  Training runs past `training.max_hours`, and crawls past `scraper.max_hours` or silent for
+  `scraper.heartbeat_stale_minutes`, are stopped and failed by the loop. Training Stop: 404 for an unknown run;
+  finished runs keep their status.
+- **L5:** "today" and "has it kicked off" use the kick-off time, else the league's own time zone
+  (`backend/core/matchtime.py`): evening matches no longer expire about 1.5 h early on India time.
+- **L6:** every automation step has a timeout (`automation.step_timeout_minutes`), every query a Postgres
+  `statement_timeout` (`database.*`), and the automation and collector loops restart by themselves after an error.
+- **L7/L8:** each result source runs on its own (one failing no longer stops the others); a match moved onto a date
+  that already has its row is **merged** into it. A score football-data.co.uk corrects is logged (`score_changes`
+  setting) and everything decided on the old score (paper slips, legs, forward test) is decided again.
+- **L9:** the pick correction is fitted on and applied to the model's **untempered** chance (`bet_legs.p_untempered`),
+  and the forward test undoes the temperature each run was stored with. **L10:** failed pattern runs back off.
+- **L11:** 90-minute scores only (API-Football `score.fulltime`, football-data.org `regularTime`, Stake `aet`/`ap`
+  never final); one live run per model; the forward snapshot writes only what changed; leg sync looks only at recent
+  rows; the `results` setting is merged, not overwritten; the pick correction's check uses time-ordered folds; every
+  training run refreshes the Elo, Dixon-Coles and blend back-tests.
+- **D1/D7:** the collector never gives up: network errors, 429 and 5xx retry with a growing wait, failed tasks and
+  "unavailable" current-season or refresh tasks are queued again by themselves; the Data sources card keeps showing
+  "N failed". **D3:** a good answer and its quota count are saved before parsing; a parse failure is parsed again
+  later from the stored answer, never fetched again. **D4:** API-Football's per-minute limit is a short wait, not a
+  paused day. **D5:** only one process runs each background loop (Postgres advisory lock); a second copy waits.
+- Database: migration `c8e0a2b4d6f8` (`start.ps1` runs it). Tests: `tests/test_review_phase4.py`.
 
 **Phase 3 (done 2026-12-08): only the dashboard can drive the API** (details in `docs/review-phases.md`).
 - **S1/S5:** the API answers only requests addressed to this computer (`app.allowed_hosts`) and refuses anything a

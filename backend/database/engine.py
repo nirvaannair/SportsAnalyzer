@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from backend.core.config import get_settings
+from backend.core.settings import cfg
 
 
 def create_database_engine() -> AsyncEngine:
@@ -35,6 +36,10 @@ def create_database_engine() -> AsyncEngine:
         pool_timeout=database.pool_timeout_seconds,
         pool_recycle=database.pool_recycle_seconds,
         pool_pre_ping=True,
+        # No statement or lock wait may hang a loop for ever (code review L6): Postgres cancels a statement after
+        # database.statement_timeout_seconds, and asyncpg gives up on an answer after command_timeout_seconds.
+        connect_args={"command_timeout": cfg("database.command_timeout_seconds"),
+                      "server_settings": {"statement_timeout": str(int(cfg("database.statement_timeout_seconds") * 1000))}},
     )
 
 

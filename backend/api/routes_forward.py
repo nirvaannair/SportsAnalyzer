@@ -67,11 +67,12 @@ async def summary() -> dict[str, Any]:
     window = cfg("forward.rolling_window")
     models = []
     for model, group in preds.groupby("model") if not preds.empty else []:
-        settled = group[group["settled_at"].notna()].sort_values("kickoff_at")
+        # A void match (cancelled, never played) has no result to score (code review L3).
+        settled = group[group["settled_at"].notna() & (group["outcome"] != "void")].sort_values("kickoff_at")
         mb = bets.merge(group[["id", "kickoff_at"]], left_on="prediction_id", right_on="id") if not bets.empty else bets
         rules = {}
         for rule, rb in (mb.groupby("rule") if not mb.empty else []):
-            done = rb[rb["status"] != "open"]
+            done = rb[rb["status"].isin(["won", "lost"])]
             priced = done[done["profit"].notna()]
             series = priced.sort_values("kickoff_at")
             rules[rule] = {

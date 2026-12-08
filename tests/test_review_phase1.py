@@ -103,7 +103,7 @@ async def test_a_failing_refresh_or_strategies_step_does_not_stop_the_cycle(monk
     monkeypatch.setattr(automation.asyncio, "sleep", sleep)
 
     with pytest.raises(_StopLoop):
-        await automation.loop()
+        await automation.cycles()  # the loop's body (loop() adds the single-copy lock and restarts, phase 4)
 
     assert sleeps[0] == cfg("automation.startup_delay_seconds")
     # Both cycles reached every later step, although refresh and strategies failed.

@@ -158,7 +158,10 @@ async def reparse_stored(session: AsyncSession) -> dict[str, int]:
 
 async def apply_results(session: AsyncSession, today: date | None = None) -> dict[str, int]:
     """Final scores from the newest API-Football fixture list per league and season (refreshed hourly for
-    the current season) -> our matches, through the fixture mappings. Only fills missing scores."""
+    the current season) -> our matches, through the fixture mappings. Only fills missing scores.
+
+    The 90-minute score (`score.fulltime`), not `goals`: after extra time `goals` holds the score after 120 minutes,
+    and every market here is settled on 90 minutes (code review L11)."""
     from backend.results import apply_result
 
     today = today or datetime.now(UTC).date()
@@ -170,10 +173,17 @@ async def apply_results(session: AsyncSession, today: date | None = None) -> dic
             WHERE provider_name = 'api_football' AND endpoint = 'fixtures' AND request_parameters ? 'league'
               AND status IN ('stored', 'success')
             ORDER BY request_parameters, received_at DESC)
-        SELECT item->'fixture'->>'id', (item->'goals'->>'home')::int, (item->'goals'->>'away')::int
+        SELECT item->'fixture'->>'id',
+               COALESCE((item->'score'->'fulltime'->>'home')::int,
+                        CASE WHEN item->'fixture'->'status'->>'short' = ANY(:regular)
+                             THEN (item->'goals'->>'home')::int END),
+               COALESCE((item->'score'->'fulltime'->>'away')::int,
+                        CASE WHEN item->'fixture'->'status'->>'short' = ANY(:regular)
+                             THEN (item->'goals'->>'away')::int END)
         FROM newest, jsonb_array_elements(COALESCE(payload->'response', '[]'::jsonb)) item
         WHERE item->'fixture'->'status'->>'short' = ANY(:finished) AND item->'fixture'->>'date' >= :since
-    """), {"finished": finished, "since": since})).all()
+    """), {"finished": finished, "since": since,
+           "regular": list(cfg("collector.providers.api_football.statuses_regular_time"))})).all()
     if not rows:
         return {}
     matches = dict((await session.execute(
@@ -188,6 +198,35 @@ async def apply_results(session: AsyncSession, today: date | None = None) -> dic
             outcome = "no_match" if match_id is None else "no_score"
         else:
             outcome = await apply_result(session, int(match_id), home_goals, away_goals, "api-football")
+        counts[outcome] = counts.get(outcome, 0) + 1
+    await session.flush()
+    return counts
+
+
+async def apply_statuses(session: AsyncSession, today: date | None = None) -> dict[str, int]:
+    """Cancelled, abandoned, awarded and postponed fixtures in the newest API-Football lists -> their match's status
+    (backend/settlement.py, code review L3: these statuses sat in the stored answers and were never read)."""
+    from backend.settlement import apply_status
+
+    today = today or datetime.now(UTC).date()
+    since = (today - timedelta(days=cfg("results.days_back"))).isoformat()
+    words = [*cfg("results.void_statuses").get("api_football", []),
+             *cfg("results.postponed_statuses").get("api_football", [])]
+    rows = (await session.execute(text("""
+        WITH newest AS (
+            SELECT DISTINCT ON (request_parameters) payload FROM raw_provider_observations
+            WHERE provider_name = 'api_football' AND endpoint = 'fixtures' AND request_parameters ? 'league'
+              AND status IN ('stored', 'success')
+            ORDER BY request_parameters, received_at DESC)
+        SELECT m.canonical_id, item->'fixture'->'status'->>'short'
+        FROM newest, jsonb_array_elements(COALESCE(payload->'response', '[]'::jsonb)) item
+        JOIN provider_entity_mappings m ON m.provider_name = 'api_football' AND m.entity_type = 'match'
+         AND m.provider_entity_id = item->'fixture'->>'id' AND m.canonical_id IS NOT NULL
+        WHERE item->'fixture'->'status'->>'short' = ANY(:words) AND item->'fixture'->>'date' >= :since
+    """), {"words": words, "since": since})).all()
+    counts: dict[str, int] = {}
+    for match_id, status in rows:
+        outcome = await apply_status(session, int(match_id), "api_football", status)
         counts[outcome] = counts.get(outcome, 0) + 1
     await session.flush()
     return counts
@@ -228,14 +267,28 @@ async def apply_kickoffs(session: AsyncSession, today: date | None = None) -> di
                ProviderEntityMapping.provider_entity_id.in_(list(kickoffs)), Match.status == "scheduled"))).all()
     zones = {lg["code"]: ZoneInfo(lg["timezone"]) for lg in cfg("leagues")}
     tolerance = timedelta(minutes=settings["kickoff_change_minutes"])
-    counts = {"moved": 0, "unchanged": 0}
+    counts = {"moved": 0, "unchanged": 0, "merged": 0}
     for fixture_id, match, code in targets:
         new = kickoffs[fixture_id].astimezone(UTC)
         if not moved_kickoff(match.kickoff_at, new, tolerance):
             counts["unchanged"] += 1
             continue
+        day = new.astimezone(zones.get(code, UTC)).date()
+        other = None if day == match.match_date else (await session.execute(select(Match).where(
+            Match.home_team_id == match.home_team_id, Match.away_team_id == match.away_team_id,
+            Match.match_date == day, Match.id != match.id))).scalar_one_or_none()
+        if other is not None:
+            # The same fixture already has a row on the new date (another source listed it there): merge the two
+            # instead of moving this one onto it, which broke uq_matches_teams_date and stopped every result
+            # source behind it (code review L7).
+            from backend.settlement import merge_match
+
+            await merge_match(session, match.id, other.id)
+            other.kickoff_at = new
+            counts["merged"] += 1
+            continue
         match.kickoff_at = new
-        match.match_date = new.astimezone(zones.get(code, UTC)).date()
+        match.match_date = day
         counts["moved"] += 1
     await session.flush()
     return counts

@@ -92,7 +92,7 @@ async def start() -> dict[str, Any]:
     async with AsyncSessionFactory() as session:
         current = await patterns.latest_run(session, finished=False)
         if current is not None and current.status in patterns.ACTIVE:
-            if current.status == "queued" or await asyncio.to_thread(pid_alive, current.pid):
+            if current.status == "queued" or await asyncio.to_thread(pid_alive, current.pid, current.started_at):
                 raise HTTPException(409, f"Pattern run #{current.id} is still running.")
             current.status, current.finished_at = "failed", datetime.now(UTC)
             await session.commit()

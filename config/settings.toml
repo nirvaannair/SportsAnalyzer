@@ -190,6 +190,24 @@ odds_api = "soccer_france_ligue_two"          # The Odds API sport key (prices o
 timezone = "Europe/London"
 
 # ---------------------------------------------------------------------------------------------
+# The background loops (automation, collector): one copy across processes, restarted if they stop
+# (backend/core/supervisor.py; code review D5 and L6).
+# ---------------------------------------------------------------------------------------------
+[background]
+loop_lock_retry_seconds = 60    # a second API process waits this long between tries to take over a loop
+loop_restart_seconds = 30       # a loop that stopped by an error starts again this much later
+
+# Training, pattern and scraper runs: is a run's process still the one we started? (backend/core/process.py, L4)
+[runs]
+pid_clock_slack_seconds = 5     # the process must be created before the run's own start time, give or take this
+kill_timeout_seconds = 30       # how long stopping a run's process may take
+
+# Database connections of the API and its loops (code review L6: no statement may hang a loop for ever).
+[database]
+statement_timeout_seconds = 600 # Postgres cancels a statement (or a lock wait) after this long
+command_timeout_seconds = 660   # the driver gives up on an answer after this long
+
+# ---------------------------------------------------------------------------------------------
 # Background jobs inside the API server
 # ---------------------------------------------------------------------------------------------
 [automation]
@@ -197,6 +215,10 @@ cycle_minutes = 15          # settle bets, run strategies, keep the scraper goin
 refresh_hours = 6           # refresh fixtures and re-predict upcoming matches
 refresh_retry_minutes = 15  # after a failed refresh, try again this much later, doubling per failure in a row (at most refresh_hours)
 startup_delay_seconds = 20  # wait after the API starts before the first cycle
+min_cycle_minutes = 1       # cycle_minutes is never taken below this (0 used to make a tight loop)
+# A step that takes longer than this many minutes is stopped and recorded as failed, and the cycle goes on (code
+# review L6: a hung source or database lock wait used to freeze the loop with nothing logged).
+step_timeout_minutes = { default = 30, refresh = 90, results = 45, retrain = 10, patterns = 10, scraper = 20 }
 
 # ---------------------------------------------------------------------------------------------
 # Final scores (backend/results.py): fast sources first so bets and mock bets settle within hours.
@@ -211,10 +233,24 @@ stake_operation = "FixturePage_SlugFixture"   # Stake's own fixture-page request
 stake_after_minutes = 130       # ask Stake for a score this long after kickoff
 stake_every_minutes = 10        # how often the helper is handed a batch of score requests
 stake_batch = 10                # fixtures per batch
-stake_final_match_statuses = ["ended", "aet", "ap", "PostMatch"]   # seen from Stake: "PostMatch" with fixture status "ended"
+stake_final_match_statuses = ["ended", "PostMatch"]   # seen from Stake: "PostMatch" with fixture status "ended" (case ignored)
+# After extra time / penalties Stake's score isn't the 90-minute score the markets settle on: other sources give it.
+stake_extra_time_statuses = ["aet", "ap"]
 stake_final_fixture_statuses = ["ended", "closed"]
 fdorg_final_statuses = ["FINISHED"]   # football-data.org match status words that mean a final score
 fdorg_date_tolerance_days = 1   # a football-data.org match counts as ours within this many days (UTC vs local dates)
+fdorg_regular_durations = ["REGULAR"]   # football-data.org durations whose fullTime is the 90-minute score (else regularTime)
+# Matches that will never be played as listed (code review L3), per source (case ignored). A void match voids every
+# pick on it, as Stake does (a multi pays on its other legs, a void leg counts at price 1.0).
+void_statuses = { api_football = ["CANC", "ABD", "AWD", "WO"], football_data_org = ["CANCELLED", "AWARDED"], espn = ["STATUS_CANCELED", "STATUS_ABANDONED", "STATUS_FORFEIT"] }
+# Postponed: the match may be moved to a new date, so it stays scheduled; void if not played within
+# postponed_void_hours of its kick-off.
+postponed_statuses = { api_football = ["PST", "SUSP", "INT"], football_data_org = ["POSTPONED", "SUSPENDED"], espn = ["STATUS_POSTPONED", "STATUS_SUSPENDED", "STATUS_DELAYED"] }
+postponed_void_hours = 48
+# No result from any source this long after kick-off: void for paper slips, mock bets and legs. Real (Stake) slips
+# wait for Stake, which decides what it pays.
+no_result_void_hours = 168
+score_changes_kept = 200        # corrected scores (football-data.co.uk changing one we had) kept for the record
 
 # ---------------------------------------------------------------------------------------------
 # ESPN scraper (Scrapy)
@@ -230,6 +266,10 @@ form_default_days = 14          # Scraper page: a new run's date range starts th
 recent_days_back = 10
 recent_days_ahead = 14
 load_every_minutes = 15         # load lineups this often while a long crawl runs
+# A crawl still running after this many hours, or with no heartbeat (its live counters, written every few seconds)
+# for heartbeat_stale_minutes, is stopped and marked failed so the next one can start (code review L4).
+max_hours = { default = 3, espn_matches = 72 }
+heartbeat_stale_minutes = 30
 download_delay_seconds = 2.0    # gap between requests to one site
 retry_times = 3
 retry_codes = [500, 502, 504, 522, 524, 408]      # retried straight away (429/503 wait instead, below)
@@ -1254,7 +1294,19 @@ ignore = ["match retour", "retour en tete", "de retour en tete", "retour gagnant
 # API collector (Data sources page)
 # ---------------------------------------------------------------------------------------------
 [collector]
-max_attempts = 3
+max_attempts = 3                # tries for an answer that comes back as an error the provider won't fix by waiting
+# Network errors, 429 and 5xx answers are never given up: the task waits retry_backoff_minutes, doubling per try,
+# at most retry_backoff_max_hours (code review D1).
+retry_backoff_minutes = 2
+retry_backoff_max_hours = 6
+failed_retry_hours = 24         # a task that failed is queued again this long after (refresh kinds: after their interval)
+# A refresh kind or a current-season task the provider refuses (403 / 404 / not in the plan) is tried again after
+# this many days: a new season the provider hadn't created yet, or a plan bought again (code review D7).
+unavailable_retry_days = 7
+# API-Football answers with these words (case ignored) mean the per-minute limit: a short wait, not the day's quota
+# (code review D4).
+rate_limit_words = ["ratelimit", "per minute"]
+reparse_batch = 50              # stored answers whose parsing failed, parsed again per re-plan (never fetched again)
 followup_priority = 50          # per-match requests run after league-level ones
 retry_after_seconds = 60        # back-off after "too many requests"
 insert_batch = 2000             # queue rows written per database statement (Postgres allows ~32k values each)
@@ -1304,6 +1356,7 @@ statuses_finished = ["FT", "AET", "PEN"]
 # Upcoming matches whose kick-off API-Football's current fixture lists may move (TV picks, cup ties): ours is
 # updated when it differs by more than kickoff_change_minutes, so Stake's price isn't refused for a stale time.
 statuses_upcoming = ["NS"]
+statuses_regular_time = ["FT"]  # finished in 90 minutes: `goals` may stand in for a missing score.fulltime
 kickoff_change_minutes = 5
 # Back-fill (everything except the refresh_days kinds) stops this many requests short of the daily budget,
 # so the current season's fixture lists and injury lists can still be refreshed later in the day.
@@ -1451,6 +1504,9 @@ retrain_after_new_details = 200 # ... or once the newest seasons' API-Football m
 # started again after this many minutes, doubling after each failure in a row (capped at retrain_every_days).
 retry_after_failed_minutes = 30
 queued_timeout_minutes = 30     # a run still queued (never started) after this long is marked failed and retried
+max_hours = 12                  # a run still running after this long is hung: stopped, marked failed and retried
+# Every training run also refreshes the Elo, Dixon-Coles and blend back-tests (Models page), from the first test season.
+refresh_statistical_backtests = true
 # Extra input groups you can switch on per training run (Training page). Off = blanked, as if never seen.
 [training.feature_groups.players]
 default = false
@@ -1914,6 +1970,7 @@ max_goals = 10
 
 [ingestion]
 fdcuk_request_gap_seconds = 1.5
+fdcuk_compare_batch = 2000      # matches compared per query when looking for corrected scores (code review L8)
 
 # ---------------------------------------------------------------------------------------------
 # Match analysis window (click a match): side-by-side comparison of the two teams.
@@ -2274,6 +2331,8 @@ calibration_min_matches = 200   # settled matches before a model's learned corre
 temperature_bounds = [0.6, 1.8] # how far the correction may soften (>1) or sharpen (<1) a model
 rolling_window = 100            # matches in the rolling accuracy line on the Forward test page
 min_bets_for_roi = 200          # below this many priced mock bets the page marks an ROI as too early to trust
+insert_batch = 2000             # mock bets written per database statement
+compare_digits = 6              # a prediction counts as changed only when a chance or price differs at this many decimals
 
 # ---------------------------------------------------------------------------------------------
 # Every leg of every bet, with its own result (backend/bet_results.py, table bet_legs)
@@ -2294,6 +2353,7 @@ stake_bet_settled = ["settled", "settledManual"]
 stake_bet_cashout = ["cashout"]
 stake_bet_void = ["cancelled", "canceled", "void", "refunded"]
 profit_tolerance = 0.01         # ₹: a slip's profit is corrected to Stake's payout when it differs by more
+reconcile_days = 30             # real slips Stake settled longer ago than this are no longer re-read each cycle
 # Results page: price and chance ranges for "where is the model wrong".
 price_bands = [1.0, 1.5, 2.0, 3.0, 5.0, 10.0, 1000.0]
 prob_bands = [0.0, 0.2, 0.35, 0.5, 0.65, 1.0]
@@ -2320,7 +2380,6 @@ child_sd_slope = 0.15
 league_sd = 0.2                 # league offsets: where picks do better or worse (shrunk towards 0)
 p_clip = [0.01, 0.99]           # chances are kept inside this range on the logit scale
 cv_folds = 5                    # cross-validated check: matches split into this many groups
-cv_seed = 7
 
 # ---------------------------------------------------------------------------------------------
 # Edge reality check (backend/evaluation/edge_reality.py, Live analysis page)
@@ -2363,7 +2422,8 @@ eval_seasons = 3                # the corrector is tested walk-forward on this m
 eval_min_matches = 500          # a season needs this many matches to be one of them
 remine_every_days = 1           # re-mine at least this often ...
 remine_after_new_results = 50   # ... or once this many forward-test matches have settled since the last run
-stale_hours = 6                 # a run still "running" after this long is marked failed
+stale_hours = 6                 # a run still "running" after this long is stopped and marked failed
+retry_after_failed_minutes = 30 # after failed runs in a row, wait this long before the next, doubling (at most remine_every_days)
 proposal_groups = ["context"]   # input groups the training only tests when a confirmed pattern points to them
 history_runs = 30               # runs shown on the Patterns page
 # Corrector: eta_k = s*log p_k + c_k + sum of pattern weights; priors keep it at "no change" without evidence.

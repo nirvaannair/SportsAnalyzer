@@ -139,10 +139,10 @@ async def summary(session: AsyncSession, now: datetime | None = None) -> dict[st
             problems.append({"level": "error", "what": step["step"],
                              "detail": f"Last {step['step']} step failed: {step['last_error']}"})
     for table, label, alive in RUN_TABLES:
-        rows = (await session.execute(text(f"SELECT id, pid, status FROM {table} WHERE status = ANY(:alive)"),
+        rows = (await session.execute(text(f"SELECT id, pid, status, started_at FROM {table} WHERE status = ANY(:alive)"),
                                       {"alive": list(alive)})).all()
         for row in rows:
-            if not await asyncio.to_thread(pid_alive, row.pid):
+            if not await asyncio.to_thread(pid_alive, row.pid, row.started_at):
                 problems.append({"level": "error", "what": table.removesuffix("s"), "run_id": row.id,
                                  "detail": f"{label} #{row.id} is marked {row.status} but its process "
                                            f"(pid {row.pid}) is gone."})

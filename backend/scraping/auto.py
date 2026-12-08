@@ -145,6 +145,24 @@ def _span(delta: timedelta) -> str:
     return f"{minutes} min" if minutes < 120 else f"{minutes // 60} h"
 
 
+def hung(run: ScrapeRun, now: datetime | None = None) -> str | None:
+    """Why a running crawl counts as hung, or None: longer than scraper.max_hours for its spider, or no heartbeat
+    (the live counters, written every few seconds while it crawls) for scraper.heartbeat_stale_minutes."""
+    if run.status not in ("running", "loading") or run.started_at is None:
+        return None
+    now = now or datetime.now(UTC)
+    limits = cfg("scraper.max_hours")
+    hours = float(limits.get(run.spider, limits["default"]))
+    if now - run.started_at > timedelta(hours=hours):
+        return f"Still {run.status} after {hours:g} h; stopped by the automation loop."
+    stale = timedelta(minutes=cfg("scraper.heartbeat_stale_minutes"))
+    beat = (run.stats or {}).get("beat_at")
+    last = datetime.fromisoformat(beat) if beat else run.started_at
+    if run.status == "running" and now - last > stale:
+        return f"No sign of life for {stale.total_seconds() / 60:g} min while crawling; stopped by the automation loop."
+    return None
+
+
 async def cycle(session: AsyncSession, today: date | None = None) -> dict[str, Any]:
     today = today or date.today()
     auto = await get_auto(session)
@@ -153,9 +171,14 @@ async def cycle(session: AsyncSession, today: date | None = None) -> dict[str, A
 
     runs = (await session.execute(select(ScrapeRun).order_by(ScrapeRun.id.desc()).limit(200))).scalars().all()
     for run in runs:  # a process that died without reporting back
-        if run.status in ACTIVE and not await asyncio.to_thread(runner.pid_alive, run.pid):
+        if run.status in ACTIVE and not await asyncio.to_thread(runner.pid_alive, run.pid, run.started_at):
             run.status, run.finished_at = "failed", datetime.now(UTC)
             run.message = run.message or "The scraper process ended unexpectedly (see log)."
+        elif (problem := hung(run)) is not None:  # code review L4: a hung crawl no longer blocks the next one
+            from backend.core.process import kill_run
+
+            await asyncio.to_thread(kill_run, run.pid, run.started_at)
+            run.status, run.finished_at, run.message = "failed", datetime.now(UTC), problem
     report: dict[str, Any] = {}
     # News is quick (10 requests) and runs alongside the match scraper, once an hour.
     for spider in cfg("news.spiders"):

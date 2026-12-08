@@ -49,7 +49,11 @@ def parse_matches(payload: Any) -> list[dict[str, Any]]:
     matches = payload.get("matches") if isinstance(payload, dict) else None
     for m in matches or []:
         home, away = m.get("homeTeam") or {}, m.get("awayTeam") or {}
-        full = (m.get("score") or {}).get("fullTime") or {}
+        score = m.get("score") or {}
+        # After extra time fullTime holds the 120-minute score; regularTime is the 90-minute one, which every market
+        # here is settled on (code review L11). None when a longer match has no regularTime.
+        regular = score.get("duration") in (None, *cfg("results.fdorg_regular_durations"))
+        full = (score.get("fullTime") if regular else score.get("regularTime")) or {}
         try:
             when = datetime.fromisoformat(str(m.get("utcDate")).replace("Z", "+00:00"))
         except ValueError:
@@ -141,11 +145,16 @@ async def apply_results(session: AsyncSession, today: date | None = None) -> dic
     def tally(outcome: str) -> None:
         counts[outcome] = counts.get(outcome, 0) + 1
 
+    from backend.settlement import apply_status, source_state
+
     for _key, payload in league_payloads.items():
         for m in parse_matches(payload):
-            if m["when"] < since or m["status"] not in finals:
+            if m["when"] < since:
                 continue
-            if m["home_goals"] is None or m["away_goals"] is None:
+            state = source_state("football_data_org", m["status"])  # cancelled / postponed (code review L3)
+            if m["status"] not in finals and state is None:
+                continue
+            if state is None and (m["home_goals"] is None or m["away_goals"] is None):
                 tally("no_score")
                 continue
             home, away = clubs.get(m["home"]["id"]), clubs.get(m["away"]["id"])
@@ -159,6 +168,9 @@ async def apply_results(session: AsyncSession, today: date | None = None) -> dic
                 .limit(1))).scalar_one_or_none()
             if match_id is None:
                 tally("no_match")
+                continue
+            if state is not None:
+                tally(await apply_status(session, match_id, "football_data_org", m["status"]))
                 continue
             tally(await apply_result(session, match_id, int(m["home_goals"]), int(m["away_goals"]),
                                      "football-data.org"))

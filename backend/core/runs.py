@@ -27,7 +27,8 @@ async def show_dead(rows: list[Any]) -> None:
     """Mark dead runs failed on these objects only (the caller doesn't commit: a GET never writes)."""
     for run in rows:
         table = run.__tablename__
-        if run.status in ALIVE[table] and not await asyncio.to_thread(pid_alive, run.pid):
+        if run.status in ALIVE[table] and not await asyncio.to_thread(pid_alive, run.pid,
+                                                                       run.started_at):
             run.status, run.finished_at = "failed", run.finished_at or datetime.now(UTC)
             run.message = run.message or DEAD_MESSAGES[table]
 

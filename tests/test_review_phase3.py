@@ -212,7 +212,7 @@ async def test_dead_runs_show_failed_on_a_get_and_are_saved_by_the_loop(db_sessi
     from backend.core import runs
     from backend.database.models import ScrapeRun
 
-    monkeypatch.setattr(runs, "pid_alive", lambda pid: False)
+    monkeypatch.setattr(runs, "pid_alive", lambda pid, started_at=None: False)
     run = ScrapeRun(spider="espn_matches", args={}, status="running", pid=999999, stats={},
                     started_at=datetime.now(UTC))
     db_session.add(run)

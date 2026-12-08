@@ -93,10 +93,13 @@ async def backfill_finished_since(since: datetime) -> str | None:
 async def fail_dead_training_runs(session) -> list[int]:
     """Self-healing: a training run whose process is gone (app restart, crash, PC switched off) would otherwise stay
     "running" for ever and block every later retrain. Mark it failed so the loop starts a new one; same for a run
-    that never left the queue (training.queued_timeout_minutes)."""
+    that never left the queue (training.queued_timeout_minutes) and one still running after training.max_hours
+    (hung: its process is stopped first). A process id reused by another program after a restart doesn't count
+    as the run's (code review L4)."""
     from sqlalchemy import select
 
     from backend import training
+    from backend.core.process import kill_run
     from backend.database.models import TrainingRun
     from backend.scraping.run import pid_alive
 
@@ -104,8 +107,13 @@ async def fail_dead_training_runs(session) -> list[int]:
     rows = (await session.execute(select(TrainingRun).where(TrainingRun.status.in_(training.ACTIVE)))).scalars().all()
     failed = []
     for run in rows:
-        if run.status == "running" and not await asyncio.to_thread(pid_alive, run.pid):
+        if run.status == "running" and not await asyncio.to_thread(pid_alive, run.pid, run.started_at):
             run.message = "The training process stopped (app restart or crash); the automation loop starts it again."
+        elif run.status == "running" and now - (run.started_at or run.created_at) > timedelta(
+                hours=cfg("training.max_hours")):
+            await asyncio.to_thread(kill_run, run.pid, run.started_at)
+            run.message = (f"Still running after {cfg('training.max_hours')} h (hung); stopped, and the automation "
+                           "loop starts it again.")
         elif run.status == "queued" and now - run.created_at > timedelta(minutes=cfg("training.queued_timeout_minutes")):
             run.message = "Never started; the automation loop starts it again."
         else:
@@ -117,9 +125,10 @@ async def fail_dead_training_runs(session) -> list[int]:
     return failed
 
 
-def retry_wait(runs: list, days: float) -> datetime | None:
-    """After failed runs in a row (newest first), when to try again: training.retry_after_failed_minutes, doubling
-    per failure, at most retrain_every_days. None = no failure to wait for (or the wait is over)."""
+def retry_wait(runs: list, days: float, base_key: str = "training.retry_after_failed_minutes") -> datetime | None:
+    """After failed runs in a row (newest first), when to try again: `base_key` minutes (training's
+    retry_after_failed_minutes unless given), doubling per failure, at most `days`. None = no failure to wait for (or
+    the wait is over). Pattern runs use it too (code review L10)."""
     failures = 0
     for run in runs:
         if run.status != "failed":
@@ -127,7 +136,7 @@ def retry_wait(runs: list, days: float) -> datetime | None:
         failures += 1
     if not failures:
         return None
-    minutes = min(cfg("training.retry_after_failed_minutes") * 2 ** (failures - 1), days * 24 * 60)
+    minutes = min(cfg(base_key) * 2 ** (failures - 1), days * 24 * 60)
     again = (runs[0].finished_at or runs[0].created_at) + timedelta(minutes=minutes)
     return again if datetime.now(UTC) < again else None
 
@@ -231,8 +240,8 @@ async def step(name: str, call) -> Any:
 
     started = time.monotonic()
     component = STEP_COMPONENTS.get(name, "automation")
-    try:
-        result = await call()
+    try:  # a hung source or a database lock wait can no longer freeze the loop (code review L6)
+        result = await asyncio.wait_for(call(), timeout=step_timeout(name))
     except Exception as exc:
         log.exception("%s step failed: %s: %s", name, type(exc).__name__, exc,
                       extra={"component": component,
@@ -242,6 +251,18 @@ async def step(name: str, call) -> Any:
     log.info("%s step ok", name, extra={"component": component, "context": {
         "step": name, "ok": True, "seconds": round(time.monotonic() - started, 2), "result": _summary(result)}})
     return result
+
+
+def step_timeout(name: str) -> float:
+    """Seconds a step may take before it is cancelled and recorded as failed (automation.step_timeout_minutes)."""
+    limits = cfg("automation.step_timeout_minutes")
+    return float(limits.get(name, limits["default"])) * 60
+
+
+def cycle_seconds() -> float:
+    """Seconds between cycles: automation.cycle_minutes, never below automation.min_cycle_minutes (0 used to make a
+    tight loop; code review L11)."""
+    return max(float(cfg("automation.cycle_minutes")), float(cfg("automation.min_cycle_minutes"))) * 60
 
 
 def refresh_due(now: datetime, last_refresh: datetime | None, failed_at: datetime | None, failures: int) -> bool:
@@ -275,6 +296,13 @@ async def prune_logs() -> dict[str, Any]:
 
 
 async def loop() -> None:
+    """The automation loop, as the only copy across processes and restarted if it ever stops (code review D5, L6)."""
+    from backend.core.supervisor import supervised
+
+    await supervised("The automation loop", "automation", "sportsanalyzer.automation_loop", cycles)
+
+
+async def cycles() -> None:
     import time
 
     state: dict[str, Any] = {"started_at": datetime.now(UTC).isoformat()}
@@ -373,9 +401,9 @@ async def loop() -> None:
         else:
             log.info("automation cycle finished in %ss", seconds,
                      extra={"context": {"step": "cycle", "ok": True, "seconds": seconds}})
-        state["next_cycle_at"] = (datetime.now(UTC) + timedelta(minutes=cfg("automation.cycle_minutes"))).isoformat()
+        state["next_cycle_at"] = (datetime.now(UTC) + timedelta(seconds=cycle_seconds())).isoformat()
         try:
             await _save(state)
         except Exception:
             log.exception("could not save automation state")
-        await asyncio.sleep(cfg("automation.cycle_minutes") * 60)
+        await asyncio.sleep(cycle_seconds())

@@ -117,8 +117,10 @@ async def start_run(body: StartRun) -> dict[str, Any]:
 
 @router.post("/runs/{run_id}/stop")
 async def stop_run(run_id: int) -> dict[str, Any]:
-    await asyncio.to_thread(runner.stop, run_id)
-    return {"ok": True}
+    async with AsyncSessionFactory() as session:
+        if await session.get(ScrapeRun, run_id) is None:
+            raise HTTPException(404, "No such scraper run")
+    return {"ok": True, "stopped": await asyncio.to_thread(runner.stop, run_id)}
 
 
 @router.get("/runs/{run_id}/log")

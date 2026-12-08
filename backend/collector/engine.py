@@ -8,8 +8,12 @@ For every request:
   2. requests to one provider are spaced by its min_interval_s;
   3. the response is stored untouched in raw_provider_observations (raw first, always);
   4. usage is counted per UTC day in provider_usage.
-Quota errors pause that provider until the next UTC day; "not in your plan" marks the task
-unavailable so it is never retried.
+Quota errors pause that provider until the next UTC day. Network errors, 429 and 5xx answers are retried with a
+growing wait per task (collector.retry_backoff_minutes, doubling), never given up (code review D1). A task that
+failed for another reason, or that a refresh kind or the current season can't get yet ("unavailable"), is queued
+again by itself later (collector.failed_retry_hours, collector.unavailable_retry_days; code review D1, D7). A good
+answer is kept, and its request counted, even when parsing it fails; the stored answer is parsed again later, never
+fetched again (code review D3).
 """
 
 from __future__ import annotations
@@ -137,6 +141,7 @@ async def plan(session: AsyncSession) -> dict[str, int]:
               AND done_at < now() - make_interval(secs => :seconds)
         """), {"provider": name, "kind": kind, "seconds": seconds})
         added[f"{name}_{kind}_refresh"] = result.rowcount
+    added.update(await requeue_stuck(session))
     # Requests queued by kickoff (The Odds API's prices) are never marked done here: odds_api.plan_due decides.
     by_kickoff = [[name, kind] for name in PROVIDERS if name == "odds_api"
                   for kind in (PROVIDERS[name].settings["odds"]["kind"], PROVIDERS[name].settings["btts"]["kind"])]
@@ -160,6 +165,51 @@ async def plan(session: AsyncSession) -> dict[str, int]:
         added.update({f"odds_api_{k}": v for k, v in (await odds_api.plan_due(session)).items()})
         added["odds_api_closing"] = await odds_api.finalise_closing(session)
     return added
+
+
+async def requeue_stuck(session: AsyncSession, now: datetime | None = None) -> dict[str, int]:
+    """Nothing in the queue waits for a person (code review D1, D7):
+    * a failed task is queued again once its retry time has come (set when it failed: its refresh interval for kinds
+      fetched again every refresh_days, else collector.failed_retry_hours; none set = now);
+    * an "unavailable" task (403 / 404 / not in the plan) of a refresh kind or of the current season or later is
+      queued again after collector.unavailable_retry_days: a new season the provider hadn't created yet, or a plan
+      bought again. Older seasons a plan refuses stay unavailable."""
+    from backend.ingestion.fdcuk import season_start_for
+
+    now = now or datetime.now(UTC)
+    failed = await session.execute(text("""
+        UPDATE collector_tasks SET status = 'pending', attempts = 0, retry_at = NULL
+        WHERE status = 'failed' AND COALESCE(retry_at, now()) <= CAST(:now AS timestamptz)
+    """), {"now": now})
+    refresh = [[name, kind] for name in PROVIDERS for kind in refresh_kinds(name)]
+    unavailable = await session.execute(text("""
+        UPDATE collector_tasks t SET status = 'pending', attempts = 0, retry_at = NULL
+        WHERE t.status = 'unavailable' AND COALESCE(t.done_at, t.created_at) < CAST(:now AS timestamptz) - make_interval(days => :days)
+          AND (EXISTS (SELECT 1 FROM jsonb_array_elements(CAST(:refresh AS jsonb)) k
+                       WHERE k->>0 = t.provider AND k->>1 = t.kind)
+               OR (t.params->>'season' ~ '^[0-9]{4}$' AND (t.params->>'season')::int >= :season))
+    """), {"now": now, "days": int(cfg("collector.unavailable_retry_days")), "refresh": json.dumps(refresh),
+           "season": season_start_for(now.date())})
+    return {"failed_requeued": failed.rowcount or 0, "unavailable_requeued": unavailable.rowcount or 0}
+
+
+def retry_delay(attempts: int) -> timedelta:
+    """Wait before a task's next try after a network error, 429 or 5xx: collector.retry_backoff_minutes, doubling per
+    attempt, at most collector.retry_backoff_max_hours (code review D1: these used to fail the task for good after
+    collector.max_attempts, e.g. three tries while Wi-Fi came back after sleep)."""
+    minutes = cfg("collector.retry_backoff_minutes") * 2 ** max(attempts - 1, 0)
+    return timedelta(minutes=min(minutes, cfg("collector.retry_backoff_max_hours") * 60))
+
+
+def failed_retry_at(provider: str, kind: str, now: datetime | None = None) -> datetime:
+    """When a task that failed for good is queued again (requeue_stuck): its refresh interval for refresh kinds,
+    else collector.failed_retry_hours."""
+    now = now or datetime.now(UTC)
+    days = (cfg(f"collector.providers.{provider}", {}).get("refresh_days") or {}).get(kind)
+    wait = timedelta(hours=cfg("collector.failed_retry_hours"))
+    if days is not None:
+        wait = min(wait, timedelta(days=float(days)))
+    return now + wait
 
 
 def finished_fixture_ids(payload: Any) -> list[tuple[str, int]]:
@@ -439,6 +489,10 @@ def classify(provider: str, status_code: int, payload: Any) -> tuple[str, str | 
         if errors:
             message = json.dumps(errors)[:300]
             low = message.lower()
+            # The per-minute limit ({"rateLimit": "Too many requests ... per minute"}) is a short wait, not the
+            # day's quota (code review D4: it used to pause the provider until UTC midnight).
+            if any(word in low for word in cfg("collector.rate_limit_words")):
+                return "retry", message
             if "request" in low and ("limit" in low or "day" in low):
                 return "quota", message
             if "token" in low or "key" in low or "subscription" in low:
@@ -460,17 +514,19 @@ def classify(provider: str, status_code: int, payload: Any) -> tuple[str, str | 
 
 
 async def _store_raw(session: AsyncSession, provider: Provider, task: CollectorTask, response: httpx.Response,
-                     payload: Any, requested_at: datetime) -> None:
+                     payload: Any, requested_at: datetime) -> RawProviderObservation:
     body = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     safe_headers = {k: v for k, v in response.headers.items() if k.lower().startswith(("x-ratelimit", "x-requests", "date", "content-type"))}
-    session.add(RawProviderObservation(
+    raw = RawProviderObservation(
         provider_name=provider.name, endpoint=task.endpoint, request_id=str(uuid4()), entity_type=task.kind,
         provider_entity_id=None, requested_at=requested_at, received_at=datetime.now(UTC),
         request_parameters=task.params, response_headers=safe_headers,
         payload_format=provider.settings.get("payload_format", "json"),
         payload_hash=hashlib.sha256(body.encode()).hexdigest(), payload=payload, status="stored",
         http_status=response.status_code,
-    ))
+    )
+    session.add(raw)
+    return raw
 
 
 def parse_fixture_statistics(payload: Any) -> dict[str, dict[str, float]]:
@@ -588,7 +644,7 @@ async def run_task(session: AsyncSession, provider: Provider, task: CollectorTas
     except httpx.HTTPError as exc:
         await _count_usage(session, provider.name, True, None)
         task.error = f"Network error: {type(exc).__name__}"
-        task.status = "failed" if task.attempts >= cfg("collector.max_attempts") else "pending"
+        task.status, task.retry_at = "pending", datetime.now(UTC) + retry_delay(task.attempts)  # never given up (D1)
         return "retry"
     if provider.settings.get("payload_format") == "csv":
         payload = {"csv": response.text}  # kept untouched as text (JSON can't hold CSV otherwise)
@@ -609,18 +665,61 @@ async def run_task(session: AsyncSession, provider: Provider, task: CollectorTas
         RUNTIME[provider.name]["per_minute"] = int(per_minute)
 
     if outcome == "ok":
-        await _store_raw(session, provider, task, response, payload, requested_at)
+        # Raw first, always: the answer and its usage count are kept even if parsing it fails (code review D3).
+        raw = await _store_raw(session, provider, task, response, payload, requested_at)
         task.status, task.items, task.error, task.done_at = "done", _items(payload), None, datetime.now(UTC)
-        await _after_store(session, provider, task, payload)
+        task.retry_at = None
+        await session.commit()  # the request's count, the answer and the task are saved before any parsing
+        try:
+            async with session.begin_nested():
+                await _after_store(session, provider, task, payload)
+        except Exception as exc:  # parsed again from the stored answer later (reparse_failed), never fetched again
+            log.exception("could not parse %s answer for %s", provider.name, task.label)
+            raw.status, raw.error_message = PARSE_FAILED, f"{type(exc).__name__}: {exc}"[:1000]
+            task.error = f"Stored, but parsing failed (parsed again later): {type(exc).__name__}: {exc}"[:300]
     elif outcome == "unavailable":
         task.status, task.error, task.done_at = "unavailable", message, datetime.now(UTC)
     elif outcome in ("quota", "auth"):
         task.attempts -= 1  # not the task's fault
         task.error = message
+    elif outcome == "retry":  # 429, 5xx, the per-minute limit: wait and try again, never give up (D1)
+        task.error, task.status = message, "pending"
+        task.retry_at = datetime.now(UTC) + retry_delay(task.attempts)
     else:
         task.error = message
         task.status = "failed" if task.attempts >= cfg("collector.max_attempts") else "pending"
+        task.retry_at = (failed_retry_at(provider.name, task.kind) if task.status == "failed"
+                         else datetime.now(UTC) + retry_delay(task.attempts))
     return outcome
+
+
+PARSE_FAILED = "parse_failed"  # raw_provider_observations.status of an answer whose parsing failed (a name)
+
+
+async def reparse_failed(session: AsyncSession) -> dict[str, int]:
+    """Parse again the stored answers whose parsing failed (code review D3), at most collector.reparse_batch per
+    re-plan, oldest first. Nothing is fetched: the answer is already here."""
+    from types import SimpleNamespace
+
+    rows = (await session.execute(
+        select(RawProviderObservation).where(RawProviderObservation.status == PARSE_FAILED)
+        .order_by(RawProviderObservation.received_at).limit(cfg("collector.reparse_batch")))).scalars().all()
+    counts = {"reparsed": 0, "still_failing": 0}
+    for raw in rows:
+        provider = PROVIDERS.get(raw.provider_name)
+        if provider is None:
+            continue
+        task = SimpleNamespace(kind=raw.entity_type, endpoint=raw.endpoint, params=raw.request_parameters or {},
+                               label=f"{raw.provider_name} {raw.endpoint}")
+        try:
+            async with session.begin_nested():
+                await _after_store(session, provider, task, raw.payload)
+            raw.status, raw.error_message = "stored", None
+            counts["reparsed"] += 1
+        except Exception as exc:
+            raw.error_message = f"{type(exc).__name__}: {exc}"[:1000]
+            counts["still_failing"] += 1
+    return counts
 
 
 # ---------------------------------------------------------------------------
@@ -635,7 +734,8 @@ def _next_utc_midnight() -> datetime:
 async def next_task(session: AsyncSession, provider: str, only_kinds: list[str] | None = None) -> CollectorTask | None:
     """The provider's next pending request (lowest priority, then oldest), skipping kinds on hold;
     with `only_kinds`, only those kinds (the reserve kept for refreshes)."""
-    query = select(CollectorTask).where(CollectorTask.provider == provider, CollectorTask.status == "pending")
+    query = select(CollectorTask).where(CollectorTask.provider == provider, CollectorTask.status == "pending",
+                                        (CollectorTask.retry_at.is_(None)) | (CollectorTask.retry_at <= func.now()))
     if only_kinds is not None:
         query = query.where(CollectorTask.kind.in_(only_kinds))
     held = held_kinds(provider)
@@ -722,9 +822,11 @@ async def tick(client: httpx.AsyncClient) -> int:
 async def mark_attempt_failed(session: AsyncSession, task_id: int, message: str) -> None:
     """One more failed attempt for a task (failed for good after collector.max_attempts)."""
     attempts = CollectorTask.attempts + 1
+    give_up = attempts >= cfg("collector.max_attempts")
     await session.execute(update(CollectorTask).where(CollectorTask.id == task_id).values(
-        attempts=attempts, error=message[:300],
-        status=case((attempts >= cfg("collector.max_attempts"), "failed"), else_="pending")))
+        attempts=attempts, error=message[:300], status=case((give_up, "failed"), else_="pending"),
+        retry_at=func.now() + case((give_up, timedelta(hours=cfg("collector.failed_retry_hours"))),
+                                   else_=timedelta(minutes=cfg("collector.retry_backoff_minutes")))))
 
 
 def task_cost(name: str, kind: str) -> int:
@@ -789,6 +891,14 @@ async def check_plan(client: httpx.AsyncClient) -> dict[str, Any] | None:
 
 
 async def loop() -> None:
+    """The collector loop, as the only copy across processes and restarted if it ever stops (code review D5, L6):
+    its pacing and quota pauses live in this process's memory, so two copies would double the pace."""
+    from backend.core.supervisor import supervised
+
+    await supervised("The collector loop", "collector", "sportsanalyzer.collector_loop", _loop)
+
+
+async def _loop() -> None:
     load_dotenv(ENV_FILE)
     await asyncio.sleep(25)  # let the server finish starting
     planned_at: datetime | None = None
@@ -803,6 +913,8 @@ async def loop() -> None:
                         if (await get_state(session))["enabled"]:
                             await check_plan(client)
                             await plan(session)
+                            await session.commit()
+                            await reparse_failed(session)
                             await session.commit()
                             planned_at = datetime.now(UTC)
                 await tick(client)
@@ -824,10 +936,20 @@ def _plan_text(name: str) -> str:
                                                        if RUNTIME[name].get("per_minute") else "")
 
 
-def health(*, master: bool, enabled: bool, configured: bool, paused_until: datetime | None, reason: str | None,
-           waiting: int, failed: int, last_request: datetime | None, last_outcome: str | None, last_error: str | None,
-           errors_today: int, used: int, budget: int, running_since: datetime | None,
-           now: datetime | None = None) -> dict[str, str]:
+def health(*, failed: int, **kwargs: Any) -> dict[str, str]:
+    """`_health`, plus how many requests failed, whatever the state (code review D1: the card went back to "working"
+    after the next success elsewhere, hiding a league whose requests had failed). They are queued again by
+    themselves (requeue_stuck)."""
+    status = _health(failed=failed, **kwargs)
+    if failed and status["state"] not in ("off", "failing"):
+        status["text"] += f" · {failed:,} failed (tried again later by themselves)"
+    return status
+
+
+def _health(*, master: bool, enabled: bool, configured: bool, paused_until: datetime | None, reason: str | None,
+            waiting: int, failed: int, last_request: datetime | None, last_outcome: str | None, last_error: str | None,
+            errors_today: int, used: int, budget: int, running_since: datetime | None,
+            now: datetime | None = None) -> dict[str, str]:
     """Is this provider really collecting? -> {state, text}. state: off | working | idle | paused | failing | stalled.
 
     Stalled = it has requests waiting and budget left, isn't paused, the collector has been running for a while,

@@ -155,11 +155,14 @@ async def _upsert_task(session: AsyncSession, kind: str, endpoint: str, params: 
 
 
 async def _last_fetches(session: AsyncSession) -> dict[str, datetime]:
-    """Endpoint -> when its newest answer was stored."""
+    """Endpoint -> when its newest answer was stored. An answer whose parsing failed counts too: it is parsed again
+    from the store, never bought again (code review D3)."""
+    from backend.collector.engine import PARSE_FAILED
+
     rows = (await session.execute(
         select(RawProviderObservation.endpoint, func.max(RawProviderObservation.received_at))
         .where(RawProviderObservation.provider_name == NAME,
-               RawProviderObservation.status.in_(("stored", "success")))
+               RawProviderObservation.status.in_(("stored", "success", PARSE_FAILED)))
         .group_by(RawProviderObservation.endpoint))).all()
     return dict(rows)
 

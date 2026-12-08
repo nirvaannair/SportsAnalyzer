@@ -97,6 +97,20 @@ async def calibrate(session: AsyncSession) -> dict[str, dict[str, Any]]:
     return result
 
 
+def untemper_1x2(p_home: float, p_draw: float, p_away: float, temperature: float | None) -> tuple[float, float, float]:
+    """The model's own 1X2 chances before `temperature` was applied (the inverse of apply_temperature)."""
+    if not temperature or temperature == 1.0:
+        return p_home, p_draw, p_away
+    raw = apply_temperature(np.array([[p_home, p_draw, p_away]], dtype=float), 1.0 / temperature)[0]
+    return float(raw[0]), float(raw[1]), float(raw[2])
+
+
+def run_temperature(params: dict[str, Any] | None) -> float:
+    """The temperature a live run's 1X2 chances were stored with (1.0 for runs from before it was recorded, when
+    no temperature had ever been switched on)."""
+    return float((params or {}).get("temperature") or 1.0)
+
+
 async def calibrate_predictions(session: AsyncSession, model: str, preds: pd.DataFrame) -> pd.DataFrame:
     """Apply the model's learned temperature to its live 1X2 probabilities (no-op until active)."""
     t = await active_temperature(session, model)
@@ -163,26 +177,31 @@ async def snapshot(session: AsyncSession, now: datetime | None = None) -> dict[s
 
     now = now or datetime.now(UTC)
     wanted = set(cfg("forward.models"))
-    calib = await calibrations(session)
     from backend.patterns import live_record
 
     corrected = await live_record(session)  # the pattern corrector's input (the model's own chances), per match
     rows = (await session.execute(
-        select(ModelRun.model, Prediction, Match)
+        select(ModelRun.model, ModelRun.params, Prediction, Match)
         .join(ModelRun, ModelRun.id == Prediction.run_id)
         .join(Match, Match.id == Prediction.match_id)
         .where(ModelRun.kind == "live", Match.status == "scheduled")
     )).all()
+    match_ids = list({m.id for *_, m in rows})
     existing = {(f.match_id, f.model): f for f in (await session.execute(
-        select(ForwardPrediction).where(ForwardPrediction.match_id.in_({m.id for _, _, m in rows} or {0}))
+        select(ForwardPrediction).where(ForwardPrediction.match_id.in_(match_ids or [0]))
     )).scalars().all()}
-    prices_frame = await load_prices(session, list({m.id for _, _, m in rows}))
+    open_ids = [f.id for f in existing.values() if not f.locked]
+    old_picks: dict[int, set[tuple]] = {}
+    for bet in (await session.execute(select(MockBet).where(MockBet.prediction_id.in_(open_ids or [0])))).scalars():
+        old_picks.setdefault(bet.prediction_id, set()).add(_pick_key(bet.__dict__))
+    prices_frame = await load_prices(session, match_ids)
     prices = {int(r["match_id"]): {k: float(v) for k, v in r.items() if k != "match_id" and pd.notna(v)}
               for r in prices_frame.to_dict("records")} if not prices_frame.empty else {}
-    for match_id, stake in (await stake_prices(session, list({m.id for _, _, m in rows}))).items():
+    for match_id, stake in (await stake_prices(session, match_ids)).items():
         prices[match_id] = {**prices.get(match_id, {}), **stake}  # Stake's own price first: it's what we'd get
-    recorded = locked = 0
-    for model, pred, match in rows:
+    recorded = locked = unchanged = 0
+    changed: list[tuple[ForwardPrediction, list[dict[str, Any]]]] = []
+    for model, params, pred, match in rows:
         if wanted and model not in wanted:
             continue
         kickoff = _kickoff(match)
@@ -194,39 +213,74 @@ async def snapshot(session: AsyncSession, now: datetime | None = None) -> dict[s
                 current.locked = True
                 locked += 1
             continue
-        t = float(calib.get(model, {}).get("temperature", 1.0)) if calib.get(model, {}).get("active") else 1.0
-        live = np.array([[pred.p_home, pred.p_draw, pred.p_away]])
-        raw = apply_temperature(live, 1.0 / t)[0] if t != 1.0 else live[0]  # undo the calibration for "raw"
+        # "raw" = the model's own chances: undo the temperature this run was stored with (code review L9).
+        t = run_temperature(params)
+        raw = untemper_1x2(pred.p_home, pred.p_draw, pred.p_away, t)
         values = {"p_home": pred.p_home, "p_draw": pred.p_draw, "p_away": pred.p_away,
-                  "p_over25": pred.p_over25, "p_btts": pred.p_btts, "kickoff_at": kickoff, "updated_at": now,
-                  "raw": {"p_home": float(raw[0]), "p_draw": float(raw[1]), "p_away": float(raw[2]), "temperature": t}}
+                  "p_over25": pred.p_over25, "p_btts": pred.p_btts, "kickoff_at": kickoff,
+                  "raw": {"p_home": raw[0], "p_draw": raw[1], "p_away": raw[2], "temperature": t}}
         before = (corrected.get("matches") or {}).get(str(match.id)) if model == corrected.get("model") else None
         if before and corrected.get("adopted"):
             values["raw"]["pattern_raw"] = before["raw"]  # what the model said before the pattern corrector
+        picks = mock_picks(values, prices.get(match.id, {}))
+        # Only what changed is written (code review L11: every prediction and its mock bets used to be rewritten in
+        # every cycle, about 7,000 database round trips).
+        if current and all(getattr(current, k) == v for k, v in values.items()) \
+                and old_picks.get(current.id, set()) == {_pick_key(p) for p in picks}:
+            unchanged += 1
+            continue
         if current:
             for k, v in values.items():
                 setattr(current, k, v)
+            current.updated_at = now
         else:
-            current = ForwardPrediction(match_id=match.id, model=model, first_seen_at=now, **values)
+            current = ForwardPrediction(match_id=match.id, model=model, first_seen_at=now, updated_at=now, **values)
             session.add(current)
-        await session.flush()
-        await session.execute(delete(MockBet).where(MockBet.prediction_id == current.id))
-        picks = mock_picks(values, prices.get(match.id, {}))
-        if picks:
-            await session.execute(insert(MockBet).values([{**pk, "prediction_id": current.id, "status": "open"} for pk in picks]))
+        changed.append((current, picks))
         recorded += 1
-    return {"recorded": recorded, "locked": locked}
+    await session.flush()  # new rows get their ids, all in one go
+    if changed:
+        await session.execute(delete(MockBet).where(MockBet.prediction_id.in_([fp.id for fp, _ in changed])))
+        new = [{**pk, "prediction_id": fp.id, "status": "open"} for fp, picks in changed for pk in picks]
+        for start in range(0, len(new), cfg("forward.insert_batch")):
+            await session.execute(insert(MockBet).values(new[start:start + cfg("forward.insert_batch")]))
+    return {"recorded": recorded, "locked": locked, "unchanged": unchanged}
+
+
+def _pick_key(pick: dict[str, Any]) -> tuple:
+    """What makes one mock bet: its rule, pick, chance and price (rounded, so float noise isn't a change)."""
+    digits = cfg("forward.compare_digits")
+    price = pick.get("price")
+    return (pick["rule"], pick["market"], pick["selection"], round(float(pick["p_model"]), digits),
+            None if price is None else round(float(price), digits), float(pick["stake"]))
 
 
 async def settle(session: AsyncSession) -> int:
-    """Score locked forward predictions whose real result is in; settle their mock bets."""
-    rows = (await session.execute(
-        select(ForwardPrediction, Match).join(Match, Match.id == ForwardPrediction.match_id)
-        .where(ForwardPrediction.settled_at.is_(None), Match.status == "finished",
-               Match.home_goals.is_not(None), Match.away_goals.is_not(None))
-    )).all()
+    """Score locked forward predictions whose real result is in; settle their mock bets. A void match (cancelled,
+    or no result long after kick-off: backend/settlement.py, code review L3) settles as "void": its mock bets are
+    void and it is left out of the log loss and the temperature fit."""
+    from backend.database.models import Competition
+    from backend.settlement import void_reason
+
     now = datetime.now(UTC)
-    for fp, match in rows:
+    rows = (await session.execute(
+        select(ForwardPrediction, Match, Competition.code).join(Match, Match.id == ForwardPrediction.match_id)
+        .join(Competition, Competition.id == Match.competition_id)
+        .where(ForwardPrediction.settled_at.is_(None),
+               ((Match.status == "finished") & Match.home_goals.is_not(None) & Match.away_goals.is_not(None))
+               | (ForwardPrediction.kickoff_at <= now) | (Match.status == "void"))
+    )).all()
+    settled = 0
+    for fp, match, code in rows:
+        if match.status != "finished" or match.home_goals is None or match.away_goals is None:
+            if void_reason(match, code, now) is None:
+                continue
+            fp.locked, fp.outcome, fp.settled_at = True, "void", now
+            for bet in (await session.execute(select(MockBet).where(MockBet.prediction_id == fp.id))).scalars():
+                bet.status, bet.profit = "void", None if bet.price is None else 0.0
+            settled += 1
+            continue
+        settled += 1
         hg, ag = match.home_goals, match.away_goals
         outcome = "home" if hg > ag else "draw" if hg == ag else "away"
         p = {"home": fp.p_home, "draw": fp.p_draw, "away": fp.p_away}
@@ -237,7 +291,7 @@ async def settle(session: AsyncSession) -> int:
         for bet in (await session.execute(select(MockBet).where(MockBet.prediction_id == fp.id))).scalars():
             bet.status = "won" if (bet.market, bet.selection) in won else "lost"
             bet.profit = None if bet.price is None else (bet.stake * (bet.price - 1) if bet.status == "won" else -bet.stake)
-    return len(rows)
+    return settled
 
 
 async def cycle(session: AsyncSession) -> dict[str, Any]:

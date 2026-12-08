@@ -20,7 +20,9 @@ BACKEND = ROOT / "backend"
 FRONTEND = ROOT / "frontend" / "src"
 
 # Names allowed to be numbers in code: maths and fixed identifiers, not tunables.
-ALLOWED_NUMERIC_CONSTANTS = {"EPS", "LOADER_LOCK", "PROJECT_ROOT"}  # PROJECT_ROOT: folder depth
+# PROJECT_ROOT: folder depth. The underscored names are fixed Windows API values (backend/core/process.py).
+ALLOWED_NUMERIC_CONSTANTS = {"EPS", "LOADER_LOCK", "PROJECT_ROOT", "_PROCESS_QUERY_LIMITED_INFORMATION",
+                             "_STILL_ACTIVE", "_FILETIME_EPOCH"}
 
 
 def _exists(path: str) -> bool:

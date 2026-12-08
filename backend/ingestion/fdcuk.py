@@ -21,7 +21,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import case
+from sqlalchemy import case, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -230,6 +230,18 @@ async def _upsert(session: AsyncSession, competition_id: int, season_id: int, le
     if not match_rows:
         return 0, 0
 
+    # Scores we already have for these matches: a different one in the file is a correction (code review L8).
+    keys = [(r["home_team_id"], r["away_team_id"], r["match_date"]) for r in match_rows if r["home_goals"] is not None]
+    before: dict[tuple, tuple[int, int, int]] = {}
+    for start in range(0, len(keys), cfg("ingestion.fdcuk_compare_batch")):
+        chunk = keys[start:start + cfg("ingestion.fdcuk_compare_batch")]
+        for mid, h, a, d, hg, ag in (await session.execute(
+                select(Match.id, Match.home_team_id, Match.away_team_id, Match.match_date, Match.home_goals,
+                       Match.away_goals).where(Match.status == "finished", Match.home_goals.is_not(None),
+                                               tuple_(Match.home_team_id, Match.away_team_id, Match.match_date)
+                                               .in_(chunk)))).all():
+            before[(h, a, d)] = (mid, hg, ag)
+
     statement = insert(Match).values(match_rows)
     # A row without a score (the fixtures file) never wipes a score we already have (from an
     # earlier results import, ESPN or Stake); it may still update the kickoff time.
@@ -241,6 +253,19 @@ async def _upsert(session: AsyncSession, competition_id: int, season_id: int, le
                   "status", "home_goals", "away_goals", "ht_home_goals", "ht_away_goals", "stats")}},
     ).returning(Match.id, Match.home_team_id, Match.away_team_id, Match.match_date)
     ids = {(h, a, d): mid for mid, h, a, d in (await session.execute(statement))}
+    changed: set[int] = set()
+    for row in match_rows:
+        old = before.get((row["home_team_id"], row["away_team_id"], row["match_date"]))
+        if old and (old[1], old[2]) != (row["home_goals"], row["away_goals"]):
+            from backend.settlement import record_score_change
+
+            await record_score_change(session, old[0], (old[1], old[2]), (row["home_goals"], row["away_goals"]),
+                                      PROVIDER)
+            changed.add(old[0])
+    if changed:
+        from backend.settlement import redecide
+
+        await redecide(session, changed)
 
     odds_rows = []
     for m, row in zip(parsed, match_rows, strict=True):
