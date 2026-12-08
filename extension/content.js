@@ -3,7 +3,7 @@
 // learned, and, ONLY if execution is switched on in the dashboard, asks for the next bet
 // you approved and places it from this tab, using this tab's own logged-in session.
 
-const VERSION = '0.1.8';
+const VERSION = '0.1.9';
 const MARK = '__sportsanalyzer__';
 const POLL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 30000; // a request that hangs (e.g. the app restarting) is given up after this
@@ -181,23 +181,45 @@ async function runCashout(order) {
   return { response: data };
 }
 
+// Stake's answer to an order is kept in chrome.storage until the app has it, and sent again on every tick until then:
+// a bet Stake took must never be lost because the app was restarting or the request back to it failed (R1).
+async function keepResult(orderId, payload) {
+  const { pendingResults = {} } = await chrome.storage.local.get('pendingResults');
+  pendingResults[orderId] = payload;
+  await chrome.storage.local.set({ pendingResults });
+}
+
+async function deliverResults() {
+  const { pendingResults = {} } = await chrome.storage.local.get('pendingResults');
+  for (const [orderId, payload] of Object.entries(pendingResults)) {
+    const reply = await send({ type: 'result', orderId, payload });
+    // Delivered, or refused for good (4xx: the app knows this order's fate another way): stop sending it.
+    if ((reply && reply.ok) || /HTTP 4\d\d/.test(String(reply && reply.error))) {
+      delete pendingResults[orderId];
+      if (reply && !reply.ok) report('order result refused', reply.error, { order_id: orderId });
+    }
+  }
+  await chrome.storage.local.set({ pendingResults });
+  return Object.keys(pendingResults).length;
+}
+
 async function placeNext() {
   const reply = await send({ type: 'next' });
   const order = reply && reply.ok && reply.result.order;
   if (!order) return;
-  if (order.kind === 'cashout') {
-    const payload = await runCashout(order);
-    await send({ type: 'result', orderId: order.id, payload });
-    return;
-  }
   let payload;
-  try {
-    payload = { response: await graphql(order.request) };
-  } catch (error) {
-    payload = { error: String(error) };
-    report('placing order', error, { order_id: order.id });
+  if (order.kind === 'cashout') {
+    payload = await runCashout(order);
+  } else {
+    try {
+      payload = { response: await graphql(order.request) };
+    } catch (error) {
+      payload = { error: String(error) }; // the app treats this as "unknown": Stake may still have taken it
+      report('placing order', error, { order_id: order.id });
+    }
   }
-  await send({ type: 'result', orderId: order.id, payload });
+  await keepResult(order.id, payload);
+  await deliverResults();
 }
 
 async function tick() {
@@ -218,6 +240,8 @@ async function tick() {
       payload: { version: VERSION, host: location.host, balances: bal, token_source: source, error, hook: hookStats },
     });
     if (!beat || !beat.ok) return;
+    // A newer helper on disk: reload into it now, before any bet starts, so a reload never cuts a bet short (R8).
+    if (await selfUpdate(beat.flags)) return;
     setLearn(Boolean(beat.flags.learn_mode));
 
     if (captured.operations.length || captured.responses.length) {
@@ -256,7 +280,9 @@ async function tick() {
         report('result check', error); // asked again on the next batch
       }
     }
-    // Bets you approved, and cash-outs you clicked (cash-outs don't need Execution to be on).
+    // Bets you approved, and cash-outs you clicked (cash-outs don't need Execution to be on). Answers the app hasn't
+    // received yet go first; no new order is taken while one is still undelivered.
+    if (await deliverResults()) return;
     await placeNext();
   } finally {
     busy = false;

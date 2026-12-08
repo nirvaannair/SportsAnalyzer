@@ -57,7 +57,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-08, code review phase 8: dashboard items + the impeccable redesign committed; phase 1: loop keeps running + money rules stay on; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-08, code review phases 1, 2a + 8: loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -146,7 +146,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **A chain keeps its own mode** (owner, 2026-12-05: "follow through on all bet slips for what they are"): a won slip's winnings roll on in **that slip's** mode, not the strategy's current one. Real (Stake) slips placed before a switch to paper continue as real slips (same auto/approve), and paper wins stay paper after a switch to real; new chains use the strategy's mode. A real win rolls on only once Stake has reported its payout (`stake_result`), so the next stake is what Stake actually paid. The next real slip needs Stake execution on; since the owner removed the per-bet limit (2026-12-05) the whole real win rolls on, capped by the Stake wallet and the strategy's max stake. The Bet slips page and Autopilot say when a slip rolls on in another mode | ✅ | `chain_waiting`, `chain_awaiting_stake`, `slip_mode` in `backend/strategies/engine.py`, `_what_happens` in `backend/slips.py`, `tests/test_chain_modes.py` |
 | **One log for the whole app** (owner, 2026-12-04/05: find what went wrong without asking anyone): every event from every process in the `log_events` table; Logs page with filters and a health strip; **salog** (Rust) in a normal terminal window, opened by start-up and by the Logs page | ✅ (2026-12-05) | `backend/core/eventlog.py`, `logstore.py`, `backend/api/routes_logs.py`, `frontend/src/pages/Logs.tsx`, `tools/salog/`, `salog.ps1`, `[logs]` |
 | **Settings re-read safely**: a running process keeps its last good settings when `config/settings.toml` is missing or half-written for a moment (git pull, editor save); training run #8 crashed on that on 2026-12-04 | ✅ | `settings()` in `backend/core/settings.py`, `tests/test_self_healing.py` |
-| **Stake helper updates itself** (v0.1.8, 2026-12-05): every heartbeat answer carries the version in `extension/manifest.json`; an older helper reloads the extension (Chrome re-reads the unpacked folder, which is `SportsAnalyzer\extension`) and then its Stake tab, once per version per `stake.helper_update_retry_minutes`. The Stake page says when a newer helper is waiting. Helpers before 0.1.8 can't do this: **reload once by hand** (`chrome://extensions` → SportsAnalyzer Stake Helper → reload, or restart Chrome) | ✅ | `selfUpdate` in `extension/content.js`, `helper_latest_version` in `backend/api/routes_stake.py`, `[stake]` helper_* settings, `tests/test_helper_self_update.py` |
+| **Stake helper updates itself** (v0.1.8, 2026-12-05): every heartbeat answer carries the version in `extension/manifest.json`; an older helper reloads the extension (Chrome re-reads the unpacked folder, which is `SportsAnalyzer\extension`) and then its Stake tab, once per version per `stake.helper_update_retry_minutes`. The Stake page says when a newer helper is waiting. **v0.1.8 never actually called it (code review R8, fixed in v0.1.9, 2026-12-08): reload once by hand to reach v0.1.9**; helpers before that can't update themselves either: **reload once by hand** (`chrome://extensions` → SportsAnalyzer Stake Helper → reload, or restart Chrome) | ✅ | `selfUpdate` in `extension/content.js`, `helper_latest_version` in `backend/api/routes_stake.py`, `[stake]` helper_* settings, `tests/test_helper_self_update.py` |
 
 ### Working through the 2026-12-06 reviews (started 2026-12-08)
 Two in-depth reviews were written on 2026-12-06: `docs/code-review-2026-12-06.md` (code, security, data, platform)
@@ -182,6 +182,21 @@ should read that file, take the next phase marked "To do" (Part A before Part B)
   to do (phase 7, P2).
 - Tests: `tests/test_review_phase1.py` (one group per finding, including a check that the old `IN` query really
   fails on Postgres with 40,000 ids).
+
+**Phase 2a (done 2026-12-08): real money can't be lost or doubled** (details and file list in `docs/review-phases.md`).
+- **R1:** a real order sent with no answer is now **`unknown`**, not failed: its slip stays open (never voided or rolled
+  on, so a chain can't fund a second real slip from the same win) and its stake counts as money in play. Only a clear
+  Stake answer decides; late and repeated answers are accepted. Unknown orders are matched to your own Stake bets
+  (`backend/execution/reconcile.py`, `[stake]` `clock_skew_minutes`, `unknown_*`) and given up only after a day with
+  the bet lists showing no such bet. Each order always sends the same one-time key. The helper keeps every answer in
+  `chrome.storage` until the app has it. The Logs health strip lists unknown orders.
+- **R6:** order status changes lock the row or are conditional, so a cancel, an expiry and the helper can't
+  overwrite each other. **R7:** switching a strategy off cancels its queued real orders; each order is re-checked
+  (strategy on, approval threshold) right before it goes out. A mode change cancels nothing (slips follow through in
+  their own mode, owner's rule of 2026-12-05).
+- **R8:** helper **v0.1.9** really updates itself. **Owner, once:** reload the extension in `chrome://extensions`
+  (v0.1.8 can't do it by itself); later versions load on their own.
+- Tests: `tests/test_review_phase2a.py`.
 
 **The dashboard redesign is in `main` (PR #79, 2026-12-08).** The 2026-12-06 impeccable redesign had sat
 uncommitted in the owner's main checkout, which made `start.ps1` refuse every auto-update ("files changed by hand

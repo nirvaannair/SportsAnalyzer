@@ -17,7 +17,8 @@ API-Football Pro, and tidy-up. Phase 8 is the code review's dashboard items, don
 | Phase | Theme | Findings | State |
 |---|---|---|---|
 | 1 | Keep the loop running and the money rules on | L1, L2, M1, R2, R12, P1 | **Done** (2026-12-08) |
-| 2 | Real-money orders can't be lost or doubled | R1, R3–R11, the money items of R13 | To do |
+| 2a | Real money can't be lost or doubled | R1, R6, R7, R8 | **Done** (2026-12-08) |
+| 2b | The rest of the real-money path | R3, R4, R5, R9, R10, R11, the money items of R13 | To do |
 | 3 | Only the dashboard can drive the API | S1–S7 | To do |
 | 4 | Settlement and self-healing need no person | L3–L11, D1, D3, D4, D5, D7 | To do |
 | 5 | The code review's model findings | M2, M4–M12 | To do |
@@ -38,6 +39,17 @@ those against the model review's own wording, then follows its "Recommended orde
 | 11 | Uncertainty on every model comparison, used in decisions | ML 9 (stored per-match losses, intervals on the Models page), ML 3, ML 5, ML 7 | To do |
 | 12 | Ensemble and neural net | ML 6, ML 7 (ensemble from the global variants) | To do |
 | 13 | Smaller items | ML 13, ML 14, ML 16, the review's "smaller notes" | To do |
+
+## Phase 2a: real money can't be lost or doubled (done 2026-12-08)
+
+Tests: `tests/test_review_phase2a.py`. Helper **v0.1.9**.
+
+| Finding | What changed | Where |
+|---|---|---|
+| **R1** a bet Stake took could be recorded as failed, and a chain then bet the same win again | An order sent with no answer becomes **`unknown`**, never `failed`: its slip is not settled, voided or rolled on, and its stake counts as money in play. Only a clear answer from Stake decides (a bet id = placed, Stake's own error list = failed); a broken request, a non-JSON error page or an answer without a bet id is `unknown`. Late answers are accepted and repeated ones change nothing. Unknown orders are matched to your Stake bets (same outcomes, amount, placed just after sending: `stake.clock_skew_minutes`, `unknown_match_minutes`); after `unknown_give_up_hours`, and only once the Active list was read well after the order, one with no match is `failed`. A bet found placed after being given up reopens its slip. The same order always sends the same one-time key (`order_seed`), so Stake can recognise a repeat. The helper keeps every answer in `chrome.storage` and sends it again on each tick until the app has it, taking no new order meanwhile. The Logs health strip lists unknown orders. | `backend/execution/reconcile.py`; `order_result`, `next_order` in `backend/api/routes_stake.py`; `settle` in `backend/strategies/engine.py`; `order_seed` in `stake_requests.py`; `keepResult`, `deliverResults` in `extension/content.js` |
+| **R6** order status changes could overwrite each other | Approve, reject and the helper's answer lock the order row while they change it; the helper picks orders with `SKIP LOCKED`; the kick-off expiry only changes an order still queued (`set_status_if`). The "sent, no answer" sweep also runs in every settle, not only when the helper asks for work. | `reconcile.set_status_if`, `sweep_unanswered`; `_transition` in `routes_stake.py` |
+| **R7** queued orders ignored later changes | Switching a strategy off or archiving it cancels its queued real orders. Right before an order goes out it is checked again: strategy off or archived → cancelled; an order no person approved that is now above `STAKE_APPROVAL_ABOVE` → back to waiting for approval. A mode change does **not** cancel anything: the owner's rule (2026-12-05) is that slips follow through in the mode they were made in. | `cancel_queued_orders`, `dispatch_problem` in `reconcile.py`; `update_strategy` in `routes_strategies.py` |
+| **R8** the helper's self-update was never called | `tick()` calls `selfUpdate` right after a good heartbeat, before any bet starts. v0.1.8 never calls it, so **reload the extension by hand once more** to get v0.1.9; from then on it updates itself. | `extension/content.js`, `extension/manifest.json` |
 
 ## Phase 1: keep the loop running and the money rules on (done 2026-12-08)
 
