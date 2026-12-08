@@ -152,8 +152,9 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 Two in-depth reviews were written on 2026-12-06: `docs/code-review-2026-12-06.md` (code, security, data, platform)
 and `docs/ml-model-review.md` (the models). They are the owner's reference documents: **never edit them** (on the
 owner's laptop they sit untracked in the main checkout's `docs/`). The plan and progress live in
-**`docs/review-phases.md`**: eight phases, one PR each, in the code review's "Fix first" order. A new chat should
-read that file, take the next phase marked "To do", and update its table when done.
+**`docs/review-phases.md`**. **One review at a time (owner, 2026-12-08):** Part A (phases 1–8) finishes the code
+review first, in its "Fix first" order; Part B (phases 9–13), the model review, starts only after that. A new chat
+should read that file, take the next phase marked "To do" (Part A before Part B), and update its table when done.
 
 **Phase 1 (done 2026-12-08): the loop keeps running and the money rules stay on.**
 - **L1:** the fixtures/predictions refresh and the strategies step can no longer stop a cycle: results, retrain,
