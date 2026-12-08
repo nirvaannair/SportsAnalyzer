@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database.models import StakeBet, StakeOperation, StakeOrder, StakeOutcome
 from backend.execution.guardrails import Limits, check_new_order, needs_approval
+from backend.execution.reconcile import AUTO_APPROVED
 from backend.execution.stake_requests import (
     MULTI_SUFFIX,
     TemplateError,
@@ -81,7 +82,7 @@ async def create_stake_order(session: AsyncSession, outcomes: StakeOutcome | lis
         amount=amount, currency=limits.currency, min_price=None, price_at_creation=round(price, 3),
         status="approved" if approve_now else "pending_approval",
         approved_at=datetime.now(UTC) if approve_now else None,
-        status_detail=detail or ("Auto mode: approved by strategy" if approve_now else None),
+        status_detail=detail or (AUTO_APPROVED if approve_now else None),
         request_preview=preview,
     )
     session.add(order)

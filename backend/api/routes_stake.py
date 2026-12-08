@@ -48,6 +48,12 @@ from backend.execution.orders import (
     create_cashout_order,
     create_stake_order,
 )
+from backend.execution.reconcile import (
+    classify_answer,
+    dispatch_problem,
+    reopen_voided_slip,
+    sweep_unanswered,
+)
 from backend.execution.stake_link import link_stake_fixtures, store_parsed
 from backend.execution.stake_parse import parse_payload, parse_start
 from backend.execution.stake_requests import (
@@ -60,6 +66,7 @@ from backend.execution.stake_requests import (
     describe_operation,
     is_bet_mutation,
     is_settled_list,
+    order_seed,
     parse_sport_bets,
     template_name,
 )
@@ -227,7 +234,8 @@ async def create_order(body: NewOrder) -> dict[str, Any]:
 
 async def _transition(order_id: int, allowed: tuple[str, ...], new_status: str, **values: Any) -> dict[str, Any]:
     async with AsyncSessionFactory() as session:
-        order = await session.get(StakeOrder, order_id)
+        # Locked while it changes, so the helper taking it or an expiry can't overwrite this change (R6).
+        order = await session.get(StakeOrder, order_id, with_for_update=True)
         if order is None:
             raise HTTPException(404, "Order not found")
         if order.status not in allowed:
@@ -504,15 +512,12 @@ async def next_order() -> dict[str, Any]:
     """Hand the oldest approved order to the helper, if every guardrail still allows it."""
     limits = Limits.from_env()
     async with AsyncSessionFactory() as session:
-        # An order "sent" but never answered is marked failed (not retried: it may have gone through).
-        stale = (await session.execute(select(StakeOrder).where(
-            StakeOrder.status == "sent", StakeOrder.sent_at < datetime.now(UTC) - timedelta(minutes=cfg("stake.sent_timeout_minutes"))))).scalars().all()
-        for o in stale:
-            o.status, o.finished_at = "failed", datetime.now(UTC)
-            o.status_detail = "No answer from the helper within 2 minutes. Check My Bets on Stake before retrying."
-
+        # An order "sent" but never answered becomes "unknown" (never re-sent: it may have gone through; R1).
+        await sweep_unanswered(session)
+        # skip_locked: an order a cancel or an expiry is changing right now is left alone, not waited for (R6)
         order = (await session.execute(select(StakeOrder).where(StakeOrder.status == "approved")
-                                       .order_by(StakeOrder.approved_at).limit(1).with_for_update())).scalar_one_or_none()
+                                       .order_by(StakeOrder.approved_at).limit(1)
+                                       .with_for_update(skip_locked=True))).scalar_one_or_none()
         if order is None:
             await session.commit()
             return {"order": None}
@@ -531,6 +536,15 @@ async def next_order() -> dict[str, Any]:
         if op is None or not enabled:
             await session.commit()  # leave it approved; it goes out once both are true
             return {"order": None, "reason": "Execution is off" if not enabled else "Bet request not learned yet"}
+        stop = await dispatch_problem(session, order, limits)  # the strategy or the threshold changed since (R7)
+        if stop is not None:
+            order.status, order.status_detail = stop
+            if order.status == "rejected":
+                order.finished_at = datetime.now(UTC)
+            else:
+                order.approved_at = None
+            await session.commit()
+            return {"order": None, "reason": order.status_detail}
         from backend.execution.bettable import order_problems
 
         # Re-check every leg right before sending: still open on Stake, fresh price, not kicked off, same fixture.
@@ -545,7 +559,7 @@ async def next_order() -> dict[str, Any]:
             check_dispatch(order.amount, order.currency, limits, await _exposure(session), enabled)
             outcome = order.outcome_ids if order.kind == "multi" else order.outcome_id
             request = build_bet_request(op.operation_name.replace(MULTI_SUFFIX, ""), op.query, op.sample_variables,
-                                        outcome, order.amount, order.currency)
+                                        outcome, order.amount, order.currency, identifier_seed=order_seed(order))
         except (GuardrailError, TemplateError) as exc:
             order.status, order.status_detail, order.finished_at = "blocked", str(exc), datetime.now(UTC)
             await session.commit()
@@ -564,13 +578,19 @@ class OrderResult(BaseModel):
 
 @router.post("/helper/orders/{order_id}/result")
 async def order_result(order_id: int, body: OrderResult) -> dict[str, Any]:
+    """The helper's answer for an order it was given. Late answers (the order already "unknown", or given up) are
+    still taken, and an answer that comes again changes nothing, so the helper can retry until it gets through (R1)."""
     async with AsyncSessionFactory() as session:
-        order = await session.get(StakeOrder, order_id)
-        if order is None or order.status != "sent":
-            raise HTTPException(409, "Order is not waiting for a result")
+        order = await session.get(StakeOrder, order_id, with_for_update=True)  # one change at a time (R6)
+        if order is None:
+            raise HTTPException(404, "Order not found")
+        if order.status in ("pending_approval", "approved", "blocked", "rejected"):
+            raise HTTPException(409, f"Order is {order.status}: it was never sent")
         response = _scrub(body.response or {})
-        placed, bet_id, message = bet_result(response) if body.response else (False, None, body.error or "Error")
+        now = datetime.now(UTC)
         if order.kind == "cashout":
+            if order.status != "sent":
+                return _order_json(order)  # already decided
             data = (body.response or {}).get("data") or {}
             result = data.get("cashoutSportBet") if isinstance(data, dict) else None
             ok = bool(result) and not (body.response or {}).get("errors")
@@ -580,11 +600,27 @@ async def order_result(order_id: int, body: OrderResult) -> dict[str, Any]:
                 order.status_detail = f"Cashed out for ₹{payout:g}" if isinstance(payout, int | float) else "Cashed out"
                 order.placed_price = payout if isinstance(payout, int | float) else None
             else:
+                message = bet_result(response)[2] if body.response else (body.error or "Error")
                 order.status, order.status_detail = "failed", body.error or message
-        else:
-            order.status = "placed" if placed else "failed"
-            order.stake_bet_id, order.status_detail = bet_id, message
-        order.response, order.finished_at = response, datetime.now(UTC)
+            order.response, order.finished_at = response, now
+            await session.commit()
+            return _order_json(order)
+
+        state, bet_id, message = classify_answer(body.response, body.error)
+        if order.status == "placed" or (state != "placed" and order.status == "failed"):
+            return _order_json(order)  # the same answer again, or nothing new
+        if state == "placed":
+            was = order.status
+            order.status, order.stake_bet_id, order.finished_at = "placed", bet_id, now
+            order.status_detail = message if was == "sent" else f"Placed (Stake's answer came late; was {was})"
+            if was == "failed":  # given up on, but Stake did take it: its slip is real money again
+                await reopen_voided_slip(session, order)
+        elif state == "failed":
+            order.status, order.status_detail, order.finished_at = "failed", message, now
+        else:  # no clear answer: Stake may have taken it; matched against your Stake bets (reconcile)
+            order.status = "unknown"
+            order.status_detail = f"{message}: matching it against your Stake bets (it is never sent again)"
+        order.response = response or order.response
         await session.commit()
         return _order_json(order)
 
@@ -617,6 +653,8 @@ async def helper_bets(body: BetList) -> dict[str, Any]:
         await _store_stake_bets(session, bets)
         if listed is None:  # not the Active list: the Settled one was read
             await _put(session, "stake_settled_list_at", datetime.now(UTC).isoformat())
+        else:  # orders with no answer are given up only once this list has been read well after them (R1)
+            await _put(session, "stake_active_list_at", datetime.now(UTC).isoformat())
         # A bet that has left Stake's active list is settled (or cashed out). Only trust a full
         # list: one that is really the active list and shorter than the requested page size.
         if listed is not None and len(listed) < cfg("stake.active_list_limit"):

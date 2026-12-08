@@ -136,6 +136,18 @@ async def market_prices(session: AsyncSession, match_ids: list[int]) -> dict[tup
 # ----------------------------------------------------------------------------- settlement
 
 async def settle(session: AsyncSession) -> int:
+    from backend.execution.reconcile import (
+        IN_FLIGHT,
+        resolve_unknown,
+        set_status_if,
+        sweep_unanswered,
+    )
+
+    # Real orders first: unanswered ones become "unknown", and unknown ones are matched to your Stake bets (R1). The
+    # sweep also runs here, not only when the helper asks for work, so a helper that never comes back can't leave an
+    # order "sent" for ever.
+    await sweep_unanswered(session)
+    await resolve_unknown(session)
     open_bets = (await session.execute(
         select(StrategyBet, Match).join(Match, Match.id == StrategyBet.match_id).where(StrategyBet.status == "open")
     )).all()
@@ -147,12 +159,15 @@ async def settle(session: AsyncSession) -> int:
             bet.status, bet.profit, bet.settled_at = "void", 0.0, now  # the real bet never happened
             settled += 1
             continue
+        if order is not None and order.status in IN_FLIGHT:
+            continue  # Stake may have taken it: never settled, voided or rolled on until that is known (R1)
         kicked_off = match.kickoff_at is not None and match.kickoff_at <= now or match.match_date < date.today()
         if order is not None and order.status in ("pending_approval", "approved") and kicked_off:
-            order.status, order.finished_at = "rejected", now
-            order.status_detail = "Expired: the match started before the bet was placed"
-            bet.status, bet.profit, bet.settled_at = "void", 0.0, now
-            settled += 1
+            # Only if it is still queued: the helper may have taken it a moment ago (R6).
+            if await set_status_if(session, order, ("pending_approval", "approved"), "rejected", finished_at=now,
+                                   status_detail="Expired: the match started before the bet was placed"):
+                bet.status, bet.profit, bet.settled_at = "void", 0.0, now
+                settled += 1
             continue
         if bet.market == "multi":
             is_win = await _multi_outcome(session, bet)
@@ -198,7 +213,7 @@ async def strategy_bankroll(session: AsyncSession, strategy: Strategy):
 async def open_real_stakes(session: AsyncSession, currency: str) -> float:
     """Real money in bets that haven't settled: Stake has taken it out of the available balance, but it is still
     the owner's. The helper's list of open Stake bets, plus orders Stake may already have taken that the list
-    can't show yet: sent with no answer, or placed since the list was last read."""
+    can't show yet: sent with no answer (or no answer for good, "unknown"), or placed since the list was last read."""
     from backend.database.models import StakeBet
 
     in_list = (await session.execute(select(func.coalesce(func.sum(StakeBet.amount), 0.0)).where(
@@ -209,7 +224,7 @@ async def open_real_stakes(session: AsyncSession, currency: str) -> float:
         newer &= func.coalesce(StakeOrder.finished_at, StakeOrder.created_at) > list_read
     in_flight = (await session.execute(select(func.coalesce(func.sum(StakeOrder.amount), 0.0)).where(
         StakeOrder.kind.in_(["bet", "multi"]), func.lower(StakeOrder.currency) == currency,
-        (StakeOrder.status == "sent") | newer))).scalar_one()
+        StakeOrder.status.in_(["sent", "unknown"]) | newer))).scalar_one()
     return float(in_list) + float(in_flight)
 
 

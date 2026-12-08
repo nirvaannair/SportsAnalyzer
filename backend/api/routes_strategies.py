@@ -203,10 +203,17 @@ async def update_strategy(strategy_id: int, fields: StrategyFields) -> dict[str,
         await _check_model(session, fields.model)
         if fields.target_odds == 0:
             strategy.target_odds = None
+        was_live = strategy.enabled and not strategy.archived
         for key, value in values.items():
             setattr(strategy, key, value)
         if fields.resume:
             strategy.paused_reason = None
+        if was_live and (not strategy.enabled or strategy.archived):
+            # Real bets still waiting to go out are cancelled with it; nothing it queued goes out later (R7).
+            from backend.execution.reconcile import cancel_queued_orders
+
+            await cancel_queued_orders(session, strategy.id, f"Cancelled: strategy {strategy.name} was "
+                                                             f"{'archived' if strategy.archived else 'switched off'}")
         await session.commit()
         return _json(strategy)
 
