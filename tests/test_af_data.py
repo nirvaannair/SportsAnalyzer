@@ -287,6 +287,6 @@ async def test_coverage_route_is_served(monkeypatch) -> None:
         return {"seasons": [], "fresh": fresh}
 
     monkeypatch.setattr(af_coverage, "cached_coverage", fake)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         answer = await client.get("/api/collector/api-football/coverage?fresh=true")
     assert answer.json() == {"seasons": [], "fresh": True}

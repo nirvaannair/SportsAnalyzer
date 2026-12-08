@@ -8,6 +8,8 @@ from uuid import uuid4
 
 import aiohttp
 
+from backend.collector.providers import check_endpoint
+
 from .base import (
     ProviderAdapter,
     ProviderCapability,
@@ -154,7 +156,7 @@ class ApiFootballAdapter(ProviderAdapter):
                 ProviderCapability.TEAM_STATISTICS,
                 ProviderCapability.PLAYER_TRANSFERS,
                 ProviderCapability.PLAYER_INJURIES,
-                ProviderCapability.ODDS,
+                # No ODDS: the app never asks a data provider for prices (code review S7).
             }
         )
 
@@ -265,6 +267,9 @@ class ApiFootballAdapter(ProviderAdapter):
             raise ValueError(
                 "Provider endpoint must not be empty."
             )
+
+        # The same refusal as the collector: no odds endpoints, whoever calls (code review S7).
+        check_endpoint(context.endpoint, self.name)
 
         await self.initialize()
 

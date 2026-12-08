@@ -1,5 +1,6 @@
 # Environment / secrets
 .env
+extension/helper_secret.json
 .env.*
 !.env.example
 # Dashboard start-up config (no secrets)

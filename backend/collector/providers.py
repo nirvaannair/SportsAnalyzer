@@ -144,8 +144,7 @@ def _openligadb_tasks() -> list[TaskSpec]:
 
 
 def _thesportsdb_tasks() -> list[TaskSpec]:
-    provider = PROVIDERS["thesportsdb"]
-    return [TaskSpec("teams", f"{provider.key()}/lookup_all_teams.php", {"id": lg["thesportsdb"]}, f"Teams {lg['name']}", 10)
+    return [TaskSpec("teams", "lookup_all_teams.php", {"id": lg["thesportsdb"]}, f"Teams {lg['name']}", 10)
             for lg in cfg("leagues") if lg.get("thesportsdb")]
 
 

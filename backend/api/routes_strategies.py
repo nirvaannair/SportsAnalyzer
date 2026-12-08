@@ -80,10 +80,15 @@ async def _ensure_defaults(session) -> None:
         await session.commit()
 
 
-@router.get("")
-async def list_strategies(include_archived: bool = False) -> list[dict[str, Any]]:
+async def ensure_starters() -> None:
+    """At API start-up: the starter strategies and the simple setup (never on a GET: code review S5)."""
     async with AsyncSessionFactory() as session:
         await _ensure_defaults(session)
+
+
+@router.get("")
+async def list_strategies(include_archived: bool = False) -> list[dict[str, Any]]:
+    async with AsyncSessionFactory() as session:  # read only: starters are made at start-up (ensure_starters, S5)
         query = select(Strategy).order_by(Strategy.id)
         if not include_archived:
             query = query.where(Strategy.archived.is_(False))

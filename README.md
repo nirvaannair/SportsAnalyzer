@@ -57,7 +57,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-08, code review phases 1, 2a + 8: loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-08, code review phases 1, 2a, 2b, 3 + 8: only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -182,6 +182,25 @@ should read that file, take the next phase marked "To do" (Part A before Part B)
   to do (phase 7, P2).
 - Tests: `tests/test_review_phase1.py` (one group per finding, including a check that the old `IN` query really
   fails on Postgres with 40,000 ids).
+
+**Phase 3 (done 2026-12-08): only the dashboard can drive the API** (details in `docs/review-phases.md`).
+- **S1/S5:** the API answers only requests addressed to this computer (`app.allowed_hosts`) and refuses anything a
+  browser marks as cross-site, so no website can use it, even with DNS tricks. GETs never write: dead runs are saved
+  by the automation loop (`backend/core/runs.py`), starter strategies are made at start-up.
+- **S2/S4:** no route hands out the Stake token any more (delete `STAKE_ACCESS_TOKEN` from `.env`: nothing uses it).
+  The helper's routes need **this install's helper secret**, which the API writes into
+  `extension/helper_secret.json` (git-ignored) and the extension reads from its own folder: nothing to copy or
+  pair. The helper passes the Stake tab only read-only queries and the one bet request in
+  `extension/allowed_operations.json`. Helper **v0.1.11** loads by itself.
+- **S3:** paths, web addresses, `[startup]`, the log secret patterns and the pinned Stake requests are read-only on the
+  Settings page (edit `config/settings.toml`); data files must be inside `data/`.
+- **S6:** packages install from the hashed `requirements.lock` (after changing `requirements.txt`, regenerate it
+  with `pip-compile --generate-hashes`). A crashing server restarts with growing waits (`[startup]`
+  `restart_max_seconds`, `quick_crash_seconds`); after `rollback_after_crashes` quick crashes the API goes back to
+  the last commit that started cleanly (`data/startup/good_commit`) and start-up skips the bad one.
+- **S7:** wider secret filter; TheSportsDB key only at send time (migration `b5d7f9a1c3e6`); bounded query parameters
+  (`app.max_rows`, `max_log_lines`, `max_days`, `logs.max_search_chars`, `logs.search_timeout_ms`).
+- Tests: `tests/test_review_phase3.py`.
 
 **Phase 2b (done 2026-12-08): the rest of the real-money path** (details in `docs/review-phases.md`).
 - **R3:** right before a real bet goes out, its total price on Stake is checked: more than

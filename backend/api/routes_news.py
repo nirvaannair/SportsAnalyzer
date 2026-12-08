@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Query
 from sqlalchemy import func, literal_column, select, union_all
 
+from backend.api import params
 from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
 from backend.database.models import Competition, Match, NewsArticle, NewsMention, Team
@@ -25,7 +26,7 @@ def _labels() -> dict[str, str]:
 @router.get("/articles")
 async def articles(league: str | None = None, team_id: int | None = None, injury: bool | None = None,
                    source: str | None = None, scope: str | None = None,
-                   limit: int = Query(60, le=300)) -> list[dict[str, Any]]:
+                   limit: int = Query(60, ge=1, le=300)) -> list[dict[str, Any]]:
     """Latest articles. league = about a club that plays in it now (or from that league's own feed);
     scope = only articles about at least one club in the scope ([teams.scopes])."""
     async with AsyncSessionFactory() as session:
@@ -76,7 +77,8 @@ async def team_leagues(session) -> dict[int, str]:
 
 
 @router.get("/teams")
-async def team_mood(league: str | None = None, days: int = 7, scope: str | None = None) -> dict[str, Any]:
+async def team_mood(league: str | None = None, days: int = Query(7, ge=1), scope: str | None = None) -> dict[str, Any]:
+    params.days(days)
     """7-day news mood per club, for the clubs in the scope ([teams.scopes]), under the division each plays in now."""
     since = datetime.now(UTC) - timedelta(days=days)
     async with AsyncSessionFactory() as session:
@@ -112,10 +114,10 @@ async def team_mood(league: str | None = None, days: int = 7, scope: str | None 
 
 
 @router.get("/sources")
-async def sources(days: int | None = None) -> dict[str, Any]:
+async def sources(days: int | None = Query(None, ge=1)) -> dict[str, Any]:
     """Every news source with how many articles it gave: in total, in the last `days` (default news.feature_days),
     how many of those were linked to one of our teams, and its newest article."""
-    days = days or cfg("news.feature_days")
+    days = params.days(days or cfg("news.feature_days"))
     since = datetime.now(UTC) - timedelta(days=days)
     async with AsyncSessionFactory() as session:
         recent = NewsArticle.published_at >= since

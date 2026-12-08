@@ -236,7 +236,8 @@ def template_name(operation_name: str, kind: str, variables: dict[str, Any]) -> 
 
 
 def is_cashout_mutation(operation_name: str, kind: str) -> bool:
-    return kind == "mutation" and "cashout" in operation_name.lower()
+    """The cash-out request: exactly the mutation named stake.cashout_operation, like the bet request (S4)."""
+    return kind == "mutation" and operation_name == cfg("stake.cashout_operation")
 
 
 _BET_ID = re.compile(r"^betId$|^id$|^iid$", re.I)

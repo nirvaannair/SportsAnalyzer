@@ -3,7 +3,7 @@
 // learned, and, ONLY if execution is switched on in the dashboard, asks for the next bet
 // you approved and places it from this tab, using this tab's own logged-in session.
 
-const VERSION = '0.1.10';
+const VERSION = '0.1.11';
 const MARK = '__sportsanalyzer__';
 const POLL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 30000; // a request that hangs (e.g. the app restarting) is given up after this
@@ -63,11 +63,10 @@ function cookie(name) {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
+// Your Stake tab's own session; the app never holds a Stake token (code review S2).
 async function accessToken() {
   const fromCookie = cookie('session');
-  if (fromCookie) return { token: fromCookie, source: 'stake-tab' };
-  const reply = await send({ type: 'token' });
-  return { token: reply && reply.ok ? reply.result.token : null, source: 'env-fallback' };
+  return { token: fromCookie, source: fromCookie ? 'stake-tab' : 'none' };
 }
 
 async function graphql(body) {
