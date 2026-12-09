@@ -48,9 +48,12 @@ def test_api_football_asks_for_every_season_newest_first_only_for_our_leagues(mo
     assert {t.params["season"] for t in lists} == set(range(first, 2027))
     current = {t.kind for t in lists if t.params["season"] == 2026}
     older = {t.kind for t in lists if t.params["season"] < 2026}
-    assert current == {"current_fixtures", "current_injuries"} and older == {"fixtures", "injuries"}
-    refresh = cfg("collector.providers.api_football.refresh_days")
+    season_kinds = {"fixtures", "injuries", *(s["kind"] for s in cfg("collector.providers.api_football.season_endpoints"))}
+    assert older == season_kinds and current == {f"current_{k}" for k in season_kinds}
+    refresh = providers.refresh_rules("api_football")
     assert set(current) <= set(refresh) and not set(older) & set(refresh)  # finished seasons aren't re-fetched
+    paged = [t for t in lists if t.endpoint == "players"]
+    assert paged and all(t.params["page"] == 1 for t in paged)  # later pages once page 1 says how many
     # Coverage first, then season by season: every 2026 list before any 2025 one, 2024 before the older ones.
     assert max(t.priority for t in cover) < min(t.priority for t in lists)
     by_season = {}
