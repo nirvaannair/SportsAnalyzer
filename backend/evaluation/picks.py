@@ -20,8 +20,13 @@ in the pooled fits (one match, one result).
 
 Only the model's own chance goes in, never a price (README §5.0): the map is learned from real
 results and changes betting decisions only (strategies, Value bets page). The models'
-predictions, the forward test and training are untouched. A cross-validated check (picks of
-held-out matches scored by a map fitted without them) shows whether it really helps.
+predictions, the forward test and training are untouched.
+
+Model review ML 2: the map rests mainly on the walk-forward back-test's value picks (tens of thousands of finished
+matches, chosen by the same value rule as the forward test at football-data.co.uk's prices) and is used only while
+it is confirmed live: the map fitted on the back-test picks must beat the model's own chance on the later live picks
+by picks.min_logloss_gain (`judge`). Every chance it sees is the model's own, before the pattern corrector and the
+forward-test temperature (ML 12), so the three layers never stack on a betting decision.
 """
 
 from __future__ import annotations
@@ -46,6 +51,8 @@ from backend.database.models import (
     ForwardPrediction,
     Match,
     MockBet,
+    ModelRun,
+    Prediction,
 )
 
 STATE_KEY = "pick_calibration"
@@ -190,7 +197,90 @@ def evaluate(frame: pd.DataFrame) -> dict[str, Any]:
     return {"overall": _scores(frame, cv), "models": by_model, "markets": by_market}
 
 
+def judge(backtest: pd.DataFrame, live: pd.DataFrame) -> dict[str, Any]:
+    """Is the correction worth using? Fitted only on the back-test's picks (all earlier than the live ones) and scored
+    on the live picks, it must lower their log loss by picks.min_logloss_gain. Without back-test picks, the
+    time-ordered check on the live picks alone decides. Too few live picks: not yet."""
+    c = cfg("picks")
+    out: dict[str, Any] = {"n_live": int(len(live)), "n_backtest": int(len(backtest)), "passed": False}
+    unique = int(_pick_key(live).nunique()) if not live.empty else 0
+    if unique < c["min_picks"]:
+        out["why"] = f"{unique} settled live picks; {c['min_picks']} needed to confirm the correction"
+        return out
+    earlier = backtest[backtest["date"] < live["date"].min()] if not backtest.empty else backtest
+    out["n_backtest"] = int(len(earlier))
+    if not earlier.empty:  # only back-test picks from before the first live pick: the live results stay unseen
+        fixed = apply_frame({**fit_all(earlier), "active": True}, live)
+        out["method"] = "fitted on the back-test's value picks, scored on the later live picks"
+    else:
+        fixed = cross_validate(live)
+        out["method"] = "time-ordered check on the live picks"
+    y, raw = live["won"].to_numpy(dtype=float), live["p"].to_numpy(dtype=float)
+    out["logloss_raw"], out["logloss_corrected"] = round(_logloss(raw, y), 5), round(_logloss(fixed, y), 5)
+    out["gain"] = round(out["logloss_raw"] - out["logloss_corrected"], 5)
+    out["passed"] = out["gain"] >= c["min_logloss_gain"]
+    out["why"] = (f"lowers the live picks' log loss by {out['gain']:.4f}" if out["passed"] else
+                  f"doesn't help the live picks enough ({out['gain']:+.4f}; {c['min_logloss_gain']} needed)")
+    return out
+
+
 # ----------------------------------------------------------------------------- data + state
+
+def _won(market: str, selection: str, home: int, away: int) -> int:
+    if market == "1x2":
+        return int({"home": home > away, "draw": home == away, "away": home < away}[selection])
+    total = home + away
+    return int(total > cfg("picks.goal_line") if selection == "over" else total < cfg("picks.goal_line"))
+
+
+async def load_backtest_picks(session: AsyncSession) -> pd.DataFrame:
+    """The value picks of the latest walk-forward back-test of each model in picks.backtest_models (empty: the
+    strategies' default model): the forward test's value rule (forward.mock_picks) at football-data.co.uk's prices,
+    with the model's own out-of-sample chance and the result."""
+    from backend.evaluation.metrics import load_prices
+    from backend.forward import mock_picks
+
+    rows: list[dict[str, Any]] = []
+    for model in cfg("picks.backtest_models") or [cfg("strategies.default_model")]:
+        run_id = (await session.execute(select(func.max(ModelRun.id)).where(
+            ModelRun.model == model, ModelRun.kind == "backtest"))).scalar_one()
+        if run_id is None:
+            continue
+        found = (await session.execute(
+            select(Prediction.match_id, Prediction.p_home, Prediction.p_draw, Prediction.p_away, Prediction.p_over25,
+                   Match.home_goals, Match.away_goals, Match.match_date, Competition.code)
+            .join(Match, Match.id == Prediction.match_id)
+            .join(Competition, Competition.id == Match.competition_id)
+            .where(Prediction.run_id == run_id, Match.status == "finished", Match.home_goals.is_not(None),
+                   Match.away_goals.is_not(None), Prediction.p_home.is_not(None)))).all()
+        if not found:
+            continue
+        table = await load_prices(session, [int(r[0]) for r in found])
+        by_match = {int(r["match_id"]): {k: v for k, v in r.items() if k != "match_id" and pd.notna(v)}
+                    for r in table.to_dict("records")} if "match_id" in table else {}
+        for match_id, home, draw, away, over, hg, ag, day, league in found:
+            chances = {"p_home": home, "p_draw": draw, "p_away": away, "p_over25": over}
+            for pick in mock_picks(chances, by_match.get(int(match_id), {})):
+                if pick["rule"] != "value":
+                    continue
+                rows.append({"source": "backtest", "model": model, "match_id": int(match_id),
+                             "market": pick["market"], "selection": pick["selection"], "p": float(pick["p_model"]),
+                             "price": pick["price"], "won": _won(pick["market"], pick["selection"], hg, ag),
+                             "league": league, "date": day})
+    return pd.DataFrame(rows, columns=COLUMNS)
+
+
+def own_chance(raw: dict[str, Any], market: str, selection: str, p: float) -> float:
+    """The model's own chance for a forward-test pick: before the pattern corrector (model review ML 12) and the
+    temperature (code review L9), as the back-test's chances are."""
+    base = raw.get("pattern_raw") or {}
+    column = {"1x2": f"p_{selection}", "ou25": "p_over25", "btts": "p_btts"}.get(market)
+    value = base.get(column) if base else (raw.get(column) if market == "1x2" else None)
+    if value is None:
+        return p
+    flipped = (market == "ou25" and selection == "under") or (market == "btts" and selection == "no")
+    return 1 - float(value) if flipped else float(value)
+
 
 async def load_picks(session: AsyncSession) -> pd.DataFrame:
     """Settled picks: forward-test value picks and every bet leg the models chose (one row per
@@ -206,8 +296,7 @@ async def load_picks(session: AsyncSession) -> pd.DataFrame:
                 .join(Match, Match.id == ForwardPrediction.match_id)
                 .join(Competition, Competition.id == Match.competition_id)
                 .where(MockBet.rule == "value", MockBet.status.in_(["won", "lost"])))).all():
-            if market == "1x2" and (raw or {}).get(f"p_{selection}") is not None:
-                p = raw[f"p_{selection}"]  # the model's own chance, before the temperature (code review L9)
+            p = own_chance(raw or {}, market, selection, p)
             rows.append({"source": "forward", "model": model, "match_id": match_id, "market": market,
                          "selection": selection, "p": p, "price": price, "won": int(status == "won"),
                          "league": league, "date": day})
@@ -244,9 +333,13 @@ async def refresh(session: AsyncSession, force: bool = False) -> dict[str, Any]:
     """Refit the map (and its cross-validated check) when new picks have settled."""
     import asyncio
 
-    frame = await load_picks(session)
+    live = await load_picks(session)
+    backtest = await load_backtest_picks(session) if cfg("picks.fit_on_backtest") else pd.DataFrame(columns=COLUMNS)
+    if not live.empty:  # a match the live picks hold counts once, as its live pick
+        backtest = backtest[~backtest["match_id"].isin(live["match_id"])]
+    frame = pd.concat([f for f in (backtest, live) if not f.empty] or [live], ignore_index=True)
     current = await load_state(session)
-    signature = _signature(frame)
+    signature = f"{_signature(live)}|{_signature(backtest)}"
     settings_stamp = repr(sorted(cfg("picks").items()))
     if not force and current.get("signature") == signature and current.get("settings") == settings_stamp:
         return {"picks": "unchanged", "n_unique": current.get("n_unique", 0)}
@@ -255,8 +348,12 @@ async def refresh(session: AsyncSession, force: bool = False) -> dict[str, Any]:
                                  "leagues": {}, "markets": {}, "models": {}}
     else:
         state = await asyncio.to_thread(fit_all, frame)
-        state["cv"] = await asyncio.to_thread(evaluate, frame) if frame["match_id"].nunique() >= cfg("picks.cv_folds") else None
+        state["cv"] = await asyncio.to_thread(evaluate, live) if not live.empty \
+            and live["match_id"].nunique() >= cfg("picks.cv_folds") else None
         state["sources"] = {str(k): int(v) for k, v in frame["source"].value_counts().items()}
+    # Used only while confirmed on the live picks (model review ML 2); the map itself rests on every pick.
+    state["check"] = await asyncio.to_thread(judge, backtest, live)
+    state["active"] = bool(cfg("picks.enabled")) and state["check"]["passed"]
     state.update(signature=signature, settings=settings_stamp, fitted_at=datetime.now(UTC).isoformat())
     statement = insert(AppSetting).values(key=STATE_KEY, value=state)
     await session.execute(statement.on_conflict_do_update(index_elements=["key"], set_={"value": statement.excluded.value}))
@@ -290,4 +387,5 @@ async def evidence(session: AsyncSession) -> dict[str, Any]:
     overall = ((state.get("cv") or {}).get("overall")) or {}
     return {"legs": legs, "forward_matches_settled": forward, "picks": state.get("n_unique", 0),
             "correction_active": bool(state.get("active")), "pooled": state.get("pooled"),
+            "correction_check": state.get("check"),
             "picks_logloss_raw": overall.get("logloss_raw"), "picks_logloss_corrected": overall.get("logloss_corrected")}

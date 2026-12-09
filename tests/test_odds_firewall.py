@@ -152,7 +152,7 @@ FITTING_FUNCTIONS = {
                             "ml_live_predictions"),
     "backend/forward.py": ("apply_temperature", "fit_temperature", "judge_temperature", "calibrate",
                            "untemper_1x2", "run_temperature", "calibrate_predictions"),
-    "backend/evaluation/picks.py": ("logit", "fit_map", "fit_all", "apply_frame", "corrected", "cross_validate",
+    "backend/evaluation/picks.py": ("logit", "fit_map", "fit_all", "apply_frame", "corrected", "cross_validate", "judge",
                                     "_params"),
     "backend/patterns.py": ("load_predictions", "build_all_features", "live_feature_groups", "with_corrected",
                             "apply_live"),

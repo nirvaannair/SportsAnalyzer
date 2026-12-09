@@ -161,8 +161,13 @@ Those out-of-sample predictions (about 32,000 matches) are the backtest that eve
 3. **Selected-pick correction** (`backend/evaluation/picks.py`). The picks a strategy chooses are, by
    construction, the ones where the model is most above the price. That is often where the model is too
    optimistic (the winner's curse). A logistic map `logit(p') = a + b·logit(p) + league offset` is fitted on
-   every settled pick (147 so far) and pulls those chances down. It is applied **per selection**, so after
-   correction home/draw/away no longer add up to 100%. That is expected.
+   the walk-forward back-test's value picks (about 34,000: the model said 38%, they won 31%) and every settled
+   live pick, and pulls those chances down. Since 2026-12-09 (model review ML 2) it is **used only while it is
+   confirmed live**: the map fitted on the back-test picks dated before the first live pick must lower the live
+   picks' log loss by `picks.min_logloss_gain` (on 2026-12-09: 0.6001 → 0.5908 on 1,618 live picks). It works on
+   the model's own chance, before the pattern corrector and the temperature (ML 12), so those layers never stack
+   on a bet. It is applied **per selection**, so after correction home/draw/away no longer add up to 100%. That
+   is expected.
 
 ### 4.4 Value, and what a claimed edge is really worth
 `value = corrected chance × Stake price − 1`. A strategy bets when value ≥ its `min_edge`.

@@ -131,12 +131,23 @@ function Correction() {
       <div className="space-y-4 px-5 py-4 text-sm">
         <p className="text-zinc-600 dark:text-zinc-300">
           The picks we choose are the ones where a model is most above the price, so they include the model's biggest
-          over-estimates. This layer is fitted on our own settled picks ({c.n_picks ?? 0} results, {c.n_unique ?? 0} distinct
-          selections; needs {c.settings.min_picks}) and pulls each chance back to what such picks actually win:
-          logit(chance) → a + b·logit(chance) + league offset, per model and market, shrunk towards the pooled fit when
-          a group has few results. It uses only the model's chance and the result, never the bookmaker price.
+          over-estimates. This layer is fitted on the back-test's value picks and our own settled picks ({c.n_picks ?? 0}
+          results{c.sources ? ` — ${Object.entries(c.sources).map(([k, n]) => `${n.toLocaleString('en-IN')} ${k}`).join(', ')}` : ''})
+          and pulls each chance back to what such picks actually win: logit(chance) → a + b·logit(chance) + league
+          offset, per model and market, shrunk towards the pooled fit when a group has few results. It uses only the
+          model's own chance (before the pattern corrector and the temperature) and the result, never the bookmaker
+          price. It is used only while the map fitted on the back-test lowers the log loss of the later live picks
+          (needs {c.settings.min_picks} distinct live picks).
           {c.fitted_at && <> Last fitted {new Date(c.fitted_at).toLocaleString('en-IN')}.</>}
         </p>
+        {c.check && (
+          <div className="tabular text-xs text-zinc-500">
+            Live confirmation: {c.check.why}
+            {c.check.logloss_raw != null && c.check.logloss_corrected != null && (
+              <> (log loss {c.check.logloss_raw.toFixed(4)} → {c.check.logloss_corrected.toFixed(4)} on {c.check.n_live} live picks; {c.check.method})</>
+            )}
+          </div>
+        )}
         {c.pooled && (
           <div className="tabular text-xs text-zinc-500">
             Pooled: a = {c.pooled.a.toFixed(2)}, b = {c.pooled.b.toFixed(2)} (identity is a = 0, b = 1).
@@ -146,7 +157,7 @@ function Correction() {
         {cv && (
           <div className="overflow-x-auto">
             <div className="mb-1 text-xs font-medium text-zinc-500">
-              Honest check: fitted without each match, scored on it (cross-validated)
+              Live picks only, time-ordered: each block scored by a map fitted on the earlier live picks
             </div>
             <table className="w-full min-w-[760px] text-sm">
               <thead>
