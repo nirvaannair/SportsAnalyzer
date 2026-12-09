@@ -2489,6 +2489,21 @@ training_live = 1.5
 # ---------------------------------------------------------------------------------------------
 # One-click start (start.ps1 / stop.ps1)
 # ---------------------------------------------------------------------------------------------
+[database_watchdog]
+# backend/core/db_watchdog.py: the API checks the database every check_seconds and, after failures_before_restart
+# failed checks in a row, starts Docker Desktop (docker_desktop, under Program Files) and the database service
+# (compose_service) again, as start.ps1 does at log-on, waiting up to startup.docker_wait_seconds. On 2026-12-09
+# Docker Desktop quit while the app ran and the database was gone for over an hour. A restart that didn't work is
+# tried again after retry_minutes, doubling, at most max_retry_minutes.
+enabled = true
+check_seconds = 60
+check_timeout_seconds = 10
+failures_before_restart = 2
+docker_desktop = 'Docker\Docker\Docker Desktop.exe'
+compose_service = "db"
+retry_minutes = 5
+max_retry_minutes = 60
+
 [startup]
 docker_wait_seconds = 240       # how long to wait for Docker Desktop to start
 services_wait_seconds = 120     # how long to wait for the API and dashboard to answer
