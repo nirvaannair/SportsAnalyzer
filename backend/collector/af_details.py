@@ -243,19 +243,24 @@ async def apply_kickoffs(session: AsyncSession, today: date | None = None) -> di
 
     Fixture sources we read days ahead (football-data.co.uk, ESPN) keep the time they had then; when a league
     moves a match (TV picks, cup ties), Stake and API-Football show the new time and the bettable check refused
-    the Stake price ("Stake's kick-off time differs from ours"). Only matches still scheduled are changed."""
+    the Stake price ("Stake's kick-off time differs from ours"). Only matches still scheduled are changed.
+
+    Only lists fetched within kickoff_list_max_age_hours count (code review D2): once Pro ends the free plan refuses
+    the current season, and the last Pro list would set every later-moved match back to its stale time."""
     settings = cfg("collector.providers.api_football")
     today = today or datetime.now(UTC).date()
+    fresh = datetime.now(UTC) - timedelta(hours=float(settings["kickoff_list_max_age_hours"]))
     rows = (await session.execute(text("""
         WITH newest AS (
-            SELECT DISTINCT ON (request_parameters) payload FROM raw_provider_observations
+            SELECT DISTINCT ON (request_parameters) payload, received_at FROM raw_provider_observations
             WHERE provider_name = 'api_football' AND endpoint = 'fixtures' AND request_parameters ? 'league'
               AND status IN ('stored', 'success')
             ORDER BY request_parameters, received_at DESC)
         SELECT item->'fixture'->>'id', item->'fixture'->>'date'
         FROM newest, jsonb_array_elements(COALESCE(payload->'response', '[]'::jsonb)) item
         WHERE item->'fixture'->'status'->>'short' = ANY(:upcoming) AND item->'fixture'->>'date' >= :today
-    """), {"upcoming": list(settings["statuses_upcoming"]), "today": today.isoformat()})).all()
+          AND newest.received_at >= CAST(:fresh AS timestamptz)
+    """), {"upcoming": list(settings["statuses_upcoming"]), "today": today.isoformat(), "fresh": fresh})).all()
     if not rows:
         return {}
     kickoffs = {fixture_id: datetime.fromisoformat(stamp) for fixture_id, stamp in rows if stamp}

@@ -319,14 +319,24 @@ export type AfCoverageSeason = {
   fixtures?: number; finished?: number; mapped?: number; team_stats?: number; xg?: number; players?: number
   ratings?: number; lineups?: number; player_rows?: number; injury_entries?: number; injury_fixtures?: number
   ours_finished?: number; ours_with_fixture?: number
-  provider?: { team_stats: boolean; player_stats: boolean; lineups: boolean; injuries: boolean }
+  provider?: { team_stats: boolean; player_stats: boolean; lineups: boolean; injuries: boolean
+    standings?: boolean; players?: boolean; top_scorers?: boolean }
   clubs?: { clubs: number; coaches: number; squads: number; transfers: number }
+  // Rows in the af_* tables (standings, team season stats, player season stats, players, top lists of 4).
+  data?: { standings?: number; team_seasons?: number; player_seasons?: number; players?: number; leaders?: number }
+  // The collector's requests per league-season endpoint.
+  requests?: Record<string, { done: number; waiting: number; not_available: number }>
 }
+export type AfQueueKind = { kind: string; label: string; done: number; waiting: number; failed: number; not_available: number }
 export type AfCoverage = {
   checked_at: string
   leagues: { code: string; name: string; tier: number }[]
   seasons: AfCoverageSeason[]
-  totals: { player_rows: number; players: number; answers: number; sidelined: number; squad_players: number }
+  totals: { player_rows: number; players: number; answers: number; sidelined: number; squad_players: number
+    clubs: number; venues: number; coaches: number; coach_spells: number; trophies: number; player_seasons: number
+    headtohead: number; predictions: number }
+  queue: AfQueueKind[]
+  collection: { budget_today?: number; paid_plan?: boolean; waiting?: number; days_left?: number | null; pro_ends?: string; plan?: string }
   issues: {
     unmapped_teams: { id: number; name: string; leagues: string; matches: number; first: string; last: string }[]
     provider_teams_not_mapped: { provider_entity_id: string; provider_label: string; status: string; seen_in: string | null }[]

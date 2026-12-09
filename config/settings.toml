@@ -1341,13 +1341,48 @@ lists = { injuries = 10, fixtures = 20 }
 # Match details: one /fixtures?ids=a-b-c request returns, for up to `fixture_batch` finished matches at once,
 # team stats with expected goals (xG), every player's stats and rating, lineups and events.
 details = { kind = "fixture_details", label = "Match details (team stats + xG, player ratings, lineups)", fixture_batch = 20, priority = 50 }
-# Per club, for the clubs in our leagues during the core seasons: coach history ("coach" feature group),
-# current squad (age, position, shirt number), transfer history; then the injury history of every squad
-# player (sidelined, `batch` players per request). Base priorities after the current season's match details.
-coaches = { kind = "coaches", endpoint = "coachs", label = "Coach history", priority = 60 }
-squads = { kind = "squads", endpoint = "players/squads", label = "Squad", priority = 65 }
-transfers = { kind = "transfers", endpoint = "transfers", label = "Transfers", priority = 70 }
+# Per club: coach history ("coach" feature group), current squad (age, position, shirt number), transfer
+# history; then the injury history of every squad player (sidelined, `batch` players per request). `clubs`:
+# "all" = every club in one of our leagues since first_season (coach and transfer histories reach back to the
+# old seasons' training rows), "core" = the clubs of the core seasons only (a squad is today's squad).
+# Base priorities after the current season's match details.
+coaches = { kind = "coaches", endpoint = "coachs", label = "Coach history", priority = 60, clubs = "all" }
+squads = { kind = "squads", endpoint = "players/squads", label = "Squad", priority = 65, clubs = "core" }
+transfers = { kind = "transfers", endpoint = "transfers", label = "Transfers", priority = 70, clubs = "all" }
 sidelined = { kind = "sidelined", endpoint = "sidelined", label = "Injury history", batch = 20, priority = 80 }
+# Per league and season, like the lists above (base priority + the season rank): every other league-season
+# endpoint of the Pro plan. The current season's copy gets its own kind ("current_" + kind), fetched again every
+# `refresh_days`; a finished season is fetched once. `needs`: API-Football's coverage flag (leagues?id=) the season
+# must have, else the request is skipped (it would come back empty). `paged`: one request per page (players: 20 a
+# page); page 1 is queued here, the other pages as soon as page 1 says how many there are.
+# Standings, team season stats and player season stats are END-OF-SEASON (or today's) totals: a model may only use
+# them for later seasons (e.g. last season's table as a prior), never for matches of the same season.
+season_endpoints = [
+  { kind = "teams", endpoint = "teams", label = "Clubs and venues", priority = 22, refresh_days = 7 },
+  { kind = "rounds", endpoint = "fixtures/rounds", label = "Rounds", priority = 23, refresh_days = 7 },
+  { kind = "standings", endpoint = "standings", label = "Standings", priority = 25, refresh_days = 0.5, needs = "standings" },
+  { kind = "players", endpoint = "players", label = "Player season stats", priority = 40, refresh_days = 7, needs = "players", paged = true },
+  { kind = "topscorers", endpoint = "players/topscorers", label = "Top scorers", priority = 45, refresh_days = 1, needs = "top_scorers" },
+  { kind = "topassists", endpoint = "players/topassists", label = "Top assists", priority = 45, refresh_days = 1, needs = "top_assists" },
+  { kind = "topyellowcards", endpoint = "players/topyellowcards", label = "Most yellow cards", priority = 46, refresh_days = 1, needs = "top_cards" },
+  { kind = "topredcards", endpoint = "players/topredcards", label = "Most red cards", priority = 46, refresh_days = 1, needs = "top_cards" },
+]
+injuries_needs = "injuries"     # the coverage flag injury lists need (as `needs` above)
+# Per club and season (the clubs in that season's fixture list): API-Football's season statistics of the club
+# (form, goals by minute, clean sheets, formations, cards by minute...). Same season order and refresh as above.
+team_season = { kind = "team_stats", endpoint = "teams/statistics", label = "Team season stats", priority = 35, refresh_days = 1 }
+# Every meeting of two clubs, all competitions and years (fixtures/headtohead?h2h=a-b): one request per pair of
+# clubs that meet in the current season (older meetings and cup ties we don't hold). Fetched once per pair.
+headtohead = { kind = "headtohead", endpoint = "fixtures/headtohead", label = "Head to head", priority = 85 }
+# Trophies of the coaches in the coach histories and of the squad players, `batch` ids per request.
+coach_trophies = { kind = "coach_trophies", endpoint = "trophies", label = "Coach trophies", batch = 20, priority = 88, param = "coachs" }
+player_trophies = { kind = "player_trophies", endpoint = "trophies", label = "Player trophies", batch = 20, priority = 90, param = "players" }
+# API-Football's own match predictions, for our upcoming matches kicking off within `days_ahead`. STORED ONLY
+# (raw store), never parsed and NEVER a model input (owner rule: models never learn from bookmakers' or
+# anyone's prices; a check in tests/test_collector.py keeps every model module away from this kind). The one
+# endpoint the forbidden words would otherwise refuse that may be collected: stored_only_endpoints.
+predictions = { kind = "af_predictions", endpoint = "predictions", label = "API-Football's prediction (stored only)", priority = 15, days_ahead = 2 }
+stored_only_endpoints = ["predictions"]
 # Per-fixture kinds the free plan used (one request per match); still-pending ones are marked "superseded",
 # the batched match details cover them.
 superseded_kinds = ["fixture_statistics", "fixture_players"]
@@ -1358,21 +1393,38 @@ statuses_finished = ["FT", "AET", "PEN"]
 statuses_upcoming = ["NS"]
 statuses_regular_time = ["FT"]  # finished in 90 minutes: `goals` may stand in for a missing score.fulltime
 kickoff_change_minutes = 5
-# Back-fill (everything except the refresh_days kinds) stops this many requests short of the daily budget,
-# so the current season's fixture lists and injury lists can still be refreshed later in the day.
+# Only a fixture list fetched within this many hours may move a kick-off (code review D2): after Pro ends the free
+# plan refuses the current season, and the last Pro list would otherwise set moved matches back to a stale time.
+kickoff_list_max_age_hours = 48
+# Stored answers of the endpoints parsed into af_* tables (backend/collector/af_season_data.py) are parsed right
+# after they arrive; older ones (stored before a parser existed, or after a parser change) are caught up at most
+# parse_batch per re-plan.
+parse_batch = 500
+# Back-fill (everything except the refresh kinds) stops this many requests short of the daily budget, so the
+# current season's lists can still be refreshed later in the day; never more than backfill_reserve_share of the
+# budget (code review D9: on the free plan the reserve was larger than the whole budget).
 backfill_reserve = 400
-# The plan is read from API-Football's /status (free, not counted) at every re-plan: its daily limit caps the
-# budget, and the per-minute limit from response headers sets the pace (rate_share of it), so the collector
-# follows the plan by itself when Pro ends on 2027-01-04 (free plan: 100/day, 10/minute, no current season).
+backfill_reserve_share = 0.1
+# The plan is read from API-Football's /status (free, not counted) at every re-plan: its daily limit and the
+# requests already used today (also by any other client of the key) cap the budget, and the per-minute limit from
+# response headers sets the pace (rate_share of it), so the collector follows the plan by itself when Pro ends
+# on 2027-01-04 (free plan: 100/day, 10/minute, no current season).
+# While a paid plan is active (/status `plan` in paid_plans; before the first /status answer: until pro_ends) the
+# whole daily quota is used, less quota_headroom for manual checks; after it, at most budget_after_pro a day.
+paid_plans = ["Pro", "Ultra", "Mega", "Custom"]
+pro_ends = "2027-01-04"
+quota_headroom = 50
+remaining_is_daily = true        # x-ratelimit-requests-remaining counts today's requests left (all clients of the key)
+budget_after_pro = 90
 rate_share = 0.4
 min_interval_seconds = 0.5      # fastest pace ever used; slower when the plan's per-minute limit asks for it
 plan_per_minute = 300
 plan_daily_limit = 7500
-default_daily_budget = 7300
+default_daily_budget = 7450
 key_env = "API_FOOTBALL_API_KEY"
 key_header = "x-apisports-key"
 signup_url = "https://dashboard.api-football.com/register"
-collects = "Season by season, newest first (2026/27, 2025/26, 2024/25, then older): fixture lists, injury lists where API-Football has them, match details in batches of 20 (team stats with xG, player ratings and stats, lineups); then coach histories, squads, transfers and injury histories of the clubs in our leagues. Only the leagues we bet on (owner, 2026-12-04). The current season is refreshed hourly (fixtures) and every 6 hours (injuries)."
+collects = "Everything the Pro plan offers for the leagues we bet on (owner, 2026-12-04 and 2026-12-08), season by season, newest first (2026/27, 2025/26, 2024/25, then older): fixture lists, injury lists, clubs and venues, rounds, standings, team season stats, every player's season stats, top scorers, assists and cards, match details in batches of 20 (team stats with xG, player ratings and stats, lineups, events); then coach histories, squads, transfers, injury histories and trophies, head-to-head records, and API-Football's predictions (stored only, never a model input). Never odds. The current season is refreshed hourly (fixtures) to weekly (player stats). After Pro ends the budget drops to the free plan's by itself."
 
 [collector.providers.football_data_org]
 label = "football-data.org"

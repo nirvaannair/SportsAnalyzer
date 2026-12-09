@@ -8,8 +8,20 @@ import { api, type AfCoverage, type AfCoverageSeason } from '../lib/api'
 import { refresh, setting } from '../lib/settings'
 
 // What each column counts, and what it is a share of.
-type Metric = { key: string; label: string; about: string; flag?: 'team_stats' | 'player_stats' | 'lineups' | 'injuries'
+type Metric = { key: string; label: string; about: string
+  flag?: 'team_stats' | 'player_stats' | 'lineups' | 'injuries' | 'standings' | 'players' | 'top_scorers'
   value: (s: AfCoverageSeason) => number | undefined; of: (s: AfCoverageSeason) => number | undefined }
+
+// Requests of a league-season endpoint: fetched, and all of them (fetched + waiting).
+const fetched = (s: AfCoverageSeason, endpoint: string) => s.requests?.[endpoint]?.done
+const asked = (s: AfCoverageSeason, endpoint: string) => {
+  const r = s.requests?.[endpoint]
+  return r ? r.done + r.waiting : undefined
+}
+const topLists = (s: AfCoverageSeason) => {
+  const lists = Object.entries(s.requests ?? {}).filter(([e]) => e.startsWith('players/top'))
+  return lists.length ? lists.reduce((t, [, r]) => t + r.done + r.waiting, 0) : undefined
+}
 const METRICS: Metric[] = [
   { key: 'mapped', label: 'Linked to our matches', about: 'Finished API-Football fixtures matched to one of our matches (same teams, same day). Unlinked ones are play-offs we don\'t hold, or a team we couldn\'t match.',
     value: (s) => s.mapped, of: (s) => s.finished },
@@ -23,6 +35,14 @@ const METRICS: Metric[] = [
     value: (s) => s.lineups, of: (s) => s.finished },
   { key: 'injuries', label: 'Injury lists', flag: 'injuries', about: 'Fixtures with at least one player listed out or doubtful beforehand (all fixtures, including upcoming ones).',
     value: (s) => s.injury_fixtures, of: (s) => s.fixtures },
+  { key: 'standings', label: 'Standings', flag: 'standings', about: 'Clubs in API-Football\'s league table (rank, points, home and away records, form). Final table for finished seasons: for later seasons only, never as an input for the same season.',
+    value: (s) => s.data?.standings, of: (s) => s.clubs?.clubs },
+  { key: 'team_seasons', label: 'Team season stats', about: 'Clubs with API-Football\'s season statistics: goals by minute, clean sheets, failed to score, formations, cards by minute.',
+    value: (s) => s.data?.team_seasons, of: (s) => s.clubs?.clubs },
+  { key: 'player_seasons', label: 'Player season stats', flag: 'players', about: 'Pages of every player\'s season stats fetched (20 players a page): appearances, minutes, rating, goals, shots, passes, duels, cards. Hover for the number of players.',
+    value: (s) => fetched(s, 'players'), of: (s) => asked(s, 'players') },
+  { key: 'leaders', label: 'Top lists', flag: 'top_scorers', about: 'Top scorers, top assists, most yellow and most red cards: how many of the four lists are in.',
+    value: (s) => s.data?.leaders, of: topLists },
 ]
 
 const pct = (n: number | undefined, of: number | undefined) => (n === undefined || !of ? null : n / of)
@@ -39,10 +59,11 @@ function tone(share: number | null) {
 function Cell({ s, m, compact }: { s: AfCoverageSeason | undefined; m: Metric; compact?: boolean }) {
   if (!s) return <td className="px-1 py-1"><div className={`rounded px-1.5 py-1 text-center text-[11px] ${tone(null)}`}>—</div></td>
   const n = m.value(s), of = m.of(s), share = pct(n, of)
-  const offered = m.flag && s.provider ? s.provider[m.flag] : true
+  const offered = m.flag && s.provider ? s.provider[m.flag] : undefined
   const text = share === null ? '—' : compact ? pctText(share) : `${(n ?? 0).toLocaleString('en-IN')}`
   const title = `${s.label} · ${m.label}: ${(n ?? 0).toLocaleString('en-IN')} of ${(of ?? 0).toLocaleString('en-IN')}` +
-    (offered ? '' : ' · API-Football says it has none for this season')
+    (m.key === 'player_seasons' && s.data?.players ? ` · ${s.data.players.toLocaleString('en-IN')} players` : '') +
+    (offered === false ? ' · API-Football says it has none for this season' : '')
   return (
     <td className="px-1 py-1">
       <div title={title} className={`tabular rounded px-1.5 py-1 text-center text-[11px] ${tone(share)}`}>
@@ -136,6 +157,59 @@ function LeagueTable({ data, league }: { data: AfCoverage; league: string }) {
   )
 }
 
+function StillToCollect({ data }: { data: AfCoverage }) {
+  const c = data.collection ?? {}
+  const rows = data.queue ?? []
+  const days = c.days_left
+  return (
+    <Card className="mb-6">
+      <CardHeader title="What is in, and what is still to collect" aside={
+        <span className="text-xs text-zinc-500">
+          {c.budget_today !== undefined ? `${c.budget_today.toLocaleString('en-IN')} requests today` : ''}
+          {c.plan ? ` · ${c.plan}` : ''}
+        </span>} />
+      <div className="px-5 py-3 text-sm">
+        <p className="mb-3">
+          {!c.waiting ? 'Nothing waiting: everything API-Football offers for our leagues is in; the current season is refreshed by itself.'
+            : <>{c.waiting.toLocaleString('en-IN')} requests waiting{days !== null && days !== undefined ? <>, about {days < 1 ? 'less than a day' : `${Math.ceil(days)} days`} at today's budget</> : ''}.</>}
+          {' '}{c.paid_plan === false
+            ? 'API-Football Pro has ended: the collector is on the free plan\'s budget and keeps the other sources going.'
+            : c.pro_ends ? `Pro is paid until ${c.pro_ends}; after that the collector drops to the free plan's budget by itself.` : ''}
+        </p>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="text-left text-zinc-500 dark:text-zinc-400">
+                <th className="py-1 pr-3 font-medium">What</th>
+                <th className="tabular px-2 py-1 text-right font-medium">In</th>
+                <th className="tabular px-2 py-1 text-right font-medium">Waiting</th>
+                <th className="tabular px-2 py-1 text-right font-medium" title="Failed for now: tried again later by themselves">Retrying</th>
+                <th className="tabular px-2 py-1 text-right font-medium" title="API-Football has no such data for that season, or the plan doesn't offer it, or a newer kind of request covers it">Not offered</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+              {rows.map((r) => (
+                <tr key={r.kind}>
+                  <td className="py-1 pr-3">{r.label}</td>
+                  <td className="tabular px-2 py-1 text-right">{r.done.toLocaleString('en-IN')}</td>
+                  <td className={`tabular px-2 py-1 text-right ${r.waiting ? 'text-amber-700 dark:text-amber-300' : 'text-zinc-400'}`}>{r.waiting.toLocaleString('en-IN')}</td>
+                  <td className={`tabular px-2 py-1 text-right ${r.failed ? 'text-rose-600' : 'text-zinc-400'}`}>{r.failed.toLocaleString('en-IN')}</td>
+                  <td className="tabular px-2 py-1 text-right text-zinc-400">{r.not_available.toLocaleString('en-IN')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="mt-3 text-xs text-zinc-500 dark:text-zinc-400">
+          Also in: {data.totals.clubs.toLocaleString('en-IN')} clubs, {data.totals.venues.toLocaleString('en-IN')} venues, {data.totals.coaches.toLocaleString('en-IN')} coaches
+          ({data.totals.coach_spells.toLocaleString('en-IN')} spells), {data.totals.trophies.toLocaleString('en-IN')} trophies, {data.totals.player_seasons.toLocaleString('en-IN')} player seasons,
+          {' '}{data.totals.headtohead.toLocaleString('en-IN')} head-to-head records and {data.totals.predictions.toLocaleString('en-IN')} of API-Football's own predictions (stored for comparison only, never a model input).
+        </p>
+      </div>
+    </Card>
+  )
+}
+
 function Issues({ data }: { data: AfCoverage }) {
   const i = data.issues
   return (
@@ -193,7 +267,7 @@ export default function ApiFootballData() {
   return (
     <>
       <PageHeader title="What API-Football has collected"
-        description="Per league and season: fixtures, team stats, xG, player ratings, lineups, injuries and clubs, and whether they are linked to our matches."
+        description="Per league and season: fixtures, team stats, xG, player ratings, lineups, injuries, standings, team and player season stats, top lists and clubs, whether they are linked to our matches, and what is still to collect."
         actions={
           <div className="flex items-center gap-3 text-xs">
             <Link to="/sources" className="inline-flex items-center gap-1 text-zinc-500 hover:underline"><ArrowLeft className="size-3" /> Data sources</Link>
@@ -221,6 +295,7 @@ export default function ApiFootballData() {
             <Stat label="Injury entries" value={sums.injuries.toLocaleString('en-IN')} hint={`+ ${data.totals.sidelined.toLocaleString('en-IN')} injury-history entries of ${data.totals.squad_players.toLocaleString('en-IN')} squad players`} />
           </Stats>
           <Matrix data={data} metric={metric} setMetric={setMetric} league={current} setLeague={setLeague} />
+          <StillToCollect data={data} />
           <LeagueTable data={data} league={current} />
           <Issues data={data} />
           <p className="text-xs text-zinc-500 dark:text-zinc-400">

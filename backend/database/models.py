@@ -739,6 +739,175 @@ class AfPlayerMatch(Base):
     )
 
 
+# API-Football's league-season and club data (Pro plan, backend/collector/af_season_data.py), under API-Football's own
+# ids. Standings, team season stats and player season stats are END-OF-SEASON (or today's) totals: a model may use
+# them only for later seasons, never for matches of the same season. Never odds.
+
+
+class AfVenue(Base):
+    __tablename__ = "af_venues"
+
+    af_venue_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str | None] = mapped_column(String(160))
+    address: Mapped[str | None] = mapped_column(String(240))
+    city: Mapped[str | None] = mapped_column(String(120))
+    capacity: Mapped[int | None] = mapped_column(Integer)
+    surface: Mapped[str | None] = mapped_column(String(40))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class AfTeam(Base):
+    __tablename__ = "af_teams"
+
+    af_team_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    code: Mapped[str | None] = mapped_column(String(8))
+    country: Mapped[str | None] = mapped_column(String(80))
+    founded: Mapped[int | None] = mapped_column(SmallInteger)
+    national: Mapped[bool | None] = mapped_column(Boolean)
+    af_venue_id: Mapped[int | None] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class AfTeamSeason(Base):
+    """API-Football's season statistics of one club in one league-season (teams/statistics), numbers flattened:
+    e.g. goals_for_total_home, clean_sheet_total, cards_yellow_76-90_total, formation_4-3-3."""
+
+    __tablename__ = "af_team_seasons"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    af_league_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    season: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    af_team_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    form: Mapped[str | None] = mapped_column(Text)
+    stats: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (UniqueConstraint("af_league_id", "season", "af_team_id", name="uq_af_team_seasons"),)
+
+
+class AfStanding(Base):
+    __tablename__ = "af_standings"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    af_league_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    season: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    group_name: Mapped[str] = mapped_column(String(160), nullable=False, server_default="")
+    af_team_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    rank: Mapped[int | None] = mapped_column(SmallInteger)
+    points: Mapped[int | None] = mapped_column(SmallInteger)
+    played: Mapped[int | None] = mapped_column(SmallInteger)
+    won: Mapped[int | None] = mapped_column(SmallInteger)
+    drawn: Mapped[int | None] = mapped_column(SmallInteger)
+    lost: Mapped[int | None] = mapped_column(SmallInteger)
+    goals_for: Mapped[int | None] = mapped_column(SmallInteger)
+    goals_against: Mapped[int | None] = mapped_column(SmallInteger)
+    goal_diff: Mapped[int | None] = mapped_column(SmallInteger)
+    form: Mapped[str | None] = mapped_column(String(40))
+    description: Mapped[str | None] = mapped_column(String(240))
+    home: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    away: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    provider_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (UniqueConstraint("af_league_id", "season", "group_name", "af_team_id", name="uq_af_standings"),)
+
+
+class AfPlayerSeason(Base):
+    """One player's season in one league for one club (players?league&season), numbers flattened (shots_total,
+    passes_key, duels_won...). A player who moved mid-season has one row per club."""
+
+    __tablename__ = "af_player_seasons"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    af_player_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    af_team_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    af_league_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    season: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    player_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    birth_date: Mapped[date | None] = mapped_column(Date)
+    nationality: Mapped[str | None] = mapped_column(String(80))
+    height_cm: Mapped[int | None] = mapped_column(SmallInteger)
+    weight_kg: Mapped[int | None] = mapped_column(SmallInteger)
+    position: Mapped[str | None] = mapped_column(String(20))
+    appearances: Mapped[int | None] = mapped_column(SmallInteger)
+    lineups: Mapped[int | None] = mapped_column(SmallInteger)
+    minutes: Mapped[int | None] = mapped_column(Integer)
+    rating: Mapped[float | None] = mapped_column(Float)
+    stats: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("af_player_id", "af_team_id", "af_league_id", "season", name="uq_af_player_seasons"),
+        Index("ix_af_player_seasons_league_season", "af_league_id", "season"),
+    )
+
+
+class AfSeasonLeader(Base):
+    """Top scorers, assists, yellow and red cards of a league-season (players/top*): one row per listed player."""
+
+    __tablename__ = "af_season_leaders"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    af_league_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    season: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    list_name: Mapped[str] = mapped_column(String(40), nullable=False)
+    rank: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    af_player_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    af_team_id: Mapped[int | None] = mapped_column(Integer)
+    player_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    value: Mapped[float | None] = mapped_column(Float)
+
+    __table_args__ = (UniqueConstraint("af_league_id", "season", "list_name", "rank", name="uq_af_season_leaders"),)
+
+
+class AfCoach(Base):
+    __tablename__ = "af_coaches"
+
+    af_coach_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    birth_date: Mapped[date | None] = mapped_column(Date)
+    nationality: Mapped[str | None] = mapped_column(String(80))
+    af_team_id: Mapped[int | None] = mapped_column(Integer)  # the club API-Football lists them at now
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class AfCoachSpell(Base):
+    """One coach at one club from a start date (coachs?team=: the coach's whole career, not only that club)."""
+
+    __tablename__ = "af_coach_spells"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    af_coach_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    af_team_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    team_name: Mapped[str | None] = mapped_column(String(160))
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date | None] = mapped_column(Date)
+
+    __table_args__ = (
+        UniqueConstraint("af_coach_id", "af_team_id", "start_date", name="uq_af_coach_spells"),
+        Index("ix_af_coach_spells_team", "af_team_id", "start_date"),
+    )
+
+
+class AfTrophy(Base):
+    """A coach's or player's trophy or final placing (trophies?coachs= / players=)."""
+
+    __tablename__ = "af_trophies"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    entity: Mapped[str] = mapped_column(String(8), nullable=False)  # coach | player
+    af_entity_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    league: Mapped[str] = mapped_column(String(160), nullable=False)
+    country: Mapped[str] = mapped_column(String(80), nullable=False, server_default="")
+    season: Mapped[str] = mapped_column(String(20), nullable=False, server_default="")
+    place: Mapped[str] = mapped_column(String(40), nullable=False, server_default="")
+
+    __table_args__ = (
+        UniqueConstraint("entity", "af_entity_id", "league", "country", "season", "place", name="uq_af_trophies"),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Stake execution (browser helper)
 # ---------------------------------------------------------------------------

@@ -129,6 +129,62 @@ SELECT (SELECT count(*) FROM (SELECT canonical_id FROM provider_entity_mappings
             GROUP BY canonical_id HAVING count(*) > 1) d) AS teams_mapped_twice"""
 
 
+# Rows in the af_* tables per league and season (backend/collector/af_season_data.py).
+_SEASON_TABLES = """
+SELECT af_league_id AS league, season, 'standings' AS what, count(*) AS n FROM af_standings GROUP BY 1, 2
+UNION ALL SELECT af_league_id, season, 'team_seasons', count(*) FROM af_team_seasons GROUP BY 1, 2
+UNION ALL SELECT af_league_id, season, 'player_seasons', count(*) FROM af_player_seasons GROUP BY 1, 2
+UNION ALL SELECT af_league_id, season, 'players', count(DISTINCT af_player_id) FROM af_player_seasons GROUP BY 1, 2
+UNION ALL SELECT af_league_id, season, 'leaders', count(DISTINCT list_name) FROM af_season_leaders GROUP BY 1, 2"""
+
+# The collector's requests per league-season endpoint and per kind: what is in and what is still left.
+_SEASON_REQUESTS = """
+SELECT (params->>'league')::int AS league, (params->>'season')::int AS season, endpoint, status, count(*) AS n
+FROM collector_tasks WHERE provider = 'api_football' AND params ? 'league' AND params ? 'season'
+GROUP BY 1, 2, 3, 4"""
+
+_QUEUE = """
+SELECT kind, status, count(*) AS n FROM collector_tasks WHERE provider = 'api_football' GROUP BY kind, status"""
+
+_SEASON_DATA_TOTALS = """
+SELECT (SELECT count(*) FROM af_teams) AS clubs, (SELECT count(*) FROM af_venues) AS venues,
+       (SELECT count(*) FROM af_coaches) AS coaches, (SELECT count(*) FROM af_coach_spells) AS coach_spells,
+       (SELECT count(*) FROM af_trophies) AS trophies, (SELECT count(*) FROM af_player_seasons) AS player_seasons,
+       (SELECT count(*) FROM raw_provider_observations WHERE provider_name = 'api_football'
+          AND endpoint = :headtohead) AS headtohead,
+       (SELECT count(*) FROM raw_provider_observations WHERE provider_name = 'api_football'
+          AND endpoint = :predictions) AS predictions"""
+
+
+def kind_labels() -> dict[str, str]:
+    """Collector kind -> what it is, for the "still to collect" list (current-season kinds say so)."""
+    from backend.collector.providers import season_kind
+
+    settings = cfg("collector.providers.api_football")
+    specs = [settings[k] for k in ("coverage", "details", "coaches", "squads", "transfers", "sidelined", "team_season",
+                                   "headtohead", "coach_trophies", "player_trophies", "predictions")]
+    specs += list(settings.get("season_endpoints") or [])
+    specs += [{"kind": "fixtures", "label": "Fixture lists"}, {"kind": "injuries", "label": "Injury lists"}]
+    labels = {}
+    for spec in specs:
+        labels[spec["kind"]] = spec["label"]
+        labels[season_kind(spec["kind"], True)] = f"{spec['label']} (current season, refreshed)"
+    return labels
+
+
+def queue_summary(rows: list[Any]) -> list[dict[str, Any]]:
+    """[(kind, status, n)] -> one entry per kind: done, waiting, and not available (skipped, unavailable,
+    superseded); most waiting first."""
+    labels = kind_labels()
+    out: dict[str, dict[str, Any]] = {}
+    for kind, status, n in rows:
+        entry = out.setdefault(kind, {"kind": kind, "label": labels.get(kind, kind), "done": 0, "waiting": 0,
+                                      "failed": 0, "not_available": 0})
+        key = {"done": "done", "pending": "waiting", "failed": "failed"}.get(status, "not_available")
+        entry[key] += int(n)
+    return sorted(out.values(), key=lambda e: (-e["waiting"], e["label"]))
+
+
 def season_label(start_year: int) -> str:
     return f"{start_year}/{str(start_year + 1)[-2:]}"
 
@@ -144,7 +200,9 @@ def _provider_flags(payload: Any) -> dict[int, dict[str, bool]]:
                 out[int(season["year"])] = {
                     "team_stats": bool(fixtures.get("statistics_fixtures")),
                     "player_stats": bool(fixtures.get("statistics_players")),
-                    "lineups": bool(fixtures.get("lineups")), "injuries": bool(cov.get("injuries"))}
+                    "lineups": bool(fixtures.get("lineups")), "injuries": bool(cov.get("injuries")),
+                    "standings": bool(cov.get("standings")), "players": bool(cov.get("players")),
+                    "top_scorers": bool(cov.get("top_scorers"))}
     return out
 
 
@@ -189,6 +247,16 @@ async def coverage_report(session: AsyncSession) -> dict[str, Any]:
             seasons[(by_af[r["league"]]["code"], r["season"])]["clubs"] = {
                 k: int(r[k]) for k in ("clubs", "coaches", "squads", "transfers")}
 
+    for r in (await session.execute(text(_SEASON_TABLES))).mappings():
+        if r["league"] in by_af and (by_af[r["league"]]["code"], r["season"]) in seasons:
+            seasons[(by_af[r["league"]]["code"], r["season"])].setdefault("data", {})[r["what"]] = int(r["n"])
+    for r in (await session.execute(text(_SEASON_REQUESTS))).mappings():
+        if r["league"] in by_af and (by_af[r["league"]]["code"], r["season"]) in seasons:
+            requests = seasons[(by_af[r["league"]]["code"], r["season"])].setdefault("requests", {})
+            entry = requests.setdefault(r["endpoint"], {"done": 0, "waiting": 0, "not_available": 0})
+            key = {"done": "done", "pending": "waiting", "failed": "waiting"}.get(r["status"], "not_available")
+            entry[key] += int(r["n"])
+
     totals = dict((await session.execute(text(_TOTALS), {
         "sidelined": settings["sidelined"]["endpoint"], "squads": club_kinds["squads"]})).mappings().one())
     from backend.identity.team_merge import find_split_teams
@@ -203,11 +271,29 @@ async def coverage_report(session: AsyncSession) -> dict[str, Any]:
         "split_teams": split,
         **dict((await session.execute(text(_DUPLICATES))).mappings().one()),
     }
+    season_totals = dict((await session.execute(text(_SEASON_DATA_TOTALS), {
+        "headtohead": settings["headtohead"]["endpoint"], "predictions": settings["predictions"]["endpoint"]})).mappings().one())
+    queue = queue_summary((await session.execute(text(_QUEUE))).all())
     order = {lg["code"]: i for i, lg in enumerate(leagues)}
     rows = sorted(seasons.values(), key=lambda r: (order.get(r["league"], len(order)), -r["season"]))
     return {"checked_at": datetime.now(UTC).isoformat(),
             "leagues": [{"code": lg["code"], "name": lg["name"], "tier": lg["tier"]} for lg in leagues],
-            "seasons": rows, "totals": {k: int(v or 0) for k, v in totals.items()}, "issues": issues}
+            "seasons": rows, "totals": {k: int(v or 0) for k, v in {**totals, **season_totals}.items()},
+            "queue": queue, "collection": await _collection(session, queue), "issues": issues}
+
+
+async def _collection(session: AsyncSession, queue: list[dict[str, Any]]) -> dict[str, Any]:
+    """Today's budget, the plan and how long the waiting requests take at that pace (back-fill estimate)."""
+    from backend.collector import engine
+
+    if "api_football" not in engine.PROVIDERS:
+        return {}
+    state = await engine.get_state(session)
+    budget = engine.daily_budget("api_football", state["providers"]["api_football"]["daily_budget"])
+    waiting = sum(e["waiting"] for e in queue)
+    return {"budget_today": budget, "paid_plan": engine.paid_plan("api_football"), "waiting": waiting,
+            "days_left": (waiting / budget) if budget else None, "pro_ends": cfg("collector.providers.api_football.pro_ends"),
+            "plan": engine._plan_text("api_football")}
 
 
 async def cached_coverage(session: AsyncSession, fresh: bool = False) -> dict[str, Any]:
