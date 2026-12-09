@@ -1693,6 +1693,21 @@ label = "Announced lineup"
 about = "The starting XI as announced about an hour before kickoff: its players' ratings compared with the usual XI, and regulars left out. Tested and reported only: live predictions are made before lineups are out."
 report_only = true              # tested and reported by auto-selection, never kept (no confirmed lineups before predicting)
 
+[training.feature_groups.squad_strength]
+default = false
+label = "Squad strength"
+about = "How good each club's squad is on the match day, from its players' stats last season in our leagues (rating, goals and assists per 90, games played, share in a top division). The squad is last season's players moved by every transfer and squad list dated on or before the match (API-Football)."
+
+[training.feature_groups.squad_change]
+default = false
+label = "Squad changes"
+about = "Players who joined and left since the club's last match of last season (transfers and squad lists up to the match day): how many, their games and quality last season, and the share of last season's minutes still at the club (API-Football)."
+
+[training.feature_groups.team_quality]
+default = false
+label = "Last season's quality"
+about = "Last season's final league table: points and goal difference per game, place, home or away points per game, the season before's points per game, xG for and against per game, and promoted / relegated (API-Football)."
+
 [training.feature_groups.team_stats]
 default = false
 label = "Team match stats"
@@ -1749,8 +1764,10 @@ rating_k_mu = 0.01              # league scoring-level learning rate
 rating_min_expected = 0.5       # the rating error is divided by at least this expected count
 injury_cover_days = 21          # injury lists count as running for a match if one was out this many days before it
 # The only raw provider answers model code may read (tests/test_odds_firewall.py, code review M11): the raw table
-# also holds The Odds API's prices and API-Football's predictions, which never feed a model.
-raw_input_endpoints = ["injuries", "coachs"]
+# also holds The Odds API's prices and API-Football's predictions, which never feed a model. players: only when each
+# league-season's player totals were fetched (prekickoff.py checks they are final); transfers and players/squads: who
+# is in each squad on the match day.
+raw_input_endpoints = ["injuries", "coachs", "players", "transfers", "players/squads"]
 rating_tier_start = { 1 = 0.0, 2 = -0.25 }
 rating_start_goals = 1.3
 rating_start_shots_on_target = 4.2
@@ -1784,6 +1801,21 @@ af_xg = { halflife_matches = 6, max_age_days = 120, max_missed_matches = 2 }
 af_absences = { doubtful_types = ["Questionable"] }
 # ClubElo: the rating as of lag_days before the match.
 clubelo = { lag_days = 1 }
+# Squad strength and squad changes (squad_strength / squad_change groups, backend/models/prekickoff.py). A club's squad
+# on the match day: every player with stats in our leagues LAST season (af_player_seasons, end-of-season totals, so
+# never this season's) starts at the club where he played most minutes, then each transfer dated on or before the
+# day and each squad list (from squad_list_lag_days after the day it was first seen; use_squad_lists) moves him.
+# players: the squad is rated on its `players` players with most minutes last season; a rating is shrunk toward last
+# season's average as if prior_minutes average minutes were added. min_minutes: an arrival or departure is counted
+# in sqc_in_n / sqc_out_n with at least this many minutes last season. change_window_days: changes since this many
+# days before the match; 0 = since the club's last match of last season (the summer window and after).
+# transfers_max_age_days: a club whose transfer list was fetched longer ago than this before the match has an
+# unknown squad (blank; transfer lists are refreshed every collector.providers.api_football.refresh_days.transfers).
+# load_batch: transfer answers read from the database per query.
+squad = { players = 16, prior_minutes = 900, min_minutes = 450, change_window_days = 0, transfers_max_age_days = 45, squad_list_lag_days = 1, use_squad_lists = true, load_batch = 50 }
+# Last season's quality (team_quality group): last season's final league table (af_standings, used once API-Football
+# updated it on or after that league-season's last match) and xG per game over at least xg_min_matches matches.
+team_quality = { xg_min_matches = 10 }
 # API-Football injury list types -> our two injury features
 injury_types = { missing = ["Missing Fixture"], doubtful = ["Questionable"] }
 # Per-team match stats used as features (ESPN names, and af_* from API-Football; af_expected_goals = xG)

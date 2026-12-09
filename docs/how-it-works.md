@@ -133,6 +133,22 @@ match, so nothing from the match itself or later can leak in. The groups are:
 - European games.
 - API-Football player ratings: squad, available XI, share of missing minutes.
 - Coach: days in the job, changes this year.
+- **Known days before kick-off** (`backend/models/prekickoff.py`, 2026-12-09; the model review found most of the
+  gap to the bookmakers is already there days before the match):
+  - **Squad strength:** who is in the club's squad on the match day, rated by those players' stats **last
+    season** in our leagues (rating, goals + assists per 90, games, share in a top division), over the
+    `features.squad.players` most-used. The squad starts as last season's players at the club where they played
+    most, then every transfer dated on or before the match day and every squad list (from the day after it was
+    first seen) moves players.
+  - **Squad changes:** players signed and gone since the club's last match of last season (or
+    `features.squad.change_window_days`), their games and quality last season, and the share of last season's
+    minutes still at the club.
+  - **Last season's quality:** last season's final table (points and goal difference per game, place, home or away
+    points per game), the season before's points per game, last season's xG per game, promoted / relegated.
+  - Point in time: season totals are end-of-season figures, so only the previous season's are used, and only once
+    fetched after that season ended. A club whose transfer list is older than
+    `features.squad.transfers_max_age_days` has an unknown squad. After API-Football Pro ends the 2026/27 totals
+    stay mid-season, so from 2027/28 these groups go blank and auto-selection drops them by itself.
 
 Each group can be switched on or off. The weekly training's auto-selection keeps a group only if it improves
 held-out seasons.

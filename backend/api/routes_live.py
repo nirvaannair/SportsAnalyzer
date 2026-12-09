@@ -32,6 +32,7 @@ from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
 from backend.database.models import (
     AfPlayerMatch,
+    AfPlayerSeason,
     AppSetting,
     Competition,
     Match,
@@ -80,6 +81,16 @@ _WORDS = {
     "h2h_gd": "goal difference in previous meetings", "h2h_goals": "goals per previous meeting",
     "promoted": "promoted last season", "relegated": "relegated last season",
     "league_goals_season": "league goals per game this season",
+    "sq_rating": "squad rating (last season's stats)", "sq_ga90": "squad goals + assists per 90 (last season)",
+    "sq_games": "squad games played last season", "sq_top_tier": "squad's share of top-division minutes",
+    "sqc_in_n": "players signed since last season", "sqc_out_n": "players gone since last season",
+    "sqc_net_games": "games gained in transfers (signed - gone)",
+    "sqc_net_quality": "quality gained in transfers (signed - gone)",
+    "sqc_kept_share": "share of last season's minutes still at the club",
+    "tq_ppg": "points per game last season", "tq_gd_pg": "goal difference per game last season",
+    "tq_rank_share": "league place last season (0 = top)", "tq_venue_ppg": "home/away points per game last season",
+    "tq_xg_pg": "xG per game last season", "tq_xga_pg": "xG conceded per game last season",
+    "tq_ppg_prev2": "points per game two seasons ago", "tq_division_change": "promoted (+1) / relegated (-1)",
 }
 # Kind of data each input comes from (first match wins), for the "what it is based on" view.
 _KINDS: tuple[tuple[str, str], ...] = (
@@ -88,6 +99,7 @@ _KINDS: tuple[tuple[str, str], ...] = (
     (r"^(elo|att|def|sot_att|sot_def|rating_)", "Team strength"), (r"^h2h_", "Head to head"),
     (r"^(rest_days|played_|season_progress|month)", "Schedule"), (r"^(tier|league_code)", "League"),
     (r"^(promoted|relegated|league_goals_season)", "Season context"),
+    (r"^sq_", "Squad strength"), (r"^sqc_", "Squad changes"), (r"^tq_", "Last season's quality"),
     (r".", "Recent form"),
 )
 
@@ -164,6 +176,10 @@ async def _count_sources(session) -> list[dict[str, Any]]:
     af_players = (await session.execute(select(func.count()).select_from(AfPlayerMatch))).scalar_one()
     coaches = (await session.execute(select(func.count()).select_from(RawProviderObservation).where(
         RawProviderObservation.provider_name == "api_football", RawProviderObservation.endpoint == "coachs"))).scalar_one()
+    transfer_lists = (await session.execute(select(func.count()).select_from(RawProviderObservation).where(
+        RawProviderObservation.provider_name == "api_football",
+        RawProviderObservation.endpoint == "transfers"))).scalar_one()
+    player_seasons = (await session.execute(select(func.count()).select_from(AfPlayerSeason))).scalar_one()
     stake_linked = (await session.execute(select(func.count()).select_from(StakeFixture)
                                           .where(StakeFixture.match_id.is_not(None)))).scalar_one()
     priced = (await session.execute(select(func.count(func.distinct(OddsQuote.match_id))).where(
@@ -183,6 +199,9 @@ async def _count_sources(session) -> list[dict[str, Any]]:
          "unit": "player-matches", "feeds": "team rating, regulars' strength, missing regulars"},
         {"key": "coaches", "label": "Coach histories", "source": "API-Football (Pro)", "count": coaches,
          "unit": "clubs", "feeds": "days the coach has been in charge, recent coach changes"},
+        {"key": "squads", "label": "Squads, transfers & last season", "source": "API-Football (Pro)",
+         "count": player_seasons, "unit": f"player-seasons ({transfer_lists} club transfer lists)",
+         "feeds": "squad strength on the match day, squad changes, last season's table and xG"},
         {"key": "clubelo", "label": "ClubElo ratings", "source": "ClubElo", "count": raw.get("clubelo", 0),
          "unit": "API responses", "feeds": "cross-league club strength (off until its method is checked)"},
         {"key": "europe", "label": "Champions League & squads", "source": "football-data.org",
