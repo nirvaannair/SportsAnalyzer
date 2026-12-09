@@ -5,6 +5,7 @@ backend/models never touches odds; this module hands odds only to backend/evalua
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from datetime import date
 from typing import Any
@@ -19,6 +20,8 @@ from backend.evaluation.metrics import evaluate, load_prices
 from backend.models.backtest import MODELS, live_predictions, run_backtest
 from backend.models.data import load_matches
 from backend.models.dixon_coles import DixonColesParams
+
+log = logging.getLogger("sportsanalyzer.pipeline")
 
 PREDICTION_COLUMNS = ("p_home", "p_draw", "p_away", "p_over25", "p_btts", "exp_home_goals", "exp_away_goals")
 
@@ -119,7 +122,8 @@ async def predict_and_store(session: AsyncSession, as_of: date) -> dict[str, int
         extra_inputs = await load_extra_inputs(session)
         ml = await ml_live_predictions(matches, as_of, lineups, goal_events, news, team_stats, injuries,
                                        news_players, europe, extra_inputs)
-    except ImportError:  # xgboost / torch not installed
+    except ImportError as exc:  # xgboost / torch not installed: no ML predictions at all, so say so loudly (M12)
+        log.error("no ML live predictions: %s", exc, extra={"component": "training"})
         ml = {}
     for model, preds in ml.items():
         await _store(session, model, "live", preds, {}, {}, trained_until=as_of)

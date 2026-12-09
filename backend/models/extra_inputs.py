@@ -235,7 +235,16 @@ def _af_player_features(sides: pd.DataFrame, players: pd.DataFrame, missing: pd.
     rated = rated[rated["minutes"] > 0]
     if rated.empty:
         return out
-    prior = float(rated["rating"].mean())  # the average rating, from the data itself
+    # The prior a player's rating is shrunk towards: the average of every rating before that day (from the data
+    # itself, point-in-time; code review M12: it used to average every date, later ones included).
+    by_day = rated.groupby("date")["rating"].agg(["sum", "count"]).sort_index()
+    prior_dates = by_day.index.to_numpy(dtype="datetime64[ns]")
+    prior_sum = np.concatenate([[0.0], np.cumsum(by_day["sum"].to_numpy())])
+    prior_n = np.concatenate([[0], np.cumsum(by_day["count"].to_numpy())])
+
+    def prior_at(day: Any) -> float:
+        i = int(np.searchsorted(prior_dates, day, side="left"))
+        return float(prior_sum[i] / prior_n[i]) if prior_n[i] else np.nan
 
     # Team rating per match (minutes-weighted), then the average over the last N matches.
     weighted = rated.assign(rm=rated["rating"] * rated["minutes"]).groupby(["team_id", "fixture", "date"])[
@@ -257,6 +266,9 @@ def _af_player_features(sides: pd.DataFrame, players: pd.DataFrame, missing: pd.
         dates, cum = by_player.get(player, ([], np.zeros(1)))
         i = bisect_left(dates, day)
         j = max(0, i - n_last)
+        prior = prior_at(day)
+        if np.isnan(prior):
+            return float((cum[i] - cum[j]) / (i - j)) if i > j else np.nan
         return float((cum[i] - cum[j] + prior * weight) / (i - j + weight))
 
     # The regulars after each team match: most minutes over the team's last `regular_matches` matches.
@@ -300,6 +312,7 @@ def _af_player_features(sides: pd.DataFrame, players: pd.DataFrame, missing: pd.
             lost = sum(m for p, m in top if p in out_players)
             row["afp_missing_share"] = lost / top_minutes if top_minutes else np.nan
             if match_id in covered:  # absences: who the missing regulars are (rating above the average, playing time)
+                prior = prior_at(day64)
                 gone = [(p, m) for p, m in top if p in out_players]
                 row["afa_missing_n"] = float(len(gone))
                 row["afa_doubtful_n"] = float(sum(p in doubtful_by.get((match_id, team), set()) for p, _ in top))
@@ -409,14 +422,20 @@ def _af_form_features(matches: pd.DataFrame, stats: pd.DataFrame) -> pd.DataFram
 
 
 def injury_covered(matches: pd.DataFrame, *lists: pd.DataFrame) -> set[int]:
-    """Matches in league seasons where API-Football's injury lists name at least one player, up to the date of
-    the last listed fixture (later matches, e.g. after the Pro plan ends, have no lists: unknown, not zero)."""
+    """Matches whose league season had an injury list naming someone on the match day or within
+    features.injury_cover_days before it: there, a team with nobody listed has nobody out (zero). Elsewhere (before
+    the lists start, or once they stop, e.g. after the Pro plan ends) it is unknown. Only lists up to the match day
+    count, so training rows don't know more than a live prediction would (code review M12)."""
     listed = set().union(*(set(f["match_id"].astype(int)) for f in lists if f is not None and not f.empty))
     if not listed:
         return set()
-    last = matches.loc[matches["match_id"].isin(listed)].groupby(["league", "season"], as_index=False)["date"].max()
-    inside = matches.merge(last.rename(columns={"date": "last_listed"}), on=["league", "season"])
-    return set(inside.loc[inside["date"] <= inside["last_listed"], "match_id"].astype(int))
+    days = matches[["match_id", "league", "season", "date"]].copy()
+    days["date"] = pd.to_datetime(days["date"])
+    seen = days.loc[days["match_id"].isin(listed), ["league", "season", "date"]].drop_duplicates()
+    seen = seen.rename(columns={"date": "listed"}).assign(date=lambda f: f["listed"]).sort_values("date")
+    found = pd.merge_asof(days.sort_values("date"), seen, on="date", by=["league", "season"], direction="backward")
+    window = pd.Timedelta(days=cfg("features.injury_cover_days"))
+    return set(found.loc[(found["date"] - found["listed"]) <= window, "match_id"].astype(int))
 
 
 def extra_features(matches: pd.DataFrame, inputs: dict[str, pd.DataFrame]) -> pd.DataFrame:

@@ -60,6 +60,8 @@ _WORDS = {
     "played_season": "matches played this season", "played_total": "matches in our history",
     "xi_impact": "expected XI strength", "xi_minutes": "starters' recent minutes",
     "regulars_out": "regulars not starting", "regulars_out_impact": "impact of missing regulars",
+    "lu_xi_impact": "announced XI strength", "lu_xi_minutes": "announced starters' recent minutes",
+    "lu_regulars_out": "regulars not in the announced XI", "lu_regulars_out_impact": "impact of regulars left out",
     "news_n7": "news stories (7 days)", "news_sentiment7": "news mood (7 days)",
     "news_injury7": "injury stories (7 days)", "news_out_n": "players reported out",
     "news_out_impact": "impact of players reported out",

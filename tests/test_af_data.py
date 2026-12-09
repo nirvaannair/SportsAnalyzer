@@ -95,10 +95,12 @@ def _players(n_matches: int, extra: list[tuple] | None = None) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def test_missing_key_player_counts_with_quality_and_unknown_without_lists() -> None:
+def test_missing_key_player_counts_with_quality_and_unknown_without_lists(settings_override) -> None:
+    settings_override({"features": {"injury_cover_days": 7}})
     matches = _matches(n=4)
     players = _players(3)
-    missing = pd.DataFrame({"match_id": [4], "team_id": [10], "player": [1]})  # the star is out for match 4
+    # The star is out for match 4; a bench player is listed for match 3, so the lists are running from match 3 on.
+    missing = pd.DataFrame({"match_id": [3, 4], "team_id": [10, 10], "player": [12, 1]})
     doubtful = pd.DataFrame({"match_id": [4], "team_id": [10], "player": [5]})
     out = extra_features(matches, {"af_players": players, "af_missing": missing, "af_doubtful": doubtful})
     out = out.set_index("match_id")
@@ -109,9 +111,10 @@ def test_missing_key_player_counts_with_quality_and_unknown_without_lists() -> N
     other = matches.assign(season=2023)
     blank = extra_features(other, {"af_players": players, "af_missing": missing.iloc[:0]}).set_index("match_id")
     assert blank[[f"home_{f}" for f in AF_ABSENCE_FEATURES]].isna().all().all()
-    assert injury_covered(matches, missing) == {1, 2, 3, 4}
-    # Matches after the last listed fixture (no lists any more, e.g. the free plan): unknown.
-    assert injury_covered(matches, missing.assign(match_id=2)) == {1, 2}
+    # Only lists up to the match day count (code review M12): before the first list it is unknown...
+    assert injury_covered(matches, missing) == {3, 4}
+    # ...and so it is once lists stop for longer than features.injury_cover_days (e.g. the free plan).
+    assert injury_covered(matches, missing.iloc[:1].assign(match_id=1)) == {1, 2}
 
 
 def test_announced_lineup_compares_with_the_usual_xi() -> None:

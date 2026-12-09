@@ -205,12 +205,19 @@ def select_feature_groups(all_feats: pd.DataFrame, report: Any,
     from backend.models.ml import training_rows, walk_forward
 
     seasons = sorted(training_rows(all_feats)["season"].unique())
-    first = int(seasons[-cfg("training.auto_select_seasons")]) if len(seasons) > cfg("training.auto_select_seasons") else int(seasons[0])
+    # Pick on seasons before the latest auto_select_holdout_seasons, so the back-test, pattern confirmation and the
+    # corrector's test on those seasons aren't scored on the seasons the groups were chosen on (code review M4).
+    holdout = int(cfg("training.auto_select_holdout_seasons"))
+    usable = seasons[:-holdout] if len(seasons) > holdout + 1 else seasons
+    holdout_from = int(seasons[-holdout]) if usable is not seasons else None
+    pick = int(cfg("training.auto_select_seasons"))
+    first = int(usable[-pick]) if len(usable) > pick else int(usable[0])
+    selection_feats = all_feats if holdout_from is None else all_feats[all_feats["season"] < holdout_from]
     markets = list(cfg("training.auto_select_markets"))
 
     def score(groups: dict[str, bool], label: str) -> dict[str, float]:
         report.stage("selection", "selection", f"Testing which data helps: {label}")
-        data = apply_feature_groups(all_feats, groups)
+        data = apply_feature_groups(selection_feats, groups)
         preds, _ = walk_forward(data, "xgb", first, report, per_league=False)
         return market_loglosses(preds["global"], data)
 
@@ -219,7 +226,7 @@ def select_feature_groups(all_feats: pd.DataFrame, report: Any,
 
     base = score({}, "without extra groups")
     baseline = decisive(base)
-    tested = {"baseline": round(baseline, 5), "first_season": first, "groups": {},
+    tested = {"baseline": round(baseline, 5), "first_season": first, "holdout_from": holdout_from, "groups": {},
               "markets": markets, "baseline_markets": {m: round(v, 5) for m, v in base.items()},
               "min_coverage": cfg("training.auto_select_min_coverage")}
     chosen = {}
@@ -230,7 +237,7 @@ def select_feature_groups(all_feats: pd.DataFrame, report: Any,
             tested["groups"][group] = {"logloss": None, "gain": None, "kept": False, "coverage": None,
                                        "why": "not proposed by the pattern finder"}
             continue
-        share = group_coverage(all_feats, group, first)
+        share = group_coverage(selection_feats, group, first)
         if share < cfg("training.auto_select_min_coverage"):
             # Too few tested matches have this data: any difference would be chance, so don't test or keep it.
             chosen[group] = False
@@ -358,7 +365,7 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
         autos_backtest.append(preds["auto"])
 
         report.stage(family, "final", "Final fit on every finished match (global + per league)")
-        model = MODEL_CLASSES[family]().fit(training_rows(feats), report)
+        model = MODEL_CLASSES[family]().fit(training_rows(feats), report, refit=cfg("training.refit_on_all_rows"))
         report.finish_model()
         choice = chooser.all_choices()
         model.save(MODEL_DIR / family)
@@ -534,7 +541,10 @@ async def ml_live_predictions(matches: pd.DataFrame, as_of: date,
     for family in saved:
         try:
             model = await asyncio.to_thread(MODEL_CLASSES[family].load, MODEL_DIR / family)
-        except (ValueError, KeyError, FileNotFoundError):  # saved with older features: wait for a retrain
+        except (ValueError, KeyError, FileNotFoundError, ImportError, OSError) as exc:
+            # saved with older features (wait for a retrain), or its library is missing (code review M12)
+            log.error("the %s model could not be loaded for live predictions: %s: %s", family, type(exc).__name__,
+                      exc, extra={"component": "training"})
             continue
         rows = apply_feature_groups(upcoming, load_feature_groups(MODEL_DIR / family))  # as it was trained
         preds = {v: await asyncio.to_thread(model.predict, rows, v) for v in ("global", "league")}
@@ -542,7 +552,10 @@ async def ml_live_predictions(matches: pd.DataFrame, as_of: date,
         for variant, frame in preds.items():
             out[stored_name(family, variant)] = frame
         autos.append(preds["auto"])
-    if len(autos) > 1:
+    if len(saved) > 1 and len(autos) < len(saved):
+        log.error("ml_ensemble made from %d of %d models: the others could not be loaded", len(autos), len(saved),
+                  extra={"component": "training"})
+    if len(autos) > 1 or (autos and len(saved) > 1):  # one member left still beats yesterday's ensemble
         out["ml_ensemble"] = ensemble(autos)
         if cfg("patterns.apply_live"):
             from backend.patterns import apply_live

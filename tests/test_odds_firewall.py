@@ -7,11 +7,13 @@ Two checks:
 """
 
 import ast
+import re
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
+from backend.core.settings import cfg
 from backend.models.data import ALLOWED_COLUMNS, OddsLeakError, assert_odds_free
 from backend.models.dixon_coles import DixonColesModel
 from backend.models.elo import pre_match_ratings
@@ -60,3 +62,82 @@ def test_models_refuse_frames_with_odds() -> None:
         pre_match_ratings(frame)
     with pytest.raises(OddsLeakError):
         DixonColesModel().fit(frame, as_of=pd.Timestamp("2024-02-01"))
+
+
+# ----------------------------------------------------------------------------- code review M11: wider checks
+
+ROOT = MODELS_DIR.parents[1]
+# Model inputs loaded outside backend/models: (file, function) pairs scanned like model code.
+INPUT_LOADERS = (("backend/collector/clubelo.py", "load_ratings"), ("backend/collector/fdorg_matches.py", "load_europe"))
+ODDS_WORDS = re.compile(r"odd|price|implied|market|bookmaker|b365|pinnacle|closing|margin|predictions|bet", re.I)
+
+
+def _check(tree: ast.AST, where: str) -> None:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name | ast.Attribute):
+            name = node.id if isinstance(node, ast.Name) else node.attr
+            assert name not in FORBIDDEN_NAMES, f"{where} uses {name}"
+        if isinstance(node, ast.Import):  # `import backend.evaluation` too, not only `from ... import`
+            for alias in node.names:
+                assert not alias.name.startswith(FORBIDDEN_MODULES), f"{where} imports {alias.name}"
+        if isinstance(node, ast.ImportFrom) and node.module:
+            assert not node.module.startswith(FORBIDDEN_MODULES), f"{where} imports {node.module}"
+            assert all(alias.name not in FORBIDDEN_NAMES for alias in node.names), f"{where} imports odds"
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            for table in ("odds_quotes", "stake_outcomes", "odds_api"):
+                assert table not in node.value, f"{where} references {table}"
+
+
+def _loader_functions():
+    for file, function in INPUT_LOADERS:
+        tree = ast.parse((ROOT / file).read_text(encoding="utf-8"))
+        found = [n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef | ast.FunctionDef) and n.name == function]
+        assert found, f"{function} not found in {file}"
+        yield f"{file}:{function}", found[0]
+
+
+@pytest.mark.parametrize("path", _model_sources(), ids=lambda p: p.name)
+def test_model_code_imports_no_odds_module_in_any_form(path: Path) -> None:
+    _check(ast.parse(path.read_text(encoding="utf-8")), path.name)
+
+
+def test_input_loaders_outside_models_never_touch_odds() -> None:
+    for where, function in _loader_functions():
+        _check(function, where)
+
+
+def _raw_endpoints(tree: ast.AST) -> set[str]:
+    """Endpoints compared with RawProviderObservation.endpoint in this code."""
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare) and isinstance(node.left, ast.Attribute) and node.left.attr == "endpoint":
+            if isinstance(node.left.value, ast.Name) and node.left.value.id == "RawProviderObservation":
+                found |= {c.value for c in node.comparators if isinstance(c, ast.Constant) and isinstance(c.value, str)}
+    return found
+
+
+def test_raw_provider_answers_read_by_models_are_allow_listed() -> None:
+    """Raw answers of every provider share one table (The Odds API's too): model code may read only the endpoints
+    in features.raw_input_endpoints, none of them about odds, predictions or bets."""
+    allowed = set(cfg("features.raw_input_endpoints"))
+    assert not any(ODDS_WORDS.search(e) for e in allowed)
+    used = set()
+    for path in _model_sources():
+        used |= _raw_endpoints(ast.parse(path.read_text(encoding="utf-8")))
+    for _, function in _loader_functions():
+        used |= _raw_endpoints(function)
+    assert used, "the scan found no raw reads: the check is broken"
+    assert used <= allowed, f"model code reads raw endpoints that aren't allow-listed: {sorted(used - allowed)}"
+
+
+def test_stat_names_used_as_inputs_are_not_odds() -> None:
+    for name in (*cfg("features.af_stats.stats"), *cfg("features.team_stats")):
+        assert not ODDS_WORDS.search(str(name)), name
+
+
+def test_build_features_returns_only_declared_columns() -> None:
+    from backend.models.features import FEATURE_COLUMNS, ID_COLUMNS, TARGET_COLUMNS, build_features
+    from tests.test_ml import two_leagues
+
+    feats = build_features(two_leagues(2))
+    assert set(feats.columns) == {*FEATURE_COLUMNS, *TARGET_COLUMNS, *ID_COLUMNS}

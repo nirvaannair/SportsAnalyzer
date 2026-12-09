@@ -251,7 +251,7 @@ function Results({ run }: { run: TrainingRun }) {
   const selection = run.results.feature_selection
   const selectionCard = selection && (
     <Card className="mt-6">
-      <CardHeader title="Which data helped (tested before training)" aside={<span className="text-xs text-zinc-500">XGBoost, seasons from {selection.first_season}</span>} />
+      <CardHeader title="Which data helped (tested before training)" aside={<span className="text-xs text-zinc-500">XGBoost, seasons from {selection.first_season}{selection.holdout_from ? ` to ${selection.holdout_from - 1} (later seasons kept out of the choice)` : ''}</span>} />
       <table className="w-full text-sm">
         <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
           <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">

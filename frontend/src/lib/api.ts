@@ -382,7 +382,7 @@ export type ForwardModel = {
   rules: Record<string, ForwardRule>
   rolling: { t: string; logloss: number; accuracy: number }[]
   calibration: { bucket: string; predicted: number; observed: number; count: number }[]
-  correction: { temperature: number; n: number; logloss_before: number; logloss_after: number; active: boolean } | null
+  correction: { temperature: number; n: number; n_test?: number; logloss_before: number | null; logloss_after: number | null; active: boolean } | null
   logloss_market_matches: number | null
 }
 export type ForwardPredictionRow = {
@@ -413,7 +413,7 @@ export type TrainingRun = {
   results: {
     data?: { matches: number; training_rows: number; features: number; upcoming: number }
     ml_ensemble?: { variants: Record<string, TrainingScore> }
-    feature_selection?: { baseline: number; first_season: number; min_coverage?: number; markets?: string[]; baseline_markets?: Record<string, number>
+    feature_selection?: { baseline: number; first_season: number; holdout_from?: number | null; min_coverage?: number; markets?: string[]; baseline_markets?: Record<string, number>
       groups: Record<string, { logloss: number | null; gain: number | null; kept: boolean; coverage?: number; why?: string; report_only?: boolean
         markets?: Record<string, { logloss: number; gain: number }> }> }
   } & Record<string, {

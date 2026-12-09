@@ -21,7 +21,7 @@ API-Football Pro, and tidy-up. Phase 8 is the code review's dashboard items, don
 | 2b | The rest of the real-money path | R3, R4, R5, R9, R10, R11, the money items of R13 | **Done** (2026-12-08) |
 | 3 | Only the dashboard can drive the API | S1–S7 | **Done** (2026-12-08) |
 | 4 | Settlement and self-healing need no person | L3–L11, D1, D3, D4, D5, D7 | **Done** (2026-12-08) |
-| 5 | The code review's model findings | M2, M4–M12 | To do |
+| 5 | The code review's model findings | M2, M4–M12 | **Done** (2026-12-09) |
 | 6 | Ready for API-Football Pro ending (2027-01-05) | D2, M3, D6, D8, D9 | To do, **before 2027-01-04** (may jump the queue if phases 2–5 run late) |
 | 7 | Settings, platform and the no-hard-coded-values rule | section 7 backend items, the section 9 constants list, P2, section 8 leftovers | To do |
 | 8 | The code review's dashboard items (impeccable session) | section 7: error boundary, Settings page saves only changes, empty number fields, 422 messages, Logs "load older", oxlint warnings; P1's Players auto-refresh; R13's Value bets text; section 9's `Matches.tsx` constants | **Done** (2026-12-08); its backend leftovers are listed under phase 7 and phase 11 |
@@ -39,6 +39,29 @@ those against the model review's own wording, then follows its "Recommended orde
 | 11 | Uncertainty on every model comparison, used in decisions | ML 9 (stored per-match losses, intervals on the Models page), ML 3, ML 5, ML 7 | To do |
 | 12 | Ensemble and neural net | ML 6, ML 7 (ensemble from the global variants) | To do |
 | 13 | Smaller items | ML 13, ML 14, ML 16, the review's "smaller notes" | To do |
+
+## Phase 5: the code review's model findings (done 2026-12-09)
+
+Tests: `tests/test_review_phase5.py`, and the wider odds checks in `tests/test_odds_firewall.py`. No migration. The
+changes take effect at the next training run (the automation retrains weekly); models saved before it keep working.
+
+| Finding | What changed | Where |
+|---|---|---|
+| **M2** the players inputs used the real XI in training but a guessed XI live | Every match, played or upcoming, gets the **expected XI**: the most-used players minus those the news reports out before the match. The real XI's version of the same four inputs (`lu_xi_impact`, …) is the new report-only group **players_lineup** (tested and reported by auto-selection, never kept, like `af_lineup`). | `player_features` in `backend/models/players.py`; `FEATURE_GROUPS` in `features.py`; `[training.feature_groups.players_lineup]` |
+| **M4** input groups were chosen on the seasons the results are reported on | Auto-selection leaves out the latest `training.auto_select_holdout_seasons` (3, = `patterns.eval_seasons`) and tests on the `auto_select_seasons` before them, on rows that end before the held-out seasons. The Training page says which seasons were used. | `select_feature_groups` in `backend/training.py`; `Training.tsx` |
+| **M5** stoppage time distorted player impact | One match length L = max(90, the last minute) for every player, so "time off the pitch" is never negative, and a goal in the last minute counts for the players still on. New ESPN data keeps first-half stoppage at minute 45 ("45'+2'" no longer lands on the 47th minute); minutes already stored stay as they were. | `match_length`, `player_features` in `players.py`; `parse_minute` in `backend/scraping/espn_parse.py` (`scraper.espn.full_time_minute`) |
+| **M6** the neural net turned inputs it never saw into noise | An input with no spread in the fitting part (all missing in an early fold, or constant) is fed as 0, not scaled to the clip limit; its missing-value flag still says whether it was there. Saved models keep their old behaviour until retrained. | `_Preprocessor` in `backend/models/ml.py` (`training.nn.min_std`) |
+| **M7** the live models never learned from the newest ~15% of matches | The final fit finds the rounds / epochs with early stopping as before, then grows the models again **on every match** with them (XGBoost global and per-league trees, the net and its per-league fine-tunes). The walk-forward back-test is unchanged. | `fit(refit=True)`, `_refit`, `_train_all` in `ml.py`; `training.refit_on_all_rows` |
+| **M8** same-day results leaked into strength ratings | A day's results change the ratings only after all of that day's matches are recorded. | `_strength_ratings` in `features.py` |
+| **M9** the forward-test correction was fitted and judged on the same matches | T is fitted on the older settled matches and tested on the newest `forward.calibration_test_share` (30%); it is switched on only with enough matches **and** a lower log loss on that held-out part. The Forward test page says so. | `judge_temperature`, `calibrate` in `backend/forward.py`; `ForwardTest.tsx` |
+| **M10** player features took over 5 minutes | Lineups are grouped by match and team once, in one pass over plain arrays, not filtered with pandas for each match and side. | `_lineups_by_match` in `players.py` |
+| **M11** the odds firewall only caught odds by name, in `backend/models` | The test also catches `import backend.evaluation` and other plain imports, `stake_outcomes` and `odds_api` in raw SQL, and scans the input loaders outside `backend/models` (`clubelo.load_ratings`, `fdorg_matches.load_europe`). Model code may read only the raw provider endpoints in `features.raw_input_endpoints` (injuries, coachs), and API-Football / team stat names are checked. `build_features` returns only declared columns (inputs, targets, `ID_COLUMNS`); anything else is dropped with a warning. | `tests/test_odds_firewall.py`; `ID_COLUMNS` in `features.py` |
+| **M12** smaller items | The **injuries** group is 0 (not blank) for a team nobody is listed for while the league's lists are running. Injury coverage counts only lists up to the match day (`features.injury_cover_days`, 21), and the player-rating prior only ratings before the match (two small look-aheads gone). Pattern runs started on their own now include the extra inputs. A model family that can't load (an `ImportError` included) is logged as an error and `ml_ensemble` is made from the models that did load, instead of going stale. | `features.py`, `injury_covered` and `_af_player_features` in `extra_inputs.py`, `build_all_features` in `backend/patterns.py`, `ml_live_predictions` in `training.py`, `pipeline.py` |
+
+Not done: Europa League and Conference League inputs (M12). European inputs still come from football-data.org's
+Champions League only; API-Football has both competitions, and the separate API-Football collection work
+(collecting everything Pro offers before it ends) is the place to add them. First-half stoppage minutes already
+stored (saved as 46–50) are not re-parsed.
 
 ## Phase 4: settlement and self-healing need no person (done 2026-12-08)
 

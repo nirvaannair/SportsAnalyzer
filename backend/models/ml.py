@@ -152,7 +152,11 @@ class XGBMatchModel:
         return {**cfg("training.xgb.params"), "objective": objective, "eval_metric": metric, "device": self.device, "seed": 7,
                 **({"num_class": 3} if objective.startswith("multi") else {}), **extra}
 
-    def fit(self, train: pd.DataFrame, progress: Progress = _noop, per_league: bool = True) -> XGBMatchModel:
+    def fit(self, train: pd.DataFrame, progress: Progress = _noop, per_league: bool = True,
+            refit: bool = False) -> XGBMatchModel:
+        """Early stopping on the latest training.validation_share. With `refit` (the final fit for live predictions,
+        code review M7) the models are then grown again on every row with the rounds found, so the newest matches
+        are learned from, not only used to decide when to stop."""
         import xgboost as xgb
 
         fit_part, val_part = time_split(train)
@@ -171,7 +175,27 @@ class XGBMatchModel:
         if per_league:
             for league in _tuned_leagues(train):
                 self._fine_tune(league, train[train["league"] == league], progress)
+        if refit:
+            self._refit(train)
         return self
+
+    def _refit(self, train: pd.DataFrame) -> None:
+        import xgboost as xgb
+
+        d_all = {task: xgb.DMatrix(_x(train, self.features), label=train[target].to_numpy(), missing=np.nan)
+                 for task, (_, _, target) in _XGB_TASKS.items()}
+        for task, (objective, metric, _) in _XGB_TASKS.items():
+            self.boosters[task] = xgb.train(self._params(objective, metric), d_all[task], self.rounds[task])
+        for league, rounds in self.league_rounds.items():
+            rows = train[train["league"] == league]
+            x = _x(rows, self.features)
+            for task, (objective, metric, target) in _XGB_TASKS.items():
+                extra = rounds[task] - self.rounds[task]  # league rounds count the global trees too
+                base = self.boosters[task]
+                self.league_boosters[league][task] = base if extra <= 0 else xgb.train(
+                    self._params(objective, metric, eta=cfg("training.xgb.tune_eta")),
+                    xgb.DMatrix(x, label=rows[target].to_numpy(), missing=np.nan), extra, xgb_model=base)
+                self.league_rounds[league][task] = self.rounds[task] + max(extra, 0)
 
     def _fine_tune(self, league: str, rows: pd.DataFrame, progress: Progress) -> None:
         """Grow extra trees on top of the global model using only this league's matches."""
@@ -264,6 +288,7 @@ class _Preprocessor:
         self.means: np.ndarray | None = None
         self.stds: np.ndarray | None = None
         self.flag_columns: list[int] = []
+        self.dead: list[int] = []  # no spread in the fitting part: always 0 (code review M6)
 
     @property
     def width(self) -> int:
@@ -276,7 +301,12 @@ class _Preprocessor:
             self.medians = np.nan_to_num(np.nanmedian(x, axis=0), nan=0.0)
         self.flag_columns = [i for i in range(x.shape[1]) if np.isnan(x[:, i]).any()]
         filled = np.where(np.isnan(x), self.medians, x)
-        self.means, self.stds = filled.mean(axis=0), filled.std(axis=0) + 1e-6
+        spread = filled.std(axis=0)
+        # A column with no spread in the fitting part (all missing, e.g. an early walk-forward fold before
+        # lineups or xG start, or constant): its weights never learned anything, so any later value would only be
+        # noise scaled to the clip limit. It is fed as 0; the missing-value flag still says whether it was there.
+        self.dead = [i for i in range(x.shape[1]) if spread[i] <= cfg("training.nn.min_std")]
+        self.means, self.stds = filled.mean(axis=0), np.where(spread > cfg("training.nn.min_std"), spread, 1.0)
         return self
 
     def transform(self, frame: pd.DataFrame) -> np.ndarray:
@@ -284,6 +314,7 @@ class _Preprocessor:
         flags = np.isnan(x[:, self.flag_columns]).astype(np.float64)
         clip = cfg("training.nn.clip_std")
         filled = np.clip((np.where(np.isnan(x), self.medians, x) - self.means) / self.stds, -clip, clip)
+        filled[:, self.dead] = 0.0
         league = frame["league_code"].to_numpy()
         onehot = np.zeros((len(frame), len(LEAGUE_CODES) + 1))
         onehot[np.arange(len(frame)), np.where(league >= 0, league, len(LEAGUE_CODES)).astype(int)] = 1
@@ -291,13 +322,14 @@ class _Preprocessor:
 
     def state(self) -> dict[str, Any]:
         return {"medians": self.medians.tolist(), "means": self.means.tolist(), "stds": self.stds.tolist(),
-                "flag_columns": self.flag_columns, "numeric": self.numeric}
+                "flag_columns": self.flag_columns, "numeric": self.numeric, "dead": self.dead}
 
     @classmethod
     def from_state(cls, state: dict[str, Any]) -> _Preprocessor:
         p = cls(known_features(state["numeric"], "neural net"))
         p.medians, p.means, p.stds = (np.array(state[k]) for k in ("medians", "means", "stds"))
         p.flag_columns = state["flag_columns"]
+        p.dead = list(state.get("dead", []))  # models saved before M6 keep their old behaviour
         return p
 
 
@@ -370,10 +402,13 @@ class NeuralMatchModel:
                 + cfg("training.nn.goals_loss_weight") * f.poisson_nll_loss(log_goals, y_goals, log_input=True))
 
     def _train(self, net, rows: pd.DataFrame, lr: float, epochs: int, patience: int,
-               task: str, progress: Progress) -> int:
-        """Train `net` in place with early stopping; returns the best epoch."""
+               task: str, progress: Progress, fixed_epochs: int | None = None) -> int:
+        """Train `net` in place with early stopping; returns the best epoch. With `fixed_epochs`, train on every row
+        for exactly that many epochs (same learning-rate schedule) and keep the result."""
         import torch
 
+        if fixed_epochs is not None:
+            return self._train_all(net, rows, lr, epochs, fixed_epochs, task, progress)
         fit_part, val_part = time_split(rows)
         x_fit, y_fit = self._tensors(fit_part)
         x_val, y_val = self._tensors(val_part)
@@ -390,7 +425,7 @@ class NeuralMatchModel:
                 optimiser.zero_grad()
                 loss = self._loss(net(x_fit[idx]), [t[idx] for t in y_fit])
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(net.parameters(), 5.0)
+                torch.nn.utils.clip_grad_norm_(net.parameters(), cfg("training.nn.grad_clip"))
                 optimiser.step()
                 total += float(loss.detach()) * len(idx)
             scheduler.step()
@@ -411,7 +446,37 @@ class NeuralMatchModel:
         net.eval()
         return best_epoch
 
-    def fit(self, train: pd.DataFrame, progress: Progress = _noop, per_league: bool = True) -> NeuralMatchModel:
+    def _train_all(self, net, rows: pd.DataFrame, lr: float, epochs: int, keep: int, task: str,
+                   progress: Progress) -> int:
+        import torch
+
+        x_all, y_all = self._tensors(rows)
+        optimiser = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=cfg("training.nn.weight_decay"))
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimiser, T_max=epochs)
+        generator = torch.Generator(device="cpu").manual_seed(7)
+        for epoch in range(1, keep + 1):
+            net.train()
+            order = torch.randperm(len(x_all), generator=generator).to(x_all.device)
+            total = 0.0
+            for start in range(0, len(order), cfg("training.nn.batch")):
+                idx = order[start:start + cfg("training.nn.batch")]
+                optimiser.zero_grad()
+                loss = self._loss(net(x_all[idx]), [t[idx] for t in y_all])
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(net.parameters(), cfg("training.nn.grad_clip"))
+                optimiser.step()
+                total += float(loss.detach()) * len(idx)
+            scheduler.step()
+            # no held-out part here: the curve shows the training loss on both lines
+            progress({"task": task, "step": epoch, "steps": keep, "train_loss": total / len(x_all),
+                      "val_loss": total / len(x_all)})
+        net.eval()
+        return keep
+
+    def fit(self, train: pd.DataFrame, progress: Progress = _noop, per_league: bool = True,
+            refit: bool = False) -> NeuralMatchModel:
+        """Early stopping on the latest training.validation_share; with `refit` (the final fit, code review M7) the
+        nets are then trained again on every row for the epochs found."""
         import torch
 
         torch.manual_seed(7)
@@ -420,12 +485,24 @@ class NeuralMatchModel:
         self.epochs["global"] = self._train(self.net, train, cfg("training.nn.learning_rate"),
                                             cfg("training.nn.epochs"), cfg("training.nn.patience"),
                                             "global · all markets", progress)
-        if per_league:
-            for league in _tuned_leagues(train):
+        leagues = _tuned_leagues(train) if per_league else []
+        for league in leagues:
+            net = copy.deepcopy(self.net)
+            self.epochs[league] = self._train(net, train[train["league"] == league],
+                                              cfg("training.nn.tune_learning_rate"), cfg("training.nn.tune_epochs"),
+                                              cfg("training.nn.tune_patience"), f"{league} · fine-tune", progress)
+            self.league_nets[league] = net
+        if refit:
+            torch.manual_seed(7)
+            self.pre = _Preprocessor(self.pre.numeric).fit(train)
+            self.net = _build_net(self.pre.width).to(torch.device(self.device))
+            self._train(self.net, train, cfg("training.nn.learning_rate"), cfg("training.nn.epochs"), 0,
+                        "refit on every match (no held-out part)", progress, fixed_epochs=self.epochs["global"])
+            for league in leagues:
                 net = copy.deepcopy(self.net)
-                self.epochs[league] = self._train(net, train[train["league"] == league],
-                                                  cfg("training.nn.tune_learning_rate"), cfg("training.nn.tune_epochs"),
-                                                  cfg("training.nn.tune_patience"), f"{league} · fine-tune", progress)
+                self._train(net, train[train["league"] == league], cfg("training.nn.tune_learning_rate"),
+                            cfg("training.nn.tune_epochs"), 0, f"{league} · refit on every match", progress,
+                            fixed_epochs=self.epochs[league])
                 self.league_nets[league] = net
         return self
 

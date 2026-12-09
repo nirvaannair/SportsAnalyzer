@@ -57,7 +57,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-09, API-Football Pro used fully: every useful endpoint for our 10 leagues (standings, team and player season stats, top lists, clubs and venues, rounds, head to head, trophies, predictions stored only), the whole daily quota, back to the free plan's budget by itself after 2027-01-04; 2026-12-08: code review phases 1, 2a, 2b, 3, 4 + 8: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-09, API-Football Pro used fully: every useful endpoint for our 10 leagues (standings, team and player season stats, top lists, clubs and venues, rounds, head to head, trophies, predictions stored only), the whole daily quota, back to the free plan's budget by itself after 2027-01-04; code review phases 1, 2a, 2b, 3, 4, 5 + 8: the model findings (expected XI in training, groups chosen before the reported seasons, final fit on every match, honest forward correction, wider odds firewall); earlier: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -183,6 +183,26 @@ should read that file, take the next phase marked "To do" (Part A before Part B)
   to do (phase 7, P2).
 - Tests: `tests/test_review_phase1.py` (one group per finding, including a check that the old `IN` query really
   fails on Postgres with 40,000 ids).
+
+**Phase 5 (done 2026-12-09): the code review's model findings** (details in `docs/review-phases.md`).
+- **M2:** the `players` inputs are now the **expected XI** (most-used players minus those reported out) for played
+  and upcoming matches alike; the real XI is the report-only group `players_lineup`. Live, a team no longer looks
+  "at full strength" only because training saw real lineups.
+- **M4:** auto-selection picks input groups on seasons **before** the latest 3, so results reported on those are
+  honest (`training.auto_select_holdout_seasons`).
+- **M7:** the final fit is grown again on every match with the rounds/epochs early stopping found
+  (`training.refit_on_all_rows`): the current season is learned from, not only used to stop.
+- **M5/M6/M8:** stoppage time no longer distorts player impact; the net feeds inputs it never saw as 0; same-day
+  results no longer leak into strength ratings.
+- **M9:** the forward-test correction is tested on the newest settled matches it wasn't fitted on and used only if it
+  helps there. **M10:** player features build in one pass (minutes → seconds).
+- **M11:** the odds firewall test also scans plain imports, `stake_outcomes`, the input loaders outside
+  `backend/models`, the raw endpoints models may read (`features.raw_input_endpoints`) and stat names;
+  `build_features` returns only declared columns.
+- **M12:** injuries are 0 where the lists run (unknown elsewhere), two small look-aheads gone, pattern runs use the
+  extra inputs, and one model failing to load no longer leaves `ml_ensemble` stale. Still open: Europa/Conference
+  League inputs (to come from the API-Football collection).
+- Everything applies at the next training run. Tests: `tests/test_review_phase5.py`, `tests/test_odds_firewall.py`.
 
 **Phase 4 (done 2026-12-08): settlement and self-healing need no person** (details in `docs/review-phases.md`).
 - **L3:** cancelled, abandoned and awarded matches (each source's words in `results.void_statuses`) make every pick

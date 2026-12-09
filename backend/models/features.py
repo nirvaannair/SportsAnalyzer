@@ -10,7 +10,9 @@ output columns are listed in FEATURE_COLUMNS and checked again by assert_feature
 
 from __future__ import annotations
 
+import logging
 import re
+from collections import defaultdict
 
 import numpy as np
 import pandas as pd
@@ -23,8 +25,16 @@ from backend.models.extra_inputs import (
     EXTRA_MATCH_FEATURES,
     EXTRA_SIDE_FEATURES,
     extra_features,
+    injury_covered,
 )
-from backend.models.players import NEWS_PLAYER_FEATURES, PLAYER_FEATURES, player_features
+from backend.models.players import (
+    LINEUP_PLAYER_FEATURES,
+    NEWS_PLAYER_FEATURES,
+    PLAYER_FEATURES,
+    player_features,
+)
+
+log = logging.getLogger(__name__)
 
 # Per-team stats tracked over recent matches (for = scored by the team, against = conceded).
 _TEAM_STATS = ("gf", "ga", "sf", "sa", "stf", "sta", "cf", "ca", "pts")
@@ -40,8 +50,10 @@ SIDE_FEATURES: tuple[str, ...] = (
     "rest_days", "played_season", "played_total", "elo",
     # opponent-adjusted ratings (see _strength_ratings) and finishing
     "att", "def", "sot_att", "sot_def", "finishing_l10",
-    # from lineups (backend/models/players.py); NaN where no lineup data yet
+    # from lineups (backend/models/players.py); NaN where no lineup data yet. The expected XI (known before
+    # kickoff), and the real XI in the report-only group players_lineup (code review M2)
     *PLAYER_FEATURES,
+    *LINEUP_PLAYER_FEATURES,
     # from news articles in the 7 days before kickoff; NaN where no news collected yet
     "news_n7", "news_sentiment7", "news_injury7",
     # players the news reports out / doubtful before the match, and their impact (players.py)
@@ -65,6 +77,7 @@ TEAM_STAT_FEATURES: tuple[str, ...] = tuple(
 # Groups the Training page can switch on/off per run (switched off = blanked, as if never seen).
 FEATURE_GROUPS: dict[str, tuple[str, ...]] = {
     "players": tuple(f"{side}_{f}" for side in ("home", "away") for f in PLAYER_FEATURES),
+    "players_lineup": tuple(f"{side}_{f}" for side in ("home", "away") for f in LINEUP_PLAYER_FEATURES),
     "news": tuple(f"{side}_{f}" for side in ("home", "away") for f in NEWS_GROUP_FEATURES),
     "team_stats": tuple(f"{side}_{f}" for side in ("home", "away") for f in TEAM_STAT_FEATURES),
     "injuries": tuple(f"{side}_injured_{kind}" for side in ("home", "away") for kind in cfg("features.injury_types")),
@@ -240,6 +253,8 @@ FEATURE_COLUMNS: tuple[str, ...] = (
     *MATCH_FEATURES,
 )
 TARGET_COLUMNS: tuple[str, ...] = ("y_1x2", "y_over25", "y_btts", "home_goals", "away_goals")
+# What build_features returns besides the inputs and targets: which match it is (code review M11: nothing else).
+ID_COLUMNS: tuple[str, ...] = ("match_id", "date", "season", "league", "status")
 LEAGUE_CODES = tuple(lg["code"] for lg in cfg("leagues"))
 
 _ODDS_PATTERN = re.compile(r"odd|price|implied|market|bookmaker|b365|pinnacle|closing|margin", re.I)
@@ -303,7 +318,19 @@ def _strength_ratings(matches: pd.DataFrame, home_col: str, away_col: str, prefi
            f"away_{prefix}att": np.empty(n), f"away_{prefix}def": np.empty(n),
            "exp_home": np.empty(n), "exp_away": np.empty(n)}
     hv, av = ordered[home_col].to_numpy(dtype=float), ordered[away_col].to_numpy(dtype=float)
+    dates = ordered["date"].to_numpy()
+    # One day's results change the ratings only after every match of that day is recorded, so a 12:30 match never
+    # sees a 17:30 result through the league average or home advantage (code review M8).
+    pending: dict[tuple[str, object], float] = defaultdict(float)
+
+    def apply_day() -> None:
+        for (kind, key), step in pending.items():
+            {"att": att, "def": dfn, "mu": mu, "home": home_adv}[kind][key] += step
+        pending.clear()
+
     for i, row in enumerate(ordered.itertuples(index=False)):
+        if i and dates[i] != dates[i - 1]:
+            apply_day()
         league = row.league
         start = tier_start.get(row.tier, lowest)
         for team in (row.home_id, row.away_id):
@@ -318,13 +345,14 @@ def _strength_ratings(matches: pd.DataFrame, home_col: str, away_col: str, prefi
         out["exp_home"][i], out["exp_away"][i] = exp_h, exp_a
         if row.status == "finished" and np.isfinite(hv[i]) and np.isfinite(av[i]):
             # Error relative to expectation, scaled so big counts (shots) and small (goals) move alike.
-            err_h, err_a = (hv[i] - exp_h) / max(exp_h, 0.5), (av[i] - exp_a) / max(exp_a, 0.5)
-            att[row.home_id] = a_h + k * err_h
-            dfn[row.away_id] = d_a - k * err_h
-            att[row.away_id] = a_a + k * err_a
-            dfn[row.home_id] = d_h - k * err_a
-            mu[league] = m + k_mu * (err_h + err_a) / 2
-            home_adv[league] = h + k_mu * (err_h - err_a) / 2
+            floor = cfg("features.rating_min_expected")
+            err_h, err_a = (hv[i] - exp_h) / max(exp_h, floor), (av[i] - exp_a) / max(exp_a, floor)
+            pending["att", row.home_id] += k * err_h
+            pending["def", row.away_id] -= k * err_h
+            pending["att", row.away_id] += k * err_a
+            pending["def", row.home_id] -= k * err_a
+            pending["mu", league] += k_mu * (err_h + err_a) / 2
+            pending["home", league] += k_mu * (err_h - err_a) / 2
     frame = pd.DataFrame({"match_id": ordered["match_id"].to_numpy(), **out})
     label = "xg" if prefix == "" else "sot"
     return frame.rename(columns={"exp_home": f"rating_{label}_home", "exp_away": f"rating_{label}_away"})
@@ -410,6 +438,11 @@ def build_features(matches: pd.DataFrame, lineups: pd.DataFrame | None = None,
                                             **{k: f"{side}_injured_{k}" for k in cfg("features.injury_types")}})
             out = out.merge(matches[["match_id", f"{side}_id"]].merge(part, on=["match_id", f"{side}_id"]).drop(
                 columns=[f"{side}_id"]), on="match_id", how="left")
+        # Where the league's lists are running, a team nobody is listed for has nobody out: 0, not unknown
+        # (code review M12: the group couldn't tell "no injuries" from "no data").
+        covered = out["match_id"].isin(injury_covered(matches, injuries))
+        for column in (f"{side}_injured_{k}" for side in ("home", "away") for k in cfg("features.injury_types")):
+            out.loc[covered & out[column].isna(), column] = 0.0
     if europe is not None and not europe.empty:
         out = out.merge(_europe_features(matches, europe), on="match_id", how="left")
     if extra_inputs:  # backend/models/extra_inputs.load_extra_inputs
@@ -439,4 +472,9 @@ def build_features(matches: pd.DataFrame, lineups: pd.DataFrame | None = None,
     out["home_goals"], out["away_goals"] = hg, ag
 
     assert_features_odds_free(out.columns)
+    declared = {*FEATURE_COLUMNS, *TARGET_COLUMNS, *ID_COLUMNS}
+    stray = [c for c in out.columns if c not in declared]
+    if stray:  # an input that isn't declared never reaches a model (code review M11)
+        log.warning("build_features dropped undeclared columns: %s", ", ".join(map(str, stray)))
+        out = out.drop(columns=stray)
     return out.sort_values(["date", "match_id"]).reset_index(drop=True)

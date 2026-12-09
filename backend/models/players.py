@@ -9,10 +9,15 @@ Lineup features for a match (from ratings *before* that match):
   xi_minutes           average recent minutes of the starters (experience / continuity)
   regulars_out         how many of the team's 11 most-used players (last 6 matches) don't start
   regulars_out_impact  sum of the impact of those missing regulars
-For matches whose lineup isn't known yet (upcoming), the expected XI is the regulars, minus the
-players the news reports out (replaced by the next most-used players), so an upcoming match looks
-like a played one: in played matches the injured simply aren't in the lineup.
+These use the EXPECTED XI for every match, played or upcoming: the most-used players minus those the news
+reports out before the match (replaced by the next most-used). The real XI is announced only about an hour before
+kickoff, after live predictions are made, so training on it taught the models lineup knowledge they never have
+live (code review M2). The real XI's version of the same four inputs (LINEUP_PLAYER_FEATURES, `lu_` prefix) is
+kept for played matches in the report-only group "players_lineup".
 Matches without lineup data get NaN features (the models handle missing values).
+
+Minutes (code review M5): a match lasts L = max(90, its last recorded minute) for every player, so stoppage time
+never makes "time off the pitch" negative, and a goal in the last minute counts for the players still on.
 
 News availability features (from players named in the news, backend/scraping/news_players.py),
 using only reports published in the news.availability.days before the match day:
@@ -33,6 +38,7 @@ import pandas as pd
 from backend.core.settings import cfg
 
 PLAYER_FEATURES: tuple[str, ...] = ("xi_impact", "xi_minutes", "regulars_out", "regulars_out_impact")
+LINEUP_PLAYER_FEATURES: tuple[str, ...] = tuple(f"lu_{f}" for f in PLAYER_FEATURES)
 NEWS_PLAYER_FEATURES: tuple[str, ...] = ("news_out_n", "news_out_impact")
 
 
@@ -131,16 +137,42 @@ class _NewsReports:
         return self._latest
 
 
+@dataclass(frozen=True)
+class _Appearance:
+    player_id: int
+    started: bool
+    minute_on: float | None
+    minute_off: float | None
+
+
+def _lineups_by_match(lineups: pd.DataFrame) -> dict[int, dict[int, list[_Appearance]]]:
+    """match -> team -> appearances, built in one pass (code review M10: filtering the lineup table per match and
+    side took over 5 minutes on 1.1M rows)."""
+    out: dict[int, dict[int, list[_Appearance]]] = defaultdict(lambda: defaultdict(list))
+    columns = [lineups[c].to_numpy() for c in ("match_id", "team_id", "player_id", "started", "minute_on",
+                                               "minute_off")]
+    for match_id, team_id, player_id, started, on, off in zip(*columns, strict=True):
+        out[int(match_id)][int(team_id)].append(_Appearance(
+            int(player_id), bool(started), None if pd.isna(on) else float(on), None if pd.isna(off) else float(off)))
+    return out
+
+
+def match_length(lineup: dict[int, list[_Appearance]], scored: list[tuple[int, float]]) -> float:
+    """L = max(90, the last recorded minute): one length for every player of the match (code review M5)."""
+    minutes = [a.minute_off for team in lineup.values() for a in team if a.minute_off is not None]
+    return float(max([90.0, *minutes, *(mi for _, mi in scored)]))
+
+
 def player_features(matches: pd.DataFrame, lineups: pd.DataFrame, goals: pd.DataFrame,
                     ratings_out: PlayerRatings | None = None, news_players: pd.DataFrame | None = None,
                     news_since: pd.Timestamp | None = None) -> pd.DataFrame:
     """match_id + home_/away_ PLAYER_FEATURES and NEWS_PLAYER_FEATURES, in date order from earlier data only."""
     columns = ["match_id", *(f"{side}_{f}" for side in ("home", "away")
-                             for f in (*PLAYER_FEATURES, *NEWS_PLAYER_FEATURES))]
+                             for f in (*PLAYER_FEATURES, *LINEUP_PLAYER_FEATURES, *NEWS_PLAYER_FEATURES))]
     if lineups.empty:
         return pd.DataFrame(columns=columns)
     goal_list = _assign_goals(matches, goals)
-    by_match = {mid: grp for mid, grp in lineups.groupby("match_id")}
+    by_match = _lineups_by_match(lineups)
     state: dict[int, _PlayerState] = {}
     window = cfg("players.regular_window_matches")
     recent: dict[int, deque] = defaultdict(lambda: deque(maxlen=window))  # team -> [(player, minutes)]
@@ -163,10 +195,17 @@ def player_features(matches: pd.DataFrame, lineups: pd.DataFrame, goals: pd.Data
     def impact(player: int) -> float:
         return state[player].impact if player in state else 0.0
 
+    def side_features(feats: dict[str, float], prefix: str, starters: list[int], regs: list[int]) -> None:
+        missing = [p for p in regs if p not in set(starters)] if regs else []
+        feats[f"{prefix}xi_impact"] = float(sum(impact(p) for p in starters))
+        feats[f"{prefix}xi_minutes"] = float(np.mean([state[p].minutes if p in state else 0.0 for p in starters]))
+        feats[f"{prefix}regulars_out"] = float(len(missing)) if regs else np.nan
+        feats[f"{prefix}regulars_out_impact"] = float(sum(impact(p) for p in missing)) if regs else np.nan
+
     ordered = matches.sort_values(["date", "match_id"])
     for m in ordered.itertuples(index=False):
         lineup = by_match.get(m.match_id)
-        known = lineup is not None and len(lineup) > 0
+        known = bool(lineup)
         feats: dict[str, float] = {"match_id": m.match_id}
         day = pd.Timestamp(m.date)
         news_on = reports.active(day)
@@ -178,47 +217,45 @@ def player_features(matches: pd.DataFrame, lineups: pd.DataFrame, goals: pd.Data
                 feats[f"{side}_news_out_n"] = float(sum(weights.values()))
                 # only what the team loses: a player rated below zero is not a loss
                 feats[f"{side}_news_out_impact"] = float(sum(w * max(impact(p), 0.0) for p, w in weights.items()))
-            if not recent[team] and not known:
-                continue  # no player history for this team yet
-            regs = regulars(team)
-            if known:
-                starters = lineup[(lineup["team_id"] == team) & lineup["started"]]["player_id"].tolist()
-                if not starters:
-                    continue
-            elif m.status == "scheduled":
-                # Expected XI: the most-used players the news doesn't report out.
-                starters = [p for p in ranked(team) if reported.get(p) != "out"][:11]
-            else:
+            if not recent[team]:
+                continue  # no player history for this team yet: no expected XI
+            if m.status != "scheduled" and not known:
                 continue  # finished match with no lineup data
-            missing = [p for p in regs if p not in set(starters)] if regs else []
-            feats[f"{side}_xi_impact"] = float(sum(impact(p) for p in starters))
-            feats[f"{side}_xi_minutes"] = float(np.mean([state[p].minutes if p in state else 0.0 for p in starters]))
-            feats[f"{side}_regulars_out"] = float(len(missing)) if regs else np.nan
-            feats[f"{side}_regulars_out_impact"] = float(sum(impact(p) for p in missing)) if regs else np.nan
+            regs = regulars(team)
+            # Expected XI (what is known before kickoff): the most-used players the news doesn't report out.
+            side_features(feats, f"{side}_", [p for p in ranked(team) if reported.get(p) != "out"][:11], regs)
+            actual = [p.player_id for p in (lineup or {}).get(team, []) if p.started]
+            if actual:  # the real XI, for the report-only group
+                side_features(feats, f"{side}_lu_", actual, regs)
         rows.append(feats)
 
         if not known or m.status != "finished":
             continue
         # Update ratings with this match (after its features were recorded).
         scored = goal_list.get(m.match_id, [])
+        length = match_length(lineup, scored)
         for team, opponent in ((m.home_id, m.away_id), (m.away_id, m.home_id)):
-            players = lineup[lineup["team_id"] == team]
             match_gd = sum(1 for t, _ in scored if t == team) - sum(1 for t, _ in scored if t == opponent)
             appearance = []
-            for p in players.itertuples(index=False):
-                on = 0.0 if p.started else (float(p.minute_on) if pd.notna(p.minute_on) else None)
+            for p in lineup.get(team, []):
+                on = 0.0 if p.started else p.minute_on
                 if on is None:
                     continue  # unused substitute
-                off = float(p.minute_off) if pd.notna(p.minute_off) else 90.0
+                off = min(p.minute_off if p.minute_off is not None else length, length)
                 minutes = max(0.0, off - on)
-                on_gd = sum(1 for t, mi in scored if t == team and on <= mi < off) - \
-                    sum(1 for t, mi in scored if t == opponent and on <= mi < off)
+                to_end = off >= length  # still on at the final whistle: a goal in the last minute counts
+
+                def during(minute: float, on: float = on, off: float = off, to_end: bool = to_end) -> bool:
+                    return on <= minute < off or (to_end and minute == off)
+
+                on_gd = sum(1 for t, mi in scored if t == team and during(mi)) - \
+                    sum(1 for t, mi in scored if t == opponent and during(mi))
                 s = state.setdefault(int(p.player_id), _PlayerState())
                 s.decay(day)
                 s.on_gd += on_gd
                 s.on_90s += minutes / 90
                 s.off_gd += match_gd - on_gd
-                s.off_90s += (90 - minutes) / 90
+                s.off_90s += (length - minutes) / 90
                 s.minutes += minutes
                 appearance.append((int(p.player_id), minutes))
                 ratings.team_of[int(p.player_id)] = int(team)
