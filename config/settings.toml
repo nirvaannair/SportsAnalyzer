@@ -312,6 +312,7 @@ sentiment_weights = { words = 0.6, vader = 0.4 }
 mood_positive_above = 0.15      # Team news page: mood labels
 mood_negative_below = -0.15
 spiders = ["espn_news", "rss_news"]   # news spiders the automation runs every `every_minutes`
+feed_silent_days = 7           # an RSS feed with no new story for this long is shown as silent on the Scraper page
 vader_languages = ["en"]       # VADER (general sentiment model) only understands English
 # Link parameters that only track where a reader came from; ignored when spotting the same story in two feeds
 tracking_params = ["utm_", "at_", "ito", "cmpid", "ns_", "ocid", "src", "ref"]
@@ -1325,6 +1326,7 @@ retry_after_seconds = 60        # back-off after "too many requests"
 insert_batch = 2000             # queue rows written per database statement (Postgres allows ~32k values each)
 forbidden_endpoint_words = ["odds", "bookmaker", "bets", "predictions"]
 replan_minutes = 20             # how often the queue is re-planned (new fixtures, refreshes, new match details)
+idle_max_sleep_seconds = 30     # with nothing to fetch, the loop sleeps until the next due moment, at most this long
 # Data sources page: a provider with requests waiting and budget left that fetched nothing for this long (while
 # the collector has been running at least as long) is shown as "Stalled".
 health = { stalled_minutes = 15 }

@@ -369,7 +369,9 @@ export type AfCoverage = {
 }
 export type Collector = { enabled: boolean; providers: CollectorProvider[]; loop?: CollectorLoop }
 export type ScraperJob = { job: string; label: string; every_minutes: number; last_at: string | null; status: string | null
-  items: number | null; refused: number; state: 'off' | 'ok' | 'running' | 'late' | 'failed'; text: string }
+  items: number | null; refused: number; state: 'off' | 'ok' | 'running' | 'late' | 'failed'; text: string
+  /** RSS feeds with no new story for news.feed_silent_days (only on the RSS job). */
+  silent_feeds?: { feed: string; label: string; last_item_at: string | null }[] }
 export type ScraperAuto = { enabled: boolean; last_action: { at: string; action: string } | null
   health?: { state: 'off' | 'ok' | 'late' | 'failed'; jobs: ScraperJob[] } }
 

@@ -98,7 +98,7 @@ function AutoScrape() {
                   <span>
                     <span className="font-medium">{j.label}</span>
                     <span className="text-zinc-500 dark:text-zinc-400"> (every {j.every_minutes >= 120 ? `${j.every_minutes / 60} h` : `${j.every_minutes} min`}): </span>
-                    <span className={j.state === 'failed' ? 'text-rose-600 dark:text-rose-400' : j.state === 'late' ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-600 dark:text-zinc-300'}>{j.text}</span>
+                    <span className={j.state === 'failed' ? 'text-rose-600 dark:text-rose-400' : j.state === 'late' || (j.silent_feeds?.length ?? 0) > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-600 dark:text-zinc-300'}>{j.text}</span>
                   </span>
                 </li>
               ))}

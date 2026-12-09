@@ -922,6 +922,25 @@ async def next_task(session: AsyncSession, provider: str, only_kinds: list[str] 
     )).scalar_one_or_none()
 
 
+async def idle_wait(replan_at: datetime | None, now: datetime | None = None) -> float:
+    """Seconds to sleep when no request ran (code review D9: the loop asked the database every second per provider
+    even with nothing to do): until the next thing that can change that (a provider's pacing or pause ends, a
+    task's retry time, the next re-plan), at least 1 s and at most collector.idle_max_sleep_seconds (tasks the
+    dashboard adds, a switch turned on)."""
+    now = now or datetime.now(UTC)
+    cap = float(cfg("collector.idle_max_sleep_seconds"))
+    moments = [m for m in (replan_at, *(r.get(k) for r in RUNTIME.values() for k in ("next_at", "paused_until")))
+               if m is not None and m > now]
+    async with AsyncSessionFactory() as session:
+        retry = (await session.execute(select(func.min(CollectorTask.retry_at)).where(
+            CollectorTask.status == "pending", CollectorTask.retry_at > now))).scalar()
+    if retry is not None:
+        moments.append(retry)
+    if not moments:
+        return cap
+    return max(1.0, min(cap, (min(moments) - now).total_seconds()))
+
+
 async def tick(client: httpx.AsyncClient) -> int:
     """Run at most one request per provider whose turn it is. Returns how many ran."""
     ran = 0
@@ -1149,13 +1168,15 @@ async def _loop() -> None:
                                 await catch_up(session)
                                 await session.commit()
                             planned_at = datetime.now(UTC)
-                await tick(client)
+                ran = await tick(client)
                 LOOP["last_pass_at"] = datetime.now(UTC)
+                wait = 1.0 if ran else await idle_wait(planned_at + due if planned_at else None)
             except Exception as exc:
                 log.exception("collector tick failed")
                 LOOP.update(last_error=f"{type(exc).__name__}: {str(exc)[:300]}", last_error_at=datetime.now(UTC))
                 await asyncio.sleep(30)
-            await asyncio.sleep(1)
+                wait = 1.0
+            await asyncio.sleep(wait)
 
 
 def _plan_text(name: str) -> str:

@@ -57,7 +57,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-09, API-Football Pro used fully: every useful endpoint for our 10 leagues (standings, team and player season stats, top lists, clubs and venues, rounds, head to head, trophies, predictions stored only), the whole daily quota, back to the free plan's budget by itself after 2027-01-04; code review phases 1, 2a, 2b, 3, 4, 5 + 8: the model findings (expected XI in training, groups chosen before the reported seasons, final fit on every match, honest forward correction, wider odds firewall); earlier: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-09, API-Football Pro used fully: every useful endpoint for our 10 leagues (standings, team and player season stats, top lists, clubs and venues, rounds, head to head, trophies, predictions stored only), the whole daily quota, back to the free plan's budget by itself after 2027-01-04; code review phases 1, 2a, 2b, 3, 4, 5, 6 + 8: ready for API-Football Pro ending (ESPN follows moved kick-offs, groups whose data stopped are dropped, team merges can be undone, no duplicate raw copies); phase 5: the model findings (expected XI in training, groups chosen before the reported seasons, final fit on every match, honest forward correction, wider odds firewall); earlier: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -183,6 +183,19 @@ should read that file, take the next phase marked "To do" (Part A before Part B)
   to do (phase 7, P2).
 - Tests: `tests/test_review_phase1.py` (one group per finding, including a check that the old `IN` query really
   fails on Postgres with 40,000 ids).
+
+**Phase 6 (done 2026-12-09): ready for API-Football Pro ending** (details in `docs/review-phases.md`).
+- **D2:** moved kick-offs keep being followed after Pro: a match no fresh API-Football list covers takes ESPN's
+  schedule (placeholder "TBD" times ignored).
+- **M3:** auto-selection drops an input group whose data no longer arrives for upcoming or recent matches; frozen
+  `af_stats`/`af_xg` go blank after 2 matches without stats, coach inputs when the coach history is 3+ weeks old.
+- **D6:** automatic team merges are recorded (`team_merges`) and can be split again from **Identity review**, which
+  also lists unsure automatic links (e.g. Odds API names) with an unlink button; undone links stay undone.
+- **D8:** an identical answer isn't stored again (`confirmed_at` says it's still current; the Odds API keeps every
+  copy); old copies of hourly fixture lists are pruned; injuries and squads keep their history.
+- **D9:** news loads wait for each other; bad football-data.co.uk rows are skipped and counted; silent RSS feeds are
+  named on the Scraper page; an idle collector sleeps until something is due; two unused modules removed.
+- Migration `b9d1f3a5c7e9` runs at the next start. Tests: `tests/test_review_phase6.py`.
 
 **Phase 5 (done 2026-12-09): the code review's model findings** (details in `docs/review-phases.md`).
 - **M2:** the `players` inputs are now the **expected XI** (most-used players minus those reported out) for played
