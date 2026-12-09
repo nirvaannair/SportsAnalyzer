@@ -66,7 +66,9 @@ export type ModelSummary = {
     calibration_1x2: { bucket: string; predicted: number; observed: number; count: number }[]
     by_season: ({ season: number; n: number } & Score1x2)[]
     by_league: ({ league: string; n: number } & Score1x2)[]
-    market_reference_1x2?: (Score1x2 & { n: number }) | null
+    market_reference_1x2?: (Score1x2 & { n: number; method?: string }) | null
+    market_reference_ou25?: { logloss: number; n: number } | null
+    goals_consistency?: { mean_gap: number; share_far: number; n: number } | null
     simulated_bets?: { market: string; edge_threshold: number; bets: number; profit_units: number; roi: number }[]
   }
 }

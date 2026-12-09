@@ -244,8 +244,8 @@ export default function Models() {
               )}
               {ref?.market_reference_1x2 && (
                 <Row muted label="Bookmakers' closing prices"
-                     sub="For comparison only. Never used by the models."
-                     s={ref.market_reference_1x2} n={ref.market_reference_1x2.n} />
+                     sub={`For comparison only. Never used by the models.${ref.market_reference_1x2.method === 'power' ? ' Margin removed by the power method.' : ''}`}
+                     s={ref.market_reference_1x2} n={ref.market_reference_1x2.n} ou={ref.market_reference_ou25?.logloss} />
               )}
             </tbody>
           </table>

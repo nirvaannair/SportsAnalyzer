@@ -38,7 +38,21 @@ those against the model review's own wording, then follows its "Recommended orde
 | 10 | The pick correction is used only when it wins out of sample | ML 2 (time-ordered check, fitted on the back-test's value picks), ML 12 | **Done** (2026-12-09) |
 | 11 | Uncertainty on every model comparison, used in decisions | ML 9 (stored per-match losses, intervals on the Models page), ML 3, ML 5, ML 7 | **Done** (2026-12-09) |
 | 12 | Ensemble and neural net | ML 6, ML 7 (ensemble from the global variants) | **Done** (2026-12-09) |
-| 13 | Smaller items | ML 13, ML 14, ML 16, the review's "smaller notes" | To do |
+| 13 | Smaller items | ML 13, ML 14, ML 16, the review's "smaller notes" | **Done** (2026-12-09) |
+
+## Phase 13: the smaller items (done 2026-12-09)
+
+Tests: `tests/test_review_phase13.py`. No migration. The new metrics appear with the next back-test. That closes
+Part B (phases 9–13).
+
+| Finding | What changed | Where |
+|---|---|---|
+| **ML 14** 203 stored predictions missing, no error | After every store, the prediction rows are counted back. The count must reach both the rows written and the matches the metrics were computed on. On a shortfall the rows are written once more, and the error is logged. A second shortfall fails the store: the transaction rolls back and the previous run stays, so the training run fails visibly instead of keeping a short back-test. The insert batch is a setting (`training.store_batch`). The original cause was not found; the next shortfall will be logged with its counts. | `_store`, `stored_rows` in `backend/pipeline.py` |
+| **ML 13** XGBoost's markets don't agree | Each back-test now stores `goals_consistency`: the mean gap between Over 2.5 and the Poisson chance from the model's own expected goals, and the share of matches more than `evaluation.goals_gap_far` (7 points) apart. On the stored back-tests the mean gap is 2.9 points for XGBoost (5.8% far), 3.2 for the neural net (8.2%), 2.2 for the ensemble (1.7%) and 0 for Dixon-Coles. Bets use only the chances. The Match analysis and Live analysis pages say the expected goals are for information. | `goals_consistency` in `backend/evaluation/metrics.py`; `MatchAnalysis.tsx`, `LiveAnalysis.tsx`; how-it-works §4.2 |
+| **ML 16** tunable numbers in model code | Already done in code-review phase 7. These are now settings: the seed, gradient clipping, minimum improvement, Dixon-Coles' minimum rows and rho bound, and Elo's minimum rows. A test checks they stay settings. | `tests/test_review_phase13.py` |
+| Smaller note: proportional margin removal | The reporting-only market comparison removes the margin by the power method (`evaluation.margin_method = "power"`; `"proportional"` is still available). This takes more margin off long shots. On the back-test matches the market's 1X2 log loss goes from 1.00609 to 1.00575. | `remove_margin` in `backend/evaluation/metrics.py` |
+| Smaller note: market compared on 1X2 only | Each back-test also scores the closing O/U 2.5 prices (`market_reference_ou25`). The market scores 0.6723 on 31,998 matches, and the Models page shows it in the bookmakers' row. | `market_reference_ou25`; `Models.tsx` |
+| Smaller notes: European knockout fixtures; settings chosen by hand | Recorded in how-it-works §4.2. The `europe` group stays off until it uses only fixtures known by the match date. The model settings were set by hand; the two that were measured say so next to them in the settings file. | `docs/how-it-works.md` |
 
 ## Phase 12: the ensemble and the neural net (done 2026-12-09)
 

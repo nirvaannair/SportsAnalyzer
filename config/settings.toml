@@ -1575,8 +1575,10 @@ first_test_seasons_after_start = 3   # default backtest start = first season wit
 warmup_days = 365               # matches need this much history before they are used for training
 validation_share = 0.15         # latest share of training matches held out for early stopping
 # The final fit for live predictions is grown again on every match with the rounds / epochs early stopping found,
-# so the newest ~15% (the current season) is learned from too (code review M7).
+# so the newest ~15% (the current season) is learned from too (code review M7; measured in the model review at about
+# 0.001 log loss).
 refit_on_all_rows = true
+store_batch = 3000              # prediction rows per insert when a run is stored (Postgres allows ~65k parameters)
 min_train_rows = 500            # a season fold needs at least this many earlier matches
 min_league_rows = 1000          # leagues with fewer training matches use only the global model
 league_switch_min_rows = 200    # "auto" only switches a league to its own model after this many scored matches
@@ -1850,6 +1852,11 @@ min_name_overlap = 0.5          # a club name that isn't an exact known name mus
 # mean +- interval_z x standard error of the paired per-match differences; a difference whose interval includes
 # zero can't be told from chance and is shown greyed out.
 interval_z = 1.96
+# Bookmakers' margin removed from their prices for the reporting-only comparison: "power" (1/price raised to the
+# power that makes the market sum to 1; takes more off long shots) or "proportional" (the review's smaller notes).
+margin_method = "power"
+margin_iterations = 30          # Newton steps for "power" (it converges in a handful)
+goals_gap_far = 0.07            # ML 13: an Over 2.5 chance this far from the model's own expected goals counts as far
 backtest_price_source = "fdcuk"  # backtests and the edge reality check use only football-data.co.uk prices
 edge_thresholds = [0.03, 0.05, 0.10]
 calibration_bins = 10

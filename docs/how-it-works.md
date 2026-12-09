@@ -150,6 +150,26 @@ held-out seasons.
 Validation is **walk-forward by season**: to predict season S, a model is trained only on seasons before S.
 Those out-of-sample predictions (about 32,000 matches) are the backtest that every model is judged on.
 
+**How the model settings were chosen** (model review, smaller notes). Most were set by hand to common, sensible
+values and were never tuned by a search. They are: XGBoost's tree depth and learning rate (`[training.xgb]`), the
+neural net's width 128 and 2 blocks, dropout and weight decay, Elo's K = 20 and home advantage, and Dixon-Coles'
+365-day half-life. Each is in `config/settings.toml`. Only two settings were chosen by a measurement, and the
+comment beside each in `config/settings.toml` records it:
+- the neural net's learning rate 0.0003 (one held-out season, 2026-12-09);
+- the walk-forward refit on every row (worth about 0.001 log loss).
+
+A tuning search on these would have to be judged on seasons the back-test doesn't report, as the input-group
+selection is.
+
+**Expected goals** are shown for information. XGBoost and the neural net predict them with their own outputs, so
+they can differ from the same model's Over 2.5 chance (XGBoost: by 2.9 points on average, by more than 7 points in
+6% of matches). Bets only ever use the chances. Each back-test stores the gap as `goals_consistency` (model review
+ML 13). Dixon-Coles derives everything from one score grid, so its gap is 0.
+
+**European matches input** (`europe` group, off): for knockout rounds, the "days until the next European match"
+came from fixtures that were not always known on the day. The group stays off. Before it is switched on, that
+input would have to use only fixtures published by the match date.
+
 ### 4.3 From raw chance to the chance the strategies use
 1. **Forward-test calibration** (`backend/forward.py`). Every model's live prediction for every upcoming match
    is locked at kickoff and scored afterwards. Once a model has enough settled matches, a temperature is fitted.
