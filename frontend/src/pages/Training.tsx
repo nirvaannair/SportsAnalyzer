@@ -284,7 +284,7 @@ function Results({ run }: { run: TrainingRun }) {
   const selection = run.results.feature_selection
   const selectionCard = selection && (
     <Card className="mt-6">
-      <CardHeader title="Which data helped (tested before training)" aside={<span className="text-xs text-zinc-500">XGBoost, seasons from {selection.first_season}{selection.holdout_from ? ` to ${selection.holdout_from - 1} (later seasons kept out of the choice)` : ''}</span>} />
+      <CardHeader title="Which data helped (tested before training)" aside={<span className="text-xs text-zinc-500">{(selection.families ?? ['xgb']).map((f) => FAMILY[f] ?? f).join(' + ')}, seasons from {selection.first_season}{selection.holdout_from ? ` to ${selection.holdout_from - 1} (later seasons kept out of the choice)` : ''}</span>} />
       <table className="w-full text-sm">
         <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
           <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
@@ -320,11 +320,28 @@ function Results({ run }: { run: TrainingRun }) {
                     {g === undefined ? '' : `${g > 0 ? '−' : '+'}${Math.abs(g).toFixed(4)}`}</td>
                 )
               })}
-              <td className="px-5 py-2 text-right" title={r.why}><Badge tone={r.kept ? 'accent' : 'neutral'}>{r.kept ? 'kept' : r.why === 'too little data' ? 'too little data' : r.why?.startsWith('its data no longer arrives') ? 'data stopped' : r.report_only ? 'tested only' : 'left out'}</Badge></td>
+              <td className="px-5 py-2 text-right" title={r.why}><Badge tone={r.kept ? 'accent' : 'neutral'}>{r.kept ? (r.added_with ? 'kept together' : 'kept') : r.why === 'too little data' ? 'too little data' : r.why?.startsWith('its data no longer arrives') ? 'data stopped' : r.report_only ? 'tested only' : 'left out'}</Badge></td>
             </tr>
           ))}
         </tbody>
       </table>
+      {selection.stepwise && selection.stepwise.length > 0 && (
+        <div className="border-t border-zinc-100 px-5 py-3 text-xs dark:border-zinc-800">
+          <div className="mb-1 font-medium text-zinc-600 dark:text-zinc-300">Tested together (added one at a time, best first)</div>
+          <ol className="space-y-0.5 text-zinc-500 dark:text-zinc-400">
+            {selection.stepwise.map((step, i) => (
+              <li key={i} className="tabular">
+                {i + 1}. + {step.added.replaceAll('_', ' ')}: {signedGain(step.gain)} on its own step, together {signedGain(step.together_gain)}
+                {step.together_interval.low != null && step.together_interval.high != null && ` [${(-step.together_interval.high).toFixed(4)}, ${(-step.together_interval.low).toFixed(4)}]`}
+                {' '}{step.clears ? '· clears the bar' : "· can't be told from chance"}
+              </li>
+            ))}
+          </ol>
+          <div className="mt-1 text-zinc-500 dark:text-zinc-400">
+            {selection.stepwise_kept?.length ? `Kept together: ${selection.stepwise_kept.map((g) => g.replaceAll('_', ' ')).join(', ')}.` : 'No run of additions cleared the bar, so none were added.'}
+          </div>
+        </div>
+      )}
       <p className="px-5 py-3 text-xs text-zinc-500 dark:text-zinc-400">
         Lower log loss = better predictions. Changes smaller than about 0.001 are within chance.
         {selection.min_coverage !== undefined

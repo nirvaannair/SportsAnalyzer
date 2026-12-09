@@ -81,6 +81,18 @@ def time_split(train: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     return train.iloc[:cut], train.iloc[cut:]
 
 
+def recency_weights(rows: pd.DataFrame, family: str, latest: pd.Timestamp | None = None) -> np.ndarray | None:
+    """Weights that make recent matches count more: a match `half_life` days older than the newest one counts half
+    (training.<family>.recency_half_life_days; 0 = every match counts the same). Scaled to average 1, so the models'
+    regularisation settings keep their meaning. Searched by automatic tuning (backend/models/tuning.py)."""
+    half_life = float(cfg(f"training.{family}.recency_half_life_days"))
+    if half_life <= 0 or rows.empty:
+        return None
+    age = ((latest if latest is not None else rows["date"].max()) - rows["date"]).dt.days.to_numpy(dtype=float)
+    weights = 0.5 ** (np.clip(age, 0, None) / half_life)
+    return weights / weights.mean()
+
+
 def cuda_available() -> bool:
     try:
         import torch
@@ -181,8 +193,9 @@ class XGBMatchModel:
 
         fit_part, val_part = time_split(train)
         x_fit, x_val = _x(fit_part, self.features), _x(val_part, self.features)
+        w_fit = recency_weights(fit_part, "xgb", train["date"].max())
         for task, (objective, metric, target) in _XGB_TASKS.items():
-            d_fit = xgb.DMatrix(x_fit, label=fit_part[target].to_numpy(), missing=np.nan)
+            d_fit = xgb.DMatrix(x_fit, label=fit_part[target].to_numpy(), weight=w_fit, missing=np.nan)
             d_val = xgb.DMatrix(x_val, label=val_part[target].to_numpy(), missing=np.nan)
             rounds = cfg("training.xgb.rounds")
             booster = xgb.train(self._params(objective, metric), d_fit, rounds,
@@ -202,19 +215,23 @@ class XGBMatchModel:
     def _refit(self, train: pd.DataFrame) -> None:
         import xgboost as xgb
 
-        d_all = {task: xgb.DMatrix(_x(train, self.features), label=train[target].to_numpy(), missing=np.nan)
+        w_all = recency_weights(train, "xgb")
+        d_all = {task: xgb.DMatrix(_x(train, self.features), label=train[target].to_numpy(), weight=w_all,
+                                   missing=np.nan)
                  for task, (_, _, target) in _XGB_TASKS.items()}
         for task, (objective, metric, _) in _XGB_TASKS.items():
             self.boosters[task] = xgb.train(self._params(objective, metric), d_all[task], self.rounds[task])
         for league, rounds in self.league_rounds.items():
             rows = train[train["league"] == league]
             x = _x(rows, self.features)
+            w_rows = recency_weights(rows, "xgb", train["date"].max())
             for task, (objective, metric, target) in _XGB_TASKS.items():
                 extra = rounds[task] - self.rounds[task]  # league rounds count the global trees too
                 base = self.boosters[task]
                 self.league_boosters[league][task] = base if extra <= 0 else xgb.train(
                     self._params(objective, metric, eta=cfg("training.xgb.tune_eta")),
-                    xgb.DMatrix(x, label=rows[target].to_numpy(), missing=np.nan), extra, xgb_model=base)
+                    xgb.DMatrix(x, label=rows[target].to_numpy(), weight=w_rows, missing=np.nan), extra,
+                    xgb_model=base)
                 self.league_rounds[league][task] = self.rounds[task] + max(extra, 0)
 
     def _fine_tune(self, league: str, rows: pd.DataFrame, progress: Progress) -> None:
@@ -223,10 +240,11 @@ class XGBMatchModel:
 
         fit_part, val_part = time_split(rows)
         x_fit, x_val = _x(fit_part, self.features), _x(val_part, self.features)
+        w_fit = recency_weights(fit_part, "xgb", rows["date"].max())
         self.league_boosters[league], self.league_rounds[league] = {}, {}
         for task, (objective, metric, target) in _XGB_TASKS.items():
             base = self.boosters[task]
-            d_fit = xgb.DMatrix(x_fit, label=fit_part[target].to_numpy(), missing=np.nan)
+            d_fit = xgb.DMatrix(x_fit, label=fit_part[target].to_numpy(), weight=w_fit, missing=np.nan)
             d_val = xgb.DMatrix(x_val, label=val_part[target].to_numpy(), missing=np.nan)
             rounds = cfg("training.xgb.tune_rounds")
             booster = xgb.train(self._params(objective, metric, eta=cfg("training.xgb.tune_eta")), d_fit, rounds,
@@ -421,19 +439,27 @@ class NeuralMatchModel:
         return x, y
 
     @staticmethod
-    def _loss(outputs, targets, bet_only: bool = False):
+    def _loss(outputs, targets, bet_only: bool = False, weights=None):
         """Training loss: the three bet markets plus the goals term. `bet_only`: the three markets alone, the early
-        stopping signal (model review ML 6: the sum of four losses decided when to stop)."""
+        stopping signal (model review ML 6: the sum of four losses decided when to stop). `weights`: one per match
+        (recency_weights), for a weighted mean; none = the plain mean."""
         import torch.nn.functional as f
 
         outcome, over, btts, log_goals = outputs
         y_outcome, y_over, y_btts, y_goals = targets
-        markets = (f.cross_entropy(outcome, y_outcome)
-                   + f.binary_cross_entropy_with_logits(over, y_over)
-                   + f.binary_cross_entropy_with_logits(btts, y_btts))
-        if bet_only:
-            return markets
-        return markets + cfg("training.nn.goals_loss_weight") * f.poisson_nll_loss(log_goals, y_goals, log_input=True)
+        per_match = (f.cross_entropy(outcome, y_outcome, reduction="none")
+                     + f.binary_cross_entropy_with_logits(over, y_over, reduction="none")
+                     + f.binary_cross_entropy_with_logits(btts, y_btts, reduction="none"))
+        if not bet_only:
+            per_match = per_match + cfg("training.nn.goals_loss_weight") * f.poisson_nll_loss(
+                log_goals, y_goals, log_input=True, reduction="none").mean(dim=1)
+        return per_match.mean() if weights is None else (per_match * weights).sum() / weights.sum()
+
+    def _weights(self, rows: pd.DataFrame, latest: pd.Timestamp):
+        import torch
+
+        w = recency_weights(rows, "nn", latest)
+        return None if w is None else torch.tensor(w, dtype=torch.float32, device=torch.device(self.device))
 
     @staticmethod
     def _schedule(optimiser, epochs: int):
@@ -459,6 +485,7 @@ class NeuralMatchModel:
         fit_part, val_part = time_split(rows)
         x_fit, y_fit = self._tensors(fit_part)
         x_val, y_val = self._tensors(val_part)
+        w_fit = self._weights(fit_part, rows["date"].max())
         optimiser = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=cfg("training.nn.weight_decay"))
         scheduler = self._schedule(optimiser, epochs)
         generator = torch.Generator(device="cpu").manual_seed(run_seed())
@@ -470,7 +497,7 @@ class NeuralMatchModel:
             for start in range(0, len(order), cfg("training.nn.batch")):
                 idx = order[start:start + cfg("training.nn.batch")]
                 optimiser.zero_grad()
-                loss = self._loss(net(x_fit[idx]), [t[idx] for t in y_fit])
+                loss = self._loss(net(x_fit[idx]), [t[idx] for t in y_fit], weights=None if w_fit is None else w_fit[idx])
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(net.parameters(), cfg("training.nn.grad_clip"))
                 optimiser.step()
@@ -498,6 +525,7 @@ class NeuralMatchModel:
         import torch
 
         x_all, y_all = self._tensors(rows)
+        w_all = self._weights(rows, rows["date"].max())
         optimiser = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=cfg("training.nn.weight_decay"))
         scheduler = self._schedule(optimiser, epochs)
         generator = torch.Generator(device="cpu").manual_seed(run_seed())
@@ -508,7 +536,7 @@ class NeuralMatchModel:
             for start in range(0, len(order), cfg("training.nn.batch")):
                 idx = order[start:start + cfg("training.nn.batch")]
                 optimiser.zero_grad()
-                loss = self._loss(net(x_all[idx]), [t[idx] for t in y_all])
+                loss = self._loss(net(x_all[idx]), [t[idx] for t in y_all], weights=None if w_all is None else w_all[idx])
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(net.parameters(), cfg("training.nn.grad_clip"))
                 optimiser.step()

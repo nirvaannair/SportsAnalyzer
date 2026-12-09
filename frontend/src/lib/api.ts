@@ -460,8 +460,12 @@ export type TrainingRun = {
       members?: string[]; variant?: string; membership?: Record<string, { gain: Interval | null; kept: boolean }>
     }
     feature_selection?: { baseline: number; first_season: number; holdout_from?: number | null; min_coverage?: number; markets?: string[]; baseline_markets?: Record<string, number>
+      // 2026-12-10: tested with the live ensemble's families; forward selection of groups that help together
+      families?: string[]
+      stepwise?: { on_top_of: string[]; tried: Record<string, number>; added: string; gain: number; together_gain: number; together_interval: Interval; clears: boolean }[]
+      stepwise_kept?: string[]
       groups: Record<string, { logloss: number | null; gain: number | null; kept: boolean; coverage?: number; why?: string; report_only?: boolean
-        gain_interval?: Interval; verdict?: boolean
+        gain_interval?: Interval; verdict?: boolean; added_with?: string[]; together_gain?: number
         markets?: Record<string, { logloss: number; gain: number }> }> }
     tuning?: TuningReport
   } & Record<string, {

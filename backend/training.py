@@ -200,21 +200,44 @@ async def previous_selection(session: Any, run_id: int) -> dict[str, Any] | None
     return next(((r or {}).get("feature_selection") for r in rows if (r or {}).get("feature_selection")), None)
 
 
-def select_feature_groups(all_feats: pd.DataFrame, report: Any, proposed: set[str] | None = None,
-                          previous: dict[str, Any] | None = None) -> tuple[dict[str, bool], dict[str, Any]]:
-    """Quick XGBoost backtest on the latest seasons with and without each extra input group, each run with
-    training.auto_select_seeds random seeds and averaged per match. A group helps when its gain (mean over the
-    markets in training.auto_select_markets) is at least training.auto_select_min_gain AND the interval of the
-    per-match gain lies above zero (model review ML 3: the seed alone moved scores by as much as the bar). The live
-    inputs change only when this run's answer for a group matches the previous run's (`previous`, its
-    feature_selection); a group whose data stopped arriving is dropped at once.
+def selection_families(models: list[str] | None) -> list[str]:
+    """The model families input groups are tested with (training.auto_select_family): "live" = the families the live
+    ensemble is made of (the inputs should suit the model that predicts), else that one family. Falls back to XGBoost
+    (or the first family trained) when nothing is saved yet."""
+    from backend.models.ml import ML_MODELS, load_ensemble
 
-    Groups listed in patterns.proposal_groups are candidates from the pattern finder: they are only
-    tested when a confirmed pattern currently points to them (`proposed`, backend/patterns.py).
-    Groups with report_only in settings are tested and reported but never kept (their data isn't there
-    yet when live predictions are made, e.g. announced lineups)."""
+    trained = list(models or ML_MODELS)
+    choice = cfg("training.auto_select_family")
+    if choice == "live":
+        live = [f for f in (load_ensemble(MODEL_DIR) or []) if f in trained]
+        if live:
+            return live
+        choice = "xgb"
+    return [choice] if choice in trained else trained[:1]
+
+
+def select_feature_groups(all_feats: pd.DataFrame, report: Any, proposed: set[str] | None = None,
+                          previous: dict[str, Any] | None = None,
+                          models: list[str] | None = None) -> tuple[dict[str, bool], dict[str, Any]]:
+    """Quick back-test of the global model on the latest seasons, with and without each extra input group, each run
+    with training.auto_select_seeds random seeds and averaged per match. It is done with the families of the live
+    ensemble (selection_families), their predictions averaged.
+
+    1. Alone: a group helps when its gain over no extra groups (mean over training.auto_select_markets) is at least
+       training.auto_select_min_gain AND the interval of the per-match gain lies above zero (model review ML 3).
+    2. Together (training.auto_select_stepwise): starting from the groups that helped alone, the group that adds the
+       most on top of them is added while it clears the same bar against that set, up to auto_select_max_added. Small
+       gains that each look like chance can add up, and a group can matter only next to another.
+    3. The live inputs change only when this run's answer for a group matches the previous run's (`previous`, its
+       feature_selection); a group whose data stopped arriving is dropped at once.
+
+    Groups listed in patterns.proposal_groups are candidates from the pattern finder: they are only tested when a
+    confirmed pattern currently points to them (`proposed`, backend/patterns.py). Groups with report_only in settings
+    are tested and reported but never kept (their data isn't there yet when live predictions are made, e.g.
+    announced lineups)."""
+    from backend.core import settings as settings_module
     from backend.models.features import FEATURE_GROUPS, apply_feature_groups
-    from backend.models.ml import seed_offset, training_rows, walk_forward
+    from backend.models.ml import ensemble, seed_offset, training_rows, walk_forward
     from backend.models.uncertainty import market_match_losses, paired
 
     seasons = sorted(training_rows(all_feats)["season"].unique())
@@ -227,20 +250,27 @@ def select_feature_groups(all_feats: pd.DataFrame, report: Any, proposed: set[st
     first = int(usable[-pick]) if len(usable) > pick else int(usable[0])
     selection_feats = all_feats if holdout_from is None else all_feats[all_feats["season"] < holdout_from]
     markets = list(cfg("training.auto_select_markets"))
+    families = selection_families(models)
+    overrides = {"training": {f: v for f, v in (cfg("training.auto_select_overrides") or {}).items()
+                              if f in families}}
 
     seeds = max(1, int(cfg("training.auto_select_seeds")))
     all_markets = ["1x2", "ou25", "btts"]
+    min_gain = cfg("training.auto_select_min_gain")
 
     def score(groups: dict[str, bool], label: str) -> pd.DataFrame:
         """Per match: each market's log loss and the decisive `loss`, averaged over the seeds."""
         data = apply_feature_groups(selection_feats, groups)
         frames = []
-        for k in range(seeds):
-            report.stage("selection", "selection", f"Testing which data helps: {label}"
-                         + (f" (seed {k + 1} of {seeds})" if seeds > 1 else ""))
-            with seed_offset(k):
-                preds, _ = walk_forward(data, "xgb", first, report, per_league=False)
-            frames.append(market_match_losses(preds["global"], data, all_markets))
+        with settings_module.trial(overrides):
+            for k in range(seeds):
+                report.stage("selection", "selection", f"Testing which data helps: {label}"
+                             + (f" (seed {k + 1} of {seeds})" if seeds > 1 else ""))
+                with seed_offset(k):
+                    parts = [walk_forward(data, family, first, report, per_league=False)[0]["global"]
+                             for family in families]
+                frames.append(market_match_losses(parts[0] if len(parts) == 1 else ensemble(parts), data,
+                                                  all_markets))
         out = pd.concat(frames).groupby("match_id", as_index=False).mean()
         out["loss"] = out[[m for m in markets if m in out]].mean(axis=1)
         return out
@@ -251,13 +281,18 @@ def select_feature_groups(all_feats: pd.DataFrame, report: Any, proposed: set[st
     def decisive(frame: pd.DataFrame) -> float:
         return float(frame["loss"].mean())
 
+    def clears(gain: float, interval: dict[str, Any]) -> bool:
+        return bool(gain >= min_gain and interval["clear"] and interval["mean"] > 0)
+
     base_frame = score({}, "without extra groups")
     base, baseline = means(base_frame), decisive(base_frame)
     before = (previous or {}).get("groups") or {}
-    tested = {"baseline": round(baseline, 5), "first_season": first, "holdout_from": holdout_from, "groups": {},
-              "markets": markets, "baseline_markets": {m: round(v, 5) for m, v in base.items()},
-              "min_coverage": cfg("training.auto_select_min_coverage"), "seeds": seeds}
-    chosen = {}
+    tested: dict[str, Any] = {
+        "baseline": round(baseline, 5), "first_season": first, "holdout_from": holdout_from, "groups": {},
+        "markets": markets, "baseline_markets": {m: round(v, 5) for m, v in base.items()},
+        "min_coverage": cfg("training.auto_select_min_coverage"), "seeds": seeds, "families": families}
+    chosen: dict[str, bool] = {}
+    eligible: list[str] = []
     group_settings = cfg("training.feature_groups")
     for group in FEATURE_GROUPS:
         if group in cfg("patterns.proposal_groups") and group not in (proposed or set()):
@@ -289,27 +324,73 @@ def select_feature_groups(all_feats: pd.DataFrame, report: Any, proposed: set[st
         losses, with_group = means(frame), decisive(frame)
         gain = baseline - with_group
         gain_interval = paired(frame, base_frame)  # base - with, per match: above zero = the group helps
-        helps = bool(gain >= cfg("training.auto_select_min_gain") and gain_interval["clear"] and gain_interval["mean"] > 0)
-        earlier = before.get(group) or {}
-        if report_only:
-            chosen[group] = False
-            why = "helped, but only tested: its data isn't there before live predictions" if helps else "did not help"
-        elif "verdict" not in earlier or earlier["verdict"] == helps:
-            chosen[group] = helps
-            why = "helped (clear of chance)" if helps else (
-                "did not help" if gain < cfg("training.auto_select_min_gain") else "its gain can't be told from chance")
-        else:  # the answer changed since the previous run: keep the live inputs until the next run agrees
-            chosen[group] = bool(earlier.get("kept"))
-            why = (f"{'helped' if helps else 'did not help'} this time, the previous run said the opposite: "
-                   f"{'kept' if chosen[group] else 'left out'} until the next run agrees")
+        helps = clears(gain, gain_interval)
         tested["groups"][group] = {
             "logloss": round(with_group, 5), "gain": round(gain, 5), "gain_interval": gain_interval,
-            "verdict": helps, "kept": chosen[group],
-            "coverage": round(share, 4), "live_coverage": live, "why": why, "report_only": report_only,
+            "verdict": helps, "coverage": round(share, 4), "live_coverage": live, "report_only": report_only,
+            "why": "helped (clear of chance)" if helps else (
+                "did not help" if gain < min_gain else "its gain can't be told from chance"),
             "markets": {m: {"logloss": round(v, 5), "gain": round(base[m] - v, 5)} for m, v in losses.items()}}
+        if not report_only:
+            eligible.append(group)
+
+    # 2. Together. Forward selection: from the groups that helped alone, add the group that lowers the loss most, while
+    # it lowers it at all, up to auto_select_max_added. Then keep the longest run of additions whose gain together,
+    # against the groups that helped alone, clears the bar: small gains that each look like chance can add up.
+    steps: list[dict[str, Any]] = []
+    if cfg("training.auto_select_stepwise"):
+        start = [g for g in eligible if tested["groups"][g]["verdict"]]
+        candidates = [g for g in eligible if g not in start and (tested["groups"][g]["gain"] or 0) > 0]
+        start_frame = base_frame if not start else score(dict.fromkeys(start, True),
+                                                         "the groups that helped alone, together")
+        current, current_frame = list(start), start_frame
+        for _ in range(int(cfg("training.auto_select_max_added"))):
+            if not candidates:
+                break
+            tried = []
+            for group in candidates:
+                frame = score(dict.fromkeys([*current, group], True), f"adding {group} to {len(current)} kept")
+                tried.append((decisive(current_frame) - decisive(frame), group, frame))
+            gain, group, frame = max(tried, key=lambda t: t[0])
+            if gain <= 0:
+                break
+            total = decisive(start_frame) - decisive(frame)
+            interval = paired(frame, start_frame)  # the whole run of additions against the groups kept alone
+            steps.append({"on_top_of": list(current), "tried": {g: round(t, 5) for t, g, _ in tried}, "added": group,
+                          "gain": round(gain, 5), "together_gain": round(total, 5), "together_interval": interval,
+                          "clears": clears(total, interval)})
+            current.append(group)
+            candidates.remove(group)
+            current_frame = frame
+        cleared = [i for i, step in enumerate(steps) if step["clears"]]
+        if cleared:
+            last = cleared[-1]
+            for i, step in enumerate(steps[:last + 1]):
+                entry = tested["groups"][step["added"]]
+                entry.update({"verdict": True, "added_with": step["on_top_of"], "together_gain": step["gain"],
+                              "why": f"helped together with the groups before it (step {i + 1}; together "
+                                     f"{steps[last]['together_gain']:+.5f}, clear of chance)"})
+            tested["stepwise_kept"] = [step["added"] for step in steps[:last + 1]]
+    tested["stepwise"] = steps
+
+    # 3. The live inputs change only when two runs in a row agree (model review ML 3).
+    for group, entry in tested["groups"].items():
+        if "verdict" not in entry:
+            continue
+        helps, earlier = bool(entry["verdict"]), before.get(group) or {}
+        if entry["report_only"]:
+            chosen[group] = False
+            entry["why"] = ("helped, but only tested: its data isn't there before live predictions" if helps
+                            else "did not help")
+        elif "verdict" not in earlier or earlier["verdict"] == helps:
+            chosen[group] = helps
+        else:  # the answer changed since the previous run: keep the live inputs until the next run agrees
+            chosen[group] = bool(earlier.get("kept"))
+            entry["why"] = (f"{'helped' if helps else 'did not help'} this time, the previous run said the opposite: "
+                            f"{'kept' if chosen[group] else 'left out'} until the next run agrees")
+        entry["kept"] = chosen[group]
     report.finish_model()
     return chosen, tested
-
 
 def live_coverage(feats: pd.DataFrame, group: str) -> dict[str, float | None]:
     """Share of upcoming matches, and of the finished matches of the latest training.auto_select_recent_days, that
@@ -424,7 +505,8 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
         from backend.patterns import proposed_groups
 
         proposed = await proposed_groups()
-        feature_groups, results["feature_selection"] = select_feature_groups(all_feats, report, proposed, previous)
+        feature_groups, results["feature_selection"] = select_feature_groups(all_feats, report, proposed, previous,
+                                                                                 models)
         results["feature_selection"]["proposed"] = sorted(proposed)
         _set(run_id, args={"first_test_season": first_test_season, "feature_groups": feature_groups,
                            "auto_select": True, "tune": tune})
