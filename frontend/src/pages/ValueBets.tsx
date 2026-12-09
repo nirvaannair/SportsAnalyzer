@@ -44,7 +44,7 @@ function MultiSlip({ onOpen }: { onOpen: (id: number) => void }) {
       <CardHeader title={`As one multi · ${name}`} aside={
         <span className="text-xs text-zinc-500">
           {strategy.enabled ? `on · ${mode}` : 'off'} · {strategy.multi_legs ? `${strategy.multi_legs} matches` : 'any number of matches'}
-          {strategy.target_odds ? `, total odds ${strategy.target_odds}+` : ''} · the likeliest picks, no value rule
+          {strategy.target_odds ? `, total odds up to ${strategy.target_odds}` : ''} · the likeliest picks, no value rule
         </span>
       } />
       {!preview.data ? <p className="px-5 pb-4 text-sm text-zinc-500">Building the slip…</p> : !slip ? (
@@ -70,7 +70,7 @@ function MultiSlip({ onOpen }: { onOpen: (id: number) => void }) {
             <Stat label="Returns if all win" value={`₹${slip.returns.toLocaleString('en-IN')}`} />
           </Stats>
           <p className="mt-2 text-xs text-zinc-500">
-            Preview only. The strategy builds the slip with the best chance by the model that reaches its total odds, and
+            Preview only. The strategy builds the slip with the best chance by the model within its total odds, and
             places it automatically when it is on ({mode} now; change it on the Overview page). Real bets use Stake prices
             only (marked S), so legs priced at the market average can't go to Stake until the helper captures Stake's price.
           </p>

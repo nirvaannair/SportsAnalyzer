@@ -198,8 +198,8 @@ def _not_chosen_reason(s: Strategy, planned: dict[str, Any], c: Candidate, chose
         if s.pick_by == "chance":
             if s.target_odds:
                 matches = f"{s.multi_legs}-match " if s.multi_legs else ""
-                return (f"not part of the likeliest {matches}slip reaching {s.target_odds:g} odds "
-                        f"(other picks give the slip a better chance)")
+                return (f"not part of the likeliest {matches}slip at or under {s.target_odds:g} odds "
+                        f"(other picks give the slip a better chance, or it would go over the odds)")
             return f"the {s.multi_legs} likeliest picks were chosen"
         if s.target_odds:
             return f"not part of the best slip near {s.target_odds:g} odds (highest chance x odds wins)"

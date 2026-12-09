@@ -76,7 +76,8 @@ def test_eligibility() -> None:
     assert not eligible(_c(1, "1x2", "home", 0.5, 2.2, outcome=None), real_money=True, **kw)  # no Stake outcome
 
 
-def test_best_chance_multi_reaches_the_target_with_the_likeliest_slip() -> None:
+def test_best_chance_multi_takes_the_likeliest_slip_under_the_odds() -> None:
+    """Owner, 2026-12-09: total odds AT MOST T."""
     from backend.strategies.core import Candidate, best_chance_multi
 
     def c(match, p, price, sel="home"):
@@ -84,38 +85,40 @@ def test_best_chance_multi_reaches_the_target_with_the_likeliest_slip() -> None:
 
     # Five 1.5-odds picks at 70% and two 3.2-odds picks at 33%.
     pool = [c(i, 0.70, 1.5) for i in range(1, 6)] + [c(10, 0.33, 3.2), c(11, 0.33, 3.2)]
-    slip = best_chance_multi(pool, 5.0, max_over=0.25, min_legs=2, max_legs=12, price_step=0.005)
-    assert slip is not None and slip.price >= 5.0 and slip.price <= 6.25
-    # 1.5^4 = 5.06 at 0.7^4 = 24% beats 3.2 x 1.5 x ... combinations and 3.2 x 3.2 = 10.2 (too high)
-    assert len(slip.legs) == 4 and all(leg.price == 1.5 for leg in slip.legs)
-    assert abs(slip.p - 0.7 ** 4) < 1e-9
+    slip = best_chance_multi(pool, 5.0, min_legs=2, max_legs=12, price_step=0.005)
+    # Any number of matches: two 1.5 picks (49%) are likelier than more legs; 2.25 is under 5.
+    assert slip is not None and slip.price <= 5.0 and len(slip.legs) == 2
+    assert abs(slip.p - 0.7 ** 2) < 1e-9
     # One leg per match even when a match has two likely picks.
     pool2 = [c(1, 0.8, 1.6), c(1, 0.75, 1.7, "draw"), c(2, 0.8, 1.6)]
-    slip2 = best_chance_multi(pool2, 2.5, max_over=0.25, min_legs=2, max_legs=12, price_step=0.005)
+    slip2 = best_chance_multi(pool2, 2.6, min_legs=2, max_legs=12, price_step=0.005)
     assert slip2 is not None and len({leg.match_id for leg in slip2.legs}) == len(slip2.legs)
-    assert best_chance_multi(pool2, 50.0, max_over=0.25, min_legs=2, max_legs=12, price_step=0.005) is None
+    assert slip2.price <= 2.6
+    # Nothing fits under 2.0: the cheapest two-match slip is 2.56.
+    assert best_chance_multi(pool2, 2.0, min_legs=2, max_legs=12, price_step=0.005) is None
 
 
 def test_best_chance_multi_with_a_set_number_of_matches() -> None:
-    """Owner, 2026-12-04: N matches AND total odds at least T, together."""
+    """Owner, 2026-12-09: N matches AND total odds at most T, together."""
     from backend.strategies.core import Candidate, best_chance_multi
 
     def c(match, p, price, sel="home"):
         return Candidate(match, "1x2", sel, p, price, "stake", f"o{match}{sel}")
 
     pool = [c(i, 0.70, 1.5) for i in range(1, 6)] + [c(10, 0.33, 3.2), c(11, 0.33, 3.2)] + [c(20, 0.55, 2.0)]
-    # 3 matches, at least 4.0: 1.5 x 1.5 x 2.0 = 4.5 (27%) beats 1.5 x 1.5 x 3.2 = 7.2 and 1.5^3 = 3.4 (too low).
-    slip = best_chance_multi(pool, 4.0, max_over=0.25, min_legs=3, max_legs=3, price_step=0.005)
-    assert slip is not None and len(slip.legs) == 3 and slip.price >= 4.0
-    assert abs(slip.price - 4.5) < 1e-9
-    # 2 matches, at least 5.0: nothing lands in 5-6.25, so the cap widens: 3.2 x 2.0 = 6.4 (18%) beats 3.2 x 3.2 (11%).
-    slip2 = best_chance_multi(pool, 5.0, max_over=0.25, min_legs=2, max_legs=2, price_step=0.005)
-    assert slip2 is not None and len(slip2.legs) == 2 and abs(slip2.price - 3.2 * 2.0) < 1e-9
-    # 2 matches can never reach 20 with these prices.
-    assert best_chance_multi(pool, 20.0, max_over=0.25, min_legs=2, max_legs=2, price_step=0.005) is None
-    # 6 matches: 1.5^5 x 2.0 = 15.2 is the cheapest 6-match slip, well above a 2.0 target; it is still built.
-    slip3 = best_chance_multi(pool, 2.0, max_over=0.25, min_legs=6, max_legs=6, price_step=0.005)
-    assert slip3 is not None and len(slip3.legs) == 6 and slip3.price >= 2.0
+    # 3 matches, at most 4.0: 1.5^3 = 3.375 (34%) is the only 3-match slip under 4.
+    slip = best_chance_multi(pool, 4.0, min_legs=3, max_legs=3, price_step=0.005)
+    assert slip is not None and len(slip.legs) == 3 and abs(slip.price - 1.5 ** 3) < 1e-9
+    # 2 matches, at most 5.0: 1.5 x 1.5 (49%) beats 1.5 x 2.0 (38.5%); never over 5.
+    slip2 = best_chance_multi(pool, 5.0, min_legs=2, max_legs=2, price_step=0.005)
+    assert slip2 is not None and len(slip2.legs) == 2 and abs(slip2.price - 2.25) < 1e-9
+    # A likely pick that would take the slip over the odds is left out: 2 matches at most 2.0 -> none (1.5^2 = 2.25).
+    assert best_chance_multi(pool, 2.0, min_legs=2, max_legs=2, price_step=0.005) is None
+    # 6 matches at most 20: 1.5^5 x 2.0 = 15.2, the only 6-match slip under 20.
+    slip3 = best_chance_multi(pool, 20.0, min_legs=6, max_legs=6, price_step=0.005)
+    assert slip3 is not None and len(slip3.legs) == 6 and slip3.price <= 20.0
+    # A higher-odds pick replaces a likelier one only when the ceiling allows it and it raises the chance: never here.
+    assert all(leg.price in (1.5, 2.0) for leg in slip3.legs)
 
 
 def test_likeliest_multi_takes_the_most_likely_pick_of_each_match() -> None:

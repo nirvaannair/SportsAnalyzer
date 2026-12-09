@@ -278,52 +278,29 @@ def _slip_states(candidates: Iterable[Candidate], hi: float, max_legs: int,
     return states
 
 
-def best_chance_multi(candidates: Iterable[Candidate], target_odds: float, *, max_over: float, min_legs: int,
-                      max_legs: int, price_step: float) -> Multi | None:
-    """The simple setup: the slip with the HIGHEST CHANCE OF WINNING whose total odds are at least `target_odds`
-    (and at most `max_over` above it, so it doesn't overshoot), one leg per match at most, any market.
+def best_chance_multi(candidates: Iterable[Candidate], max_odds: float, *, min_legs: int, max_legs: int,
+                      price_step: float) -> Multi | None:
+    """The simple setup: the slip with the HIGHEST CHANCE OF WINNING whose total odds are AT MOST `max_odds`, with
+    min_legs to max_legs matches (both = the owner's "N matches"), one leg per match at most, any market.
 
-    Few legs at bigger odds or many at small odds: whichever the models give the better chance. Value (chance x
-    odds) is not required: the owner wants the likeliest slip for the odds they asked for. None when nothing fits.
-
-    With a set number of matches (min_legs == max_legs, the owner's "N matches, total odds at least T"): if no slip of
-    exactly N matches lands in that window, the cap is raised by `max_over` at a time (at least
-    strategies.simple.min_window_step, for at most strategies.simple.max_window_rounds rounds) until one does (or no
-    N-match slip on offer can reach the target), so "at least" holds even when N matches can't land close to T.
+    Owner, 2026-12-09: the total odds are a ceiling, not a floor ("Total odds at max"): the likeliest picks are taken
+    as long as the slip stays at or under those odds. Value (chance x odds) is not required. None when no slip of
+    that many matches fits under the ceiling (each pick is also inside the strategy's odds per match).
     """
     import math
 
     candidates = list(candidates)
-    lo = math.log(target_odds)
-    top = target_odds  # highest total odds worth searching up to
-    if min_legs == max_legs:
-        dearest: dict[int, float] = {}
-        for c in candidates:
-            if c.price > 1 and c.p > 0:
-                dearest[c.match_id] = max(c.price, dearest.get(c.match_id, c.price))
-        prices = sorted(dearest.values(), reverse=True)[:min_legs]
-        if len(prices) < min_legs or math.prod(prices) < target_odds:
-            return None
-        top = math.prod(prices)
-    # The window grows by at least strategies.simple.min_window_step a round and stops after max_window_rounds:
-    # max_over = 0 once made this loop forever while holding the strategy cycle lock (code review R12).
-    step = 1 + max(max_over, cfg("strategies.simple.min_window_step"))
-    ceiling = target_odds * (1 + max(max_over, 0.0))
-    for _ in range(max(1, cfg("strategies.simple.max_window_rounds"))):
-        hi = math.log(ceiling)
-        best: Multi | None = None
-        for (n, _), (_, legs) in _slip_states(candidates, hi, max_legs, price_step).items():
-            if n < min_legs:
-                continue
-            multi = Multi(legs)
-            if math.log(multi.price) < lo or math.log(multi.price) > hi:
-                continue
-            if best is None or multi.p > best.p:
-                best = multi
-        if best is not None or ceiling >= top:
-            return best
-        ceiling *= step
-    return None
+    hi = math.log(max_odds)
+    best: Multi | None = None
+    for (n, _), (_, legs) in _slip_states(candidates, hi, max_legs, price_step).items():
+        if n < min_legs:
+            continue
+        multi = Multi(legs)
+        if multi.price > max_odds:  # odds levels are rounded: check the real total
+            continue
+        if best is None or multi.p > best.p:
+            best = multi
+    return best
 
 
 def likeliest_multi(candidates: Iterable[Candidate], legs: int) -> Multi | None:
