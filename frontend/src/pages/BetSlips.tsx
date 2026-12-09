@@ -7,6 +7,7 @@ import MatchAnalysisDialog from '../components/MatchAnalysis'
 import { Badge, Card, CardHeader, EmptyState, PageHeader } from '../components/ui'
 import { api, type SlipBet, type SlipLegView, type SlipStrategy, type SlipsView } from '../lib/api'
 import { modelLabel } from '../lib/models'
+import { oddsRange } from '../lib/odds'
 import { setting } from '../lib/settings'
 
 const pct = (v: number | null | undefined, digits = 0) => (v == null ? '—' : `${(v * 100).toFixed(digits)}%`)
@@ -466,7 +467,7 @@ export default function BetSlips() {
             <Funnel view={view} s={s} step={step} replay={replay} />
             <p className="mt-2 text-[11px] text-zinc-500">
               {s.rules.pick_by === 'chance'
-                ? <>{modelLabel(s.model)} · the {s.rules.multi_legs ? `${s.rules.multi_legs}-match ` : ''}slip with the best chance of winning{s.rules.target_window ? ` with total odds ${s.rules.target_window[0]}–${s.rules.target_window[1]}` : ' from the likeliest picks'} · no value rule</>
+                ? <>{modelLabel(s.model)} · the {s.rules.multi_legs ? `${s.rules.multi_legs}-match ` : ''}slip with the best chance of winning{s.rules.target_window ? ` with total odds ${oddsRange(s.rules.target_window)}` : ' from the likeliest picks'} · no value rule</>
                 : <>{modelLabel(s.model)} · each {s.bet_style === 'multi' ? 'leg' : 'bet'} needs {pct(s.rules.leg_edge)}+ value
               {s.bet_style === 'multi' && <> · whole slip {pct(s.rules.min_edge)}+ value{s.rules.target_window ? ` · total odds ${s.rules.target_window[0]}–${s.rules.target_window[1]} (target ${s.rules.target_odds})` : ` · ${s.rules.multi_legs} legs`}</>}</>}
               {(s.rules.min_prob > 0 || s.rules.max_prob < 1) && <> · chance {pct(s.rules.min_prob)}–{pct(s.rules.max_prob)}</>}
