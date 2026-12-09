@@ -1,15 +1,38 @@
 import { useQuery } from '@tanstack/react-query'
+import { HelpCircle } from 'lucide-react'
 import { useState } from 'react'
 import { api } from '../lib/api'
 import { useResettable } from '../lib/hooks'
+import { Stat, Stats } from './ui'
 
 const rupees = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: v < 100 ? 2 : 0 })}`
 const pct = (v: number, digits = 1) => `${(v * 100).toFixed(digits)}%`
+/** A signed percentage the way a statement prints it: "+2.4%", "−3.1%" (true minus sign). */
+const signedPct = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${(Math.abs(v) * 100).toFixed(1)}%`
 
-/** Compounding ladder: enter starting bet, odds and reinvest %, see how the money grows step by step,
- * the chance of getting that far, and what many simulated runs of the ladder end with. */
-export default function GrowthCalculator({ startingBet, odds, reinvestPct, onApply }: {
-  startingBet: number; odds: number; reinvestPct: number
+/** One input of the calculator: label with a hover explanation, the number, its unit. */
+function Field({ label, hint, value, onChange, suffix, step = 1, placeholder }: {
+  label: string; hint: string; value: number | string; onChange: (v: string) => void
+  suffix: string; step?: number; placeholder?: string
+}) {
+  return (
+    <label className="block">
+      <span className="mb-1 flex items-center gap-1 text-xs text-zinc-400" title={hint}>
+        {label}<HelpCircle className="size-3 shrink-0 opacity-60" aria-label={hint} />
+      </span>
+      <span className="flex items-center gap-1.5">
+        <input type="number" step={step} value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)}
+          className="tabular w-20 rounded-md border border-zinc-800 bg-transparent px-2 py-1 text-sm text-zinc-100 placeholder:text-zinc-400 focus:border-accent focus:outline-none" />
+        <span className="text-xs text-zinc-500">{suffix}</span>
+      </span>
+    </label>
+  )
+}
+
+/** Compounding chains on one strategy: stake per slip, odds per slip and reinvest %, then how the money grows slip by
+ *  slip while every slip wins, the chance of getting that far, and what many simulated runs end with. */
+export default function GrowthCalculator({ name, startingBet, odds, reinvestPct, onApply }: {
+  name: string; startingBet: number; odds: number; reinvestPct: number
   onApply?: (v: { starting_bet: number; target_odds: number; reinvest_pct: number }) => void
 }) {
   const [bet, setBet] = useResettable(startingBet)
@@ -30,113 +53,110 @@ export default function GrowthCalculator({ startingBet, odds, reinvestPct, onApp
   const changed = bet !== startingBet || target !== odds || reinvest !== reinvestPct
   const maxStake = g ? Math.max(...g.steps.map((r) => r.stake)) : 0
 
-  const field = (label: string, value: number | string, onChange: (v: string) => void, suffix?: string, step = 1) => (
-    <label className="block">
-      <span className="text-xs text-zinc-500 dark:text-zinc-400">{label}</span>
-      <div className="mt-0.5 flex items-center gap-1">
-        <input type="number" step={step} value={value} onChange={(e) => onChange(e.target.value)}
-          className="tabular w-24 rounded-md border border-zinc-200 bg-transparent px-2 py-1 text-sm dark:border-zinc-800" />
-        {suffix && <span className="text-xs text-zinc-500">{suffix}</span>}
-      </div>
-    </label>
-  )
-
   return (
-    <div className="mt-3 rounded-lg border border-zinc-200 p-4 text-sm dark:border-zinc-800">
-      <div className="flex flex-wrap items-end gap-4">
-        {field('Starting bet', bet, (v) => setBet(Number(v)), '₹')}
-        {field('Odds per bet', target, (v) => setTarget(Number(v)), '×', 0.5)}
-        {field('Reinvest of each win', reinvest, (v) => setReinvest(Number(v)), '%', 5)}
-        {field('Chance each bet wins', chance === null ? (g ? +(g.chance * 100).toFixed(1) : '') : +(chance * 100).toFixed(1),
-          (v) => setChance(v === '' ? null : Number(v) / 100), '%', 0.5)}
-        {field('Starting money', wallet ?? (sim ? sim.wallet : ''), (v) => setWallet(v === '' ? null : Number(v)), '₹', 50)}
+    <section aria-label={`Growth calculator for ${name}`} className="mt-3 rounded-lg border border-zinc-800 p-4 text-sm">
+      <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
+        <Field label="Stake per slip" suffix="₹" value={bet} onChange={(v) => setBet(Number(v))}
+          hint="What each new chain starts with." />
+        <Field label="Odds per slip" suffix="×" step={0.5} value={target} onChange={(v) => setTarget(Number(v))}
+          hint="Total odds of each slip. The strategy's total odds are a maximum, so real slips can pay less than this." />
+        <Field label="Reinvest of each win" suffix="%" step={5} value={reinvest} onChange={(v) => setReinvest(Number(v))}
+          hint="Share of a winning slip's profit that rides on the next slip of its chain; the rest is banked." />
+        <Field label="Chance each slip wins" suffix="%" step={0.5}
+          value={chance === null ? '' : +(chance * 100).toFixed(1)} placeholder={g ? (g.chance * 100).toFixed(1) : ''}
+          onChange={(v) => setChance(v === '' ? null : Number(v) / 100)}
+          hint="Leave empty for the default: what the odds pay for, plus the strategies' minimum value." />
+        <Field label="Starting money" suffix="₹" step={50}
+          value={wallet ?? ''} placeholder={sim ? String(sim.wallet) : ''}
+          onChange={(v) => setWallet(v === '' ? null : Number(v))}
+          hint="Leave empty to start from your Stake wallet." />
         {onApply && changed && valid && (
           <button onClick={() => onApply({ starting_bet: bet, target_odds: target, reinvest_pct: reinvest })}
             className="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-accent-ink transition-colors hover:bg-accent-strong">
-            Use these for the Compounder
+            Use these for {name}
           </button>
         )}
       </div>
+
+      {!valid && <p className="mt-3 text-xs text-rose-400">Stake above ₹0, odds above 1 and reinvest between 0 and 100% please.</p>}
+      {growth.isLoading && valid && <p className="mt-3 text-xs text-zinc-500">Working it out…</p>}
+      {growth.error && <p className="mt-3 text-xs text-rose-400">{(growth.error as Error).message}</p>}
+
       {g && (
-        <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-          At {target}× odds a bet must win {pct(g.break_even_chance)} of the time to break even. The chance used here,
-          {' '}{pct(g.chance)}, {g.chance > g.break_even_chance ? `is ${pct(g.chance * target - 1)} better than that (the model's value)` : 'is not better than that, so the ladder loses money on average'}.
-          {' '}Starting money defaults to your Stake wallet; the chance defaults to the price plus the strategy's minimum value.
+        <p className="mt-3 max-w-3xl text-xs leading-relaxed text-zinc-400">
+          At {target}× a slip must win {pct(g.break_even_chance)} of the time to break even. The chance used here,{' '}
+          <span className="tabular text-zinc-200">{pct(g.chance)}</span>,{' '}
+          {g.chance > g.break_even_chance
+            ? <>is <span className="text-emerald-400">{pct(g.chance * target - 1)} better</span> than that.</>
+            : <>is <span className="text-rose-400">not better</span> than that, so the chains lose money on average.</>}
         </p>
       )}
 
       {g && (
         <div className="mt-4 grid gap-6 2xl:grid-cols-2">
-          <div>
-            <div className="mb-2 text-xs font-medium text-zinc-500">If every bet wins</div>
-            <div className="overflow-x-auto">
-            <table className="w-full min-w-[480px] whitespace-nowrap text-sm">
-              <thead>
-                <tr className="text-left text-xs text-zinc-500">
-                  <th className="py-1 font-medium">Step</th>
-                  <th className="py-1 text-right font-medium">Stake</th>
-                  <th className="py-1 text-right font-medium">Returns</th>
-                  <th className="py-1 text-right font-medium">Banked</th>
-                  <th className="py-1 text-right font-medium">Stop here with</th>
-                  <th className="py-1 text-right font-medium">Chance</th>
-                </tr>
-              </thead>
-              <tbody className="tabular">
-                {g.steps.map((r) => (
-                  <tr key={r.step} className="border-t border-zinc-100 dark:border-zinc-800">
-                    <td className="py-1">{r.step}</td>
-                    <td className={`py-1 text-right ${g.max_bet != null && r.stake > g.max_bet ? 'text-amber-600 dark:text-amber-400' : ''}`}>{rupees(r.stake)}</td>
-                    <td className="py-1 text-right">{rupees(r.returns)}</td>
-                    <td className="py-1 text-right">{rupees(r.banked)}</td>
-                    <td className="py-1 text-right font-medium">{rupees(r.walk_away)}</td>
-                    <td className="py-1 text-right text-zinc-500">{r.chance_to_win_all < 0.0001 ? '<0.01%' : pct(r.chance_to_win_all, 2)}</td>
+          <div className="min-w-0">
+            <h4 className="mb-2 text-[13px] font-medium text-zinc-300">If every slip in a chain wins</h4>
+            <div className="overflow-x-auto rounded-lg border border-zinc-800">
+              <table className="w-full min-w-[480px] whitespace-nowrap text-sm">
+                <thead>
+                  <tr className="text-left text-xs text-zinc-500">
+                    <th className="px-3 py-2 font-medium">Slip</th>
+                    <th className="px-3 py-2 text-right font-medium">Stake</th>
+                    <th className="px-3 py-2 text-right font-medium">Returns</th>
+                    <th className="px-3 py-2 text-right font-medium">Banked</th>
+                    <th className="px-3 py-2 text-right font-medium">Stop here with</th>
+                    <th className="px-3 py-2 text-right font-medium">Chance</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-zinc-800 border-t border-zinc-800">
+                  {g.steps.map((r) => (
+                    <tr key={r.step}>
+                      <td className="tabular px-3 py-1.5 text-zinc-400">{r.step}</td>
+                      <td className={`px-3 py-1.5 text-right ${g.max_bet != null && r.stake > g.max_bet ? 'text-amber-400' : ''}`}>{rupees(r.stake)}</td>
+                      <td className="px-3 py-1.5 text-right">{rupees(r.returns)}</td>
+                      <td className="px-3 py-1.5 text-right">{rupees(r.banked)}</td>
+                      <td className="px-3 py-1.5 text-right font-medium text-zinc-50">{rupees(r.walk_away)}</td>
+                      <td className="px-3 py-1.5 text-right text-zinc-400">{r.chance_to_win_all < 0.0001 ? '<0.01%' : pct(r.chance_to_win_all, 2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-            <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-              Each win: the stake returns × odds; {reinvest}% of the profit rides on the next bet, the rest is banked.
-              A loss costs that stake and the ladder starts again from {rupees(bet)}. "Chance" = winning every step up to there.
+            <p className="mt-2 text-xs leading-relaxed text-zinc-500">
+              Each win returns stake × odds; {reinvest}% of the profit rides on the next slip and the rest is banked. A loss
+              costs that stake and ends the chain; the next one starts again at {rupees(bet)}. Chance = every slip up to there wins.
             </p>
             {g.max_bet != null && maxStake > g.max_bet && (
-              <p className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-200">
-                Your real-money limit is {rupees(g.max_bet)} per bet (STAKE_MAX_BET in .env), so in Auto/Approve mode stakes in
-                amber are cut to {rupees(g.max_bet)}. Raise that limit in .env to let the ladder grow with real money.
+              <p className="mt-2 rounded-md bg-amber-400/10 px-3 py-2 text-xs text-amber-200 ring-1 ring-inset ring-amber-400/25">
+                Your real-money limit is {rupees(g.max_bet)} a slip (STAKE_MAX_BET in .env): in Approve or Auto mode the stakes
+                in amber are cut to {rupees(g.max_bet)}. Raise that limit in .env to let a chain grow with real money.
               </p>
             )}
           </div>
+
           {sim && (
-            <div>
-              <div className="mb-2 text-xs font-medium text-zinc-500">
-                {sim.runs.toLocaleString('en-IN')} simulated runs of {sim.bets} bets, from {rupees(sim.wallet)}
-              </div>
-              <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                {[
-                  ['Typical result (median)', rupees(sim.median)],
-                  ['Average result', rupees(sim.mean)],
-                  ['Bad run (1 in 10 do worse)', rupees(sim.p10)],
-                  ['Good run (1 in 10 do better)', rupees(sim.p90)],
-                  ['Chance to end up', pct(sim.chance_up)],
-                  ['Chance to run out of money', pct(sim.chance_bust)],
-                  ['Value per bet', `${sim.expected_value_per_bet >= 0 ? '+' : ''}${pct(sim.expected_value_per_bet)}`],
-                  ['Longest winning streak (typical)', String(sim.median_longest_streak)],
-                ].map(([k, v]) => (
-                  <div key={k} className="rounded-md bg-zinc-50 px-3 py-2 dark:bg-zinc-900/60">
-                    <dt className="text-xs text-zinc-500 dark:text-zinc-400">{k}</dt>
-                    <dd className="tabular mt-0.5 font-medium">{v}</dd>
-                  </div>
-                ))}
-              </dl>
-              <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-                These assume the chance above is right. Our models are still behind the bookmakers on average, so treat
-                the real chance as lower until the Forward test page shows the edge holding up.
+            <div className="min-w-0">
+              <h4 className="mb-2 text-[13px] font-medium text-zinc-300">
+                {sim.runs.toLocaleString('en-IN')} simulated runs of {sim.bets} slips, from {rupees(sim.wallet)}
+              </h4>
+              <Stats className="grid-cols-2 xl:grid-cols-4">
+                <Stat label="Typical result" value={rupees(sim.median)} hint="half end above, half below" />
+                <Stat label="Average result" value={rupees(sim.mean)} />
+                <Stat label="Bad run" value={rupees(sim.p10)} hint="1 in 10 do worse" />
+                <Stat label="Good run" value={rupees(sim.p90)} hint="1 in 10 do better" />
+                <Stat label="Chance to end up" value={pct(sim.chance_up)} />
+                <Stat label="Chance to run out" value={pct(sim.chance_bust)} hint="of money" />
+                <Stat label="Value per slip" value={signedPct(sim.expected_value_per_bet)} />
+                <Stat label="Longest winning run" value={String(sim.median_longest_streak)} hint="slips in a row, typical" />
+              </Stats>
+              <p className="mt-2 text-xs leading-relaxed text-zinc-500">
+                These assume the chance above is right. The models are still behind the bookmakers on average, so treat the
+                real chance as lower until the Forward test page shows the edge holding up.
               </p>
             </div>
           )}
         </div>
       )}
-      {growth.error && <p className="mt-2 text-xs text-rose-600">{(growth.error as Error).message}</p>}
-    </div>
+    </section>
   )
 }
