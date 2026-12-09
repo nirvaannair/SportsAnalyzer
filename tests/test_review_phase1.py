@@ -312,16 +312,17 @@ async def test_a_bet_placed_after_the_list_was_read_counts_once(db_session) -> N
 
 # ----------------------------------------------------------------------------- R12: the slip search ends
 
-async def test_slip_search_ends_when_max_over_is_zero() -> None:
+async def test_slip_search_ends() -> None:
+    """The search used to widen a window in a loop (R12); with total odds as a maximum (2026-12-09) it is one pass."""
     pool = [Candidate(i, "1x2", "home", 0.6, 1.37 + i / 1000, "stake", f"o{i}") for i in range(6)]
 
     def search():
-        return best_chance_multi(pool, 2.0, max_over=0.0, min_legs=3, max_legs=3, price_step=0.005)
+        return best_chance_multi(pool, 3.0, min_legs=3, max_legs=3, price_step=0.005)
 
     started = time.monotonic()
-    slip = await asyncio.wait_for(asyncio.to_thread(search), timeout=30)  # used to loop forever
+    slip = await asyncio.wait_for(asyncio.to_thread(search), timeout=30)
     assert time.monotonic() - started < 30
-    assert slip is not None and len(slip.legs) == 3 and slip.price >= 2.0
+    assert slip is not None and len(slip.legs) == 3 and slip.price <= 3.0
 
 
 # ----------------------------------------------------------------------------- P1: cfg() is cheap

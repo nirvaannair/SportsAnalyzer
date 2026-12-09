@@ -572,26 +572,26 @@ def models_agree(c: Candidate) -> bool:
 
 
 def target_window(strategy: Strategy) -> list[float] | None:
-    """The total odds a multi with a target may land on: ±tolerance, or (simple setup) the target up to max_over."""
+    """The total odds a multi with a target may land on: ±tolerance, or (simple setup) anything up to the target."""
     if strategy.bet_style != "multi" or not strategy.target_odds:
         return None
     if strategy.pick_by == "chance":
-        return [round(strategy.target_odds, 2), round(strategy.target_odds * (1 + cfg("strategies.simple.max_over_target")), 2)]
+        return [1.0, round(strategy.target_odds, 2)]
     tol = cfg("strategies.multi.target_tolerance")
     return [round(strategy.target_odds * (1 - tol), 2), round(strategy.target_odds * (1 + tol), 2)]
 
 
 def choose_multi(strategy: Strategy, candidates: list[Candidate]):
     """The slip this strategy would bet: near the target odds if one is set, else a fixed leg count.
-    Simple setup (pick_by "chance"): the owner sets a number of matches AND total odds at least (2026-12-04): the
-    likeliest slip of exactly that many matches reaching the odds. No odds set: the N likeliest picks."""
+    Simple setup (pick_by "chance"): the owner sets a number of matches AND total odds at most (2026-12-09): the
+    likeliest slip of exactly that many matches at or under the odds. No odds set: the N likeliest picks."""
     if strategy.pick_by == "chance":
         simple = cfg("strategies.simple")
         if strategy.target_odds:
             low = strategy.multi_legs or simple["min_legs"]
             high = strategy.multi_legs or simple["max_legs"]
-            return best_chance_multi(candidates, strategy.target_odds, max_over=simple["max_over_target"],
-                                     min_legs=low, max_legs=high, price_step=cfg("strategies.multi.price_step"))
+            return best_chance_multi(candidates, strategy.target_odds, min_legs=low, max_legs=high,
+                                     price_step=cfg("strategies.multi.price_step"))
         return likeliest_multi(candidates, strategy.multi_legs)
     if strategy.target_odds:
         return build_target_multi(
@@ -604,11 +604,10 @@ def choose_multi(strategy: Strategy, candidates: list[Candidate]):
 def _no_multi_note(strategy: Strategy) -> str:
     if strategy.pick_by == "chance":
         if strategy.target_odds:
-            over = cfg("strategies.simple.max_over_target")
             matches = (f"{strategy.multi_legs} matches" if strategy.multi_legs
-                       else f"{cfg('strategies.simple.max_legs')} matches or fewer")
-            return (f"no slip of {matches} reaches {strategy.target_odds:g} odds "
-                    f"(up to {strategy.target_odds * (1 + over):.1f}) from the matches left to bet")
+                       else f"{cfg('strategies.simple.min_legs')} or more matches")
+            return (f"no slip of {matches} stays at or under {strategy.target_odds:g} total odds "
+                    f"from the matches left to bet")
         return f"fewer than {strategy.multi_legs} matches left to bet"
     if strategy.target_odds:
         tol = cfg("strategies.multi.target_tolerance")

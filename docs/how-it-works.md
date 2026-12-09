@@ -214,19 +214,18 @@ margin removed (blue line on the bar), the best price and the market average.
      chances, and Stake prices (for paper, the market average when Stake has none).
    - Singles: the best-value picks above `min_edge`. Multis: a search for the slip closest to the target odds
      (e.g. 15.0 for Compounder) where the whole slip still has `min_edge` value, legs from different matches.
-   - **Every strategy uses the simple setup** (since 2026-12-04 the card has only matches per slip, total odds at least,
+   - **Every strategy uses the simple setup** (since 2026-12-04 the card has only matches per slip, total odds at max,
      stake per slip and slips per day; `apply_simple_setup` sets the rest). Every pick is also checked by the other models in
      `strategies.simple.check_models`: it is dropped when fewer than 3 have it or one is more than 10 points less
      sure. Stakes run as **compounding chains**: a new slip stakes the stake per slip; when a slip wins, its stake and
      winnings go on the next slip of that chain (`strategy_bets.chain_from`); a loss ends that chain. Several chains
      run at once, within slips per day, the strategy's pot and the `.env` caps.
    - **Simple setup** (`pick_by = "chance"`, the default way to set a strategy up since 2026-12-04): you give the
-     **number of matches and the total odds at least, together** (owner, 2026-12-04), the stake per slip and slips per
-     day. `best_chance_multi` searches every combination of exactly that many matches (one pick per match, any
-     market, each priced within the strategy's odds per match) for the slip whose odds land between the target and
-     25% above it with the **highest chance of winning** by the model. If no slip of that many matches lands there,
-     the cap is raised 25% at a time until one does, so "at least" always holds. Total odds 0 = no minimum: the
-     likeliest pick of each match. No value rule. Each slip uses matches not already on an open slip.
+     **number of matches and the total odds at most, together** (owner, 2026-12-04; a maximum since 2026-12-09), the
+     stake per slip and slips per day. `best_chance_multi` searches every combination of exactly that many matches
+     (one pick per match, any market, each priced within the strategy's odds per match) for the slip whose total odds
+     are **at or under** the maximum with the **highest chance of winning** by the model. If no slip of that many
+     matches stays under it, nothing is bet. Total odds 0 = no limit: the likeliest pick of each match. No value rule. Each slip uses matches not already on an open slip.
    - Stake size: flat, Kelly or compounding from the strategy's pot (`reinvest_pct` of each win goes back in).
    - Mode decides what happens next. **Paper** only records it. **Approve** creates a Stake order that waits for
      your click. **Auto** creates an already-approved order.

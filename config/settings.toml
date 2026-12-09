@@ -1865,17 +1865,14 @@ value_page_strategy = "Value multi"   # the Value bets page shows the slip this 
 target_odds_min = 1.5           # the smallest / largest target you can type on the strategy
 target_odds_max = 1000
 
-# The simple setup (owner, 2026-12-04): you give the total odds you want (or a number of matches) and the stake;
-# the app builds the slip with the best chance of winning by the model (after the correction from past picks), from
+# The simple setup (owner, 2026-12-04; the total odds are a maximum since 2026-12-09): you give the number of matches,
+# the highest total odds you want and the stake; the app builds the slip with the best chance of winning by the model (after the correction from past picks), from
 # any market (home/draw/away, over/under 2.5, both teams score), one pick per match. No value rule. Each pick still
 # has to be within the strategy's odds per match (min/max) and, for real money, pass every Stake check.
 [strategies.simple]
-max_over_target = 0.25          # total odds from the target up to 25% above it (10 -> 10 to 12.5)
-min_window_step = 0.05          # with a set number of matches, the window grows by at least 5% a round when nothing fits
-max_window_rounds = 60          # ... and gives up after this many rounds (1.25^60: far past any slip on offer)
 min_legs = 2
 max_legs = 12                   # 10x odds from 1.3 picks needs about 9 matches
-default_target_odds = 10        # used when you switch a strategy to the simple setup without a target
+default_target_odds = 10        # highest total odds, used when you switch a strategy to the simple setup without one
 default_min_price = 1.2         # odds per match in the simple setup (the Advanced settings can change them)
 default_max_price = 3.0
 # Every pick is checked by these models too (each with its own pick correction): a pick goes on a slip only when
