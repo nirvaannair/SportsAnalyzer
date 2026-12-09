@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from backend.core.settings import cfg
 from backend.models import patterns as P
 
 MODEL_P = (0.45, 0.27, 0.28)  # the model says this for every match
@@ -222,4 +223,5 @@ def test_context_group_is_only_tested_when_a_pattern_proposes_it(monkeypatch) ->
     assert info["groups"]["context"]["why"] == "not proposed by the pattern finder" and sum(tested) == 0
     tested.clear()
     _, info = training.select_feature_groups(feats, Report(), proposed={"context"})
-    assert info["groups"]["context"]["why"] in ("helped", "did not help") and sum(tested) == 1
+    # once per random seed (model review ML 3)
+    assert info["groups"]["context"]["why"] in ("helped", "did not help") and sum(tested) == cfg("training.auto_select_seeds")

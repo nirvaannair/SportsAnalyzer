@@ -274,8 +274,12 @@ function Results({ run }: { run: TrainingRun }) {
               <td className={`tabular px-3 py-2 text-right ${r.coverage !== undefined && selection.min_coverage !== undefined && r.coverage < selection.min_coverage ? 'text-amber-600' : ''}`}>
                 {r.coverage === undefined ? '—' : `${(r.coverage * 100).toFixed(1)}%`}</td>
               <td className="tabular px-3 py-2 text-right">{r.logloss === null ? 'not tested' : num(r.logloss)}</td>
-              <td className={`tabular px-3 py-2 text-right ${r.gain === null ? '' : r.gain > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                {r.gain === null ? '' : `${r.gain > 0 ? '−' : '+'}${Math.abs(r.gain).toFixed(4)}`}</td>
+              <td className={`tabular whitespace-nowrap px-3 py-2 text-right ${r.gain === null ? '' : r.gain_interval && !r.gain_interval.clear ? 'text-zinc-400 dark:text-zinc-500' : r.gain > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}
+                  title={r.gain_interval ? (r.gain_interval.clear ? 'Clear of chance' : "The interval includes zero: can't be told from chance") : undefined}>
+                {r.gain === null ? '' : `${r.gain > 0 ? '−' : '+'}${Math.abs(r.gain).toFixed(4)}`}
+                {r.gain_interval?.low != null && r.gain_interval.high != null && (
+                  <span className="ml-1 text-xs">[{(-r.gain_interval.high).toFixed(4)}, {(-r.gain_interval.low).toFixed(4)}]</span>
+                )}</td>
               {selection.baseline_markets && MARKETS.map(([m]) => {
                 const g = r.markets?.[m]?.gain
                 return (
@@ -346,7 +350,9 @@ function Results({ run }: { run: TrainingRun }) {
                       return [
                         <td key={`${f}g`} className={`tabular px-3 py-2 text-right ${r?.choice === 'global' ? 'font-medium' : 'text-zinc-500'}`}>{num(r?.global)}</td>,
                         <td key={`${f}l`} className={`tabular px-3 py-2 text-right ${r?.choice === 'league' ? 'font-medium' : 'text-zinc-500'}`}>{num(r?.league)}</td>,
-                        <td key={`${f}c`} className="px-3 py-2 text-center">{r ? <Badge tone={r.choice === 'league' ? 'accent' : 'neutral'}>{r.choice}</Badge> : '—'}</td>,
+                        <td key={`${f}c`} className="px-3 py-2 text-center"
+                            title={r?.difference?.low != null && r.difference.high != null ? `League model better by ${r.difference.mean?.toFixed(4)} [${r.difference.low.toFixed(4)}, ${r.difference.high.toFixed(4)}]: ${r.difference.clear ? 'clear of chance' : "can't be told from chance"}` : undefined}>
+                          {r ? <Badge tone={r.choice === 'league' ? 'accent' : 'neutral'}>{r.choice}</Badge> : '—'}</td>,
                       ]
                     })}
                   </tr>

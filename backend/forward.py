@@ -71,23 +71,43 @@ async def active_temperature(session: AsyncSession, model: str) -> float:
     return float(entry["temperature"]) if entry and entry.get("active") else 1.0
 
 
+def temperature_interval(probs: np.ndarray, outcome: np.ndarray) -> tuple[float, float]:
+    """Bootstrap interval of the fitted T (forward.temperature_bootstrap resamples; the coverage of
+    evaluation.interval_z). A fixed generator, so the same matches give the same interval."""
+    from scipy.stats import norm
+
+    rng = np.random.default_rng(cfg("training.seed"))
+    n = len(outcome)
+    fits = [fit_temperature(probs[idx], outcome[idx])
+            for idx in (rng.integers(0, n, n) for _ in range(int(cfg("forward.temperature_bootstrap"))))]
+    tail = 1 - float(norm.cdf(cfg("evaluation.interval_z")))
+    return float(np.quantile(fits, tail)), float(np.quantile(fits, 1 - tail))
+
+
 def judge_temperature(probs: np.ndarray, outcome: np.ndarray) -> dict[str, Any]:
     """Fit T on the older settled matches, test it on the newest forward.calibration_test_share (code review M9):
-    `logloss_before`/`after` are on the test part only, never on the matches T was fitted on, and the correction is
-    switched on only with enough matches and a lower log loss on that held-out part."""
+    `logloss_before`/`after` are on the test part only, never on the matches T was fitted on.
+
+    Model review ML 5: at 165 matches T was 1.30 with an interval of [0.84, 1.80]. So the fitted T is pulled towards
+    1 in proportion to the evidence (weight n / (n + forward.temperature_prior_matches), as the other correctors are
+    shrunk), and it is switched on only with enough matches, a lower held-out log loss AND a bootstrap interval of
+    the fitted T that excludes 1."""
     n = len(outcome)
     cut = int(n * (1 - cfg("forward.calibration_test_share")))
-    if cut < 1 or cut >= n:
+    if cut < 2 or cut >= n:
         return {"temperature": 1.0, "n": n, "n_test": 0, "logloss_before": None, "logloss_after": None,
                 "active": False}
-    t = fit_temperature(probs[:cut], outcome[:cut])
+    fitted = fit_temperature(probs[:cut], outcome[:cut])
+    low, high = temperature_interval(probs[:cut], outcome[:cut])
+    t = 1 + (fitted - 1) * cut / (cut + cfg("forward.temperature_prior_matches"))
     test, truth = probs[cut:], outcome[cut:]
     before = float(-np.mean(np.log(np.clip(test[np.arange(len(truth)), truth], 1e-12, 1))))
     after_p = apply_temperature(test, t)
     after = float(-np.mean(np.log(after_p[np.arange(len(truth)), truth])))
-    return {"temperature": round(t, 4), "n": n, "n_test": int(len(truth)), "logloss_before": round(before, 5),
-            "logloss_after": round(after, 5),
-            "active": n >= cfg("forward.calibration_min_matches") and after < before}
+    clear = low > 1 or high < 1
+    return {"temperature": round(t, 4), "fitted": round(fitted, 4), "interval": [round(low, 4), round(high, 4)],
+            "n": n, "n_test": int(len(truth)), "logloss_before": round(before, 5), "logloss_after": round(after, 5),
+            "active": n >= cfg("forward.calibration_min_matches") and after < before and clear}
 
 
 async def calibrate(session: AsyncSession) -> dict[str, dict[str, Any]]:
