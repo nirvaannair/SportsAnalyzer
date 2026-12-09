@@ -15,6 +15,7 @@ the same competition season (two clubs in one league at once can't be one club).
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from sqlalchemy import text
@@ -28,6 +29,8 @@ TEAM_COLUMNS: tuple[tuple[str, str], ...] = (
     ("match_players", "team_id"), ("team_match_stats", "team_id"), ("news_mentions", "team_id"),
     ("player_teams", "team_id"),
 )
+# Each table's key, to record which rows a merge moved (code review D6).
+ROW_KEYS: dict[str, str] = {"player_teams": "player_id"}
 
 _EVIDENCE = """
 WITH tm AS (
@@ -54,6 +57,9 @@ WHERE NOT EXISTS (SELECT 1 FROM tm WHERE tm.canonical_id = votes.drop_id)
   AND NOT EXISTS (
       SELECT 1 FROM matches a JOIN matches b ON a.season_id = b.season_id
       WHERE votes.drop_id IN (a.home_team_id, a.away_team_id) AND votes.keep_id IN (b.home_team_id, b.away_team_id))
+  AND NOT EXISTS (  -- a merge undone from Identity review stays undone
+      SELECT 1 FROM team_merges u WHERE u.undone_at IS NOT NULL AND u.drop_id = votes.drop_id
+        AND u.keep_id = votes.keep_id)
 GROUP BY drop_id, keep_id HAVING count(*) >= :min_votes
 ORDER BY votes DESC
 """
@@ -73,22 +79,88 @@ async def find_split_teams(session: AsyncSession, provider: str = "api_football"
     return pairs
 
 
-async def merge_team(session: AsyncSession, drop_id: int, keep_id: int) -> dict[str, int]:
+async def merge_team(session: AsyncSession, drop_id: int, keep_id: int, provider: str | None = None,
+                     votes: int | None = None) -> dict[str, int]:
     """Move everything of team `drop_id` to `keep_id` (matches, lineups, stats, news, provider mappings),
     then delete `drop_id`. Provider mappings keep their labels, so a re-import of the old name lands on
-    `keep_id` too."""
+    `keep_id` too.
+
+    The deleted team's row and the id of every moved row are kept in team_merges (code review D6), so a wrong
+    merge can be undone (undo_merge) instead of silently moving a club's history for good."""
+    from backend.database.models import TeamMerge
+
+    drop_team = (await session.execute(text("SELECT to_jsonb(t) FROM teams t WHERE id = :drop"),
+                                       {"drop": drop_id})).scalar_one()
+    keep_name = (await session.execute(text("SELECT name FROM teams WHERE id = :keep"), {"keep": keep_id})).scalar()
     moved: dict[str, int] = {}
+    rows: dict[str, list[Any]] = {}
     for table, column in TEAM_COLUMNS:
-        result = await session.execute(text(f"UPDATE {table} SET {column} = :keep WHERE {column} = :drop"),
-                                       {"keep": keep_id, "drop": drop_id})
-        moved[f"{table}.{column}"] = result.rowcount or 0
-    result = await session.execute(text(
+        key = ROW_KEYS.get(table, "id")
+        ids = (await session.execute(text(
+            f"UPDATE {table} SET {column} = :keep WHERE {column} = :drop RETURNING {key}"),
+            {"keep": keep_id, "drop": drop_id})).scalars().all()
+        moved[f"{table}.{column}"] = len(ids)
+        rows[f"{table}.{column}"] = list(ids)
+    ids = (await session.execute(text(
         "UPDATE provider_entity_mappings SET canonical_id = :keep, updated_at = now() "
-        "WHERE entity_type = 'team' AND canonical_id = :drop"), {"keep": keep_id, "drop": drop_id})
-    moved["mappings"] = result.rowcount or 0
+        "WHERE entity_type = 'team' AND canonical_id = :drop RETURNING id"),
+        {"keep": keep_id, "drop": drop_id})).scalars().all()
+    moved["mappings"] = len(ids)
+    rows["mappings"] = list(ids)
     await session.execute(text("DELETE FROM teams WHERE id = :drop"), {"drop": drop_id})
+    session.add(TeamMerge(drop_id=drop_id, keep_id=keep_id, drop_name=drop_team.get("name"), keep_name=keep_name,
+                          provider=provider, votes=votes, drop_team=drop_team, moved=rows))
     await session.flush()
     return moved
+
+
+async def undo_merge(session: AsyncSession, merge_id: int) -> dict[str, int]:
+    """Put a merged team back: the team row is re-created with its old id, every moved row goes back to it, and the
+    provider's match mappings to its matches are cleared so they are linked again by the right team. The pair is
+    never merged automatically again."""
+    from datetime import UTC, datetime
+
+    from backend.database.models import TeamMerge
+
+    merge = await session.get(TeamMerge, merge_id)
+    if merge is None or merge.undone_at is not None:
+        return {}
+    await session.execute(text("INSERT INTO teams SELECT * FROM jsonb_populate_record(NULL::teams, CAST(:row AS jsonb))"),
+                          {"row": json.dumps(merge.drop_team)})
+    back: dict[str, int] = {}
+    for table, column in TEAM_COLUMNS:
+        ids = merge.moved.get(f"{table}.{column}") or []
+        key = ROW_KEYS.get(table, "id")
+        if ids:
+            result = await session.execute(text(
+                f"UPDATE {table} SET {column} = :drop WHERE {column} = :keep AND {key} = ANY(:ids)"),
+                {"drop": merge.drop_id, "keep": merge.keep_id, "ids": ids})
+            back[f"{table}.{column}"] = result.rowcount or 0
+    if merge.moved.get("mappings"):
+        result = await session.execute(text(
+            "UPDATE provider_entity_mappings SET canonical_id = :drop, updated_at = now() "
+            "WHERE id = ANY(:ids) AND canonical_id = :keep"),
+            {"drop": merge.drop_id, "keep": merge.keep_id, "ids": merge.moved["mappings"]})
+        back["mappings"] = result.rowcount or 0
+    matches = merge.moved.get("matches.home_team_id", []) + merge.moved.get("matches.away_team_id", [])
+    back["match_mappings_cleared"] = await clear_match_mappings(session, matches, since=merge.merged_at)
+    merge.undone_at = datetime.now(UTC)
+    await session.flush()
+    return back
+
+
+async def clear_match_mappings(session: AsyncSession, match_ids: list[int], provider: str | None = None,
+                               since: Any = None) -> int:
+    """Provider match mappings (not set by hand) to these matches -> unresolved, to be linked again."""
+    if not match_ids:
+        return 0
+    result = await session.execute(text(
+        "UPDATE provider_entity_mappings SET canonical_id = NULL, status = 'unresolved', updated_at = now() "
+        "WHERE entity_type = 'match' AND canonical_id = ANY(:ids) AND coalesce(method, '') <> 'manual_override' "
+        "AND (CAST(:provider AS text) IS NULL OR provider_name = :provider) "
+        "AND (CAST(:since AS timestamptz) IS NULL OR updated_at >= :since)"),
+        {"ids": list(match_ids), "provider": provider, "since": since})
+    return result.rowcount or 0
 
 
 async def merge_split_teams(session: AsyncSession, provider: str = "api_football") -> dict[str, Any]:
@@ -97,6 +169,6 @@ async def merge_split_teams(session: AsyncSession, provider: str = "api_football
 
     pairs = await find_split_teams(session, provider)
     for pair in pairs:
-        pair["moved"] = await merge_team(session, pair["drop_id"], pair["keep_id"])
+        pair["moved"] = await merge_team(session, pair["drop_id"], pair["keep_id"], provider, pair["votes"])
     linked = await link_fixtures_to_matches(session, provider) if pairs else 0
     return {"merged": pairs, "linked": linked}

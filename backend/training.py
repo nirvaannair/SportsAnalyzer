@@ -244,19 +244,52 @@ def select_feature_groups(all_feats: pd.DataFrame, report: Any,
             tested["groups"][group] = {"logloss": None, "gain": None, "kept": False, "coverage": round(share, 4),
                                        "why": "too little data"}
             continue
+        live = live_coverage(all_feats, group)
+        # Report-only groups (announced lineups) never arrive before live predictions by design: tested, never kept.
+        report_only = bool((group_settings.get(group) or {}).get("report_only"))
+        low = {} if report_only else {
+            k: v for k, v in live.items() if v is not None and v < share * cfg("training.auto_select_min_live_ratio")}
+        if low:
+            # The data stopped arriving: a model trained on it would predict on blanks (or frozen values).
+            chosen[group] = False
+            tested["groups"][group] = {"logloss": None, "gain": None, "kept": False, "coverage": round(share, 4),
+                                       "live_coverage": live, "why": "its data no longer arrives for "
+                                       + " or ".join({"upcoming": "upcoming matches", "recent": "recent matches"}[k]
+                                                     for k in low)}
+            continue
         losses = score({group: True}, f"with {group}")
         with_group = decisive(losses)
         gain = baseline - with_group
-        report_only = bool((group_settings.get(group) or {}).get("report_only"))
         chosen[group] = gain >= cfg("training.auto_select_min_gain") and not report_only
         why = ("helped, but only tested: its data isn't there before live predictions" if report_only and gain
                >= cfg("training.auto_select_min_gain") else "helped" if chosen[group] else "did not help")
         tested["groups"][group] = {
             "logloss": round(with_group, 5), "gain": round(gain, 5), "kept": chosen[group],
-            "coverage": round(share, 4), "why": why, "report_only": report_only,
+            "coverage": round(share, 4), "live_coverage": live, "why": why, "report_only": report_only,
             "markets": {m: {"logloss": round(v, 5), "gain": round(base[m] - v, 5)} for m, v in losses.items()}}
     report.finish_model()
     return chosen, tested
+
+
+def live_coverage(feats: pd.DataFrame, group: str) -> dict[str, float | None]:
+    """Share of upcoming matches, and of the finished matches of the latest training.auto_select_recent_days, that
+    have any value in this input group (None: no such matches)."""
+    from backend.models.features import FEATURE_GROUPS
+
+    columns = list(FEATURE_GROUPS[group])
+    finished = feats[feats["status"] == "finished"]
+    upcoming = feats[feats["status"] == "scheduled"]
+    if not finished.empty:  # only what is still to come: last week's matches without a result aren't upcoming
+        upcoming = upcoming[upcoming["date"] > finished["date"].max() - pd.Timedelta(days=1)]
+        recent = finished[finished["date"] > finished["date"].max()
+                          - pd.Timedelta(days=cfg("training.auto_select_recent_days"))]
+    else:
+        recent = finished
+
+    def share(rows: pd.DataFrame) -> float | None:
+        return None if rows.empty else round(float(rows[columns].notna().any(axis=1).mean()), 4)
+
+    return {"upcoming": share(upcoming), "recent": share(recent)}
 
 
 def group_coverage(feats: pd.DataFrame, group: str, first_season: int) -> float:

@@ -151,7 +151,7 @@ async def providers() -> list[dict[str, object]]:
             select(
                 RawProviderObservation.provider_name,
                 func.count(),
-                func.max(RawProviderObservation.received_at),
+                func.max(func.coalesce(RawProviderObservation.confirmed_at, RawProviderObservation.received_at)),
             ).group_by(RawProviderObservation.provider_name)
         )
         for name, count, latest in rows:

@@ -183,7 +183,14 @@ async def relink_players(session: AsyncSession, days: int | None = None) -> dict
     return {"articles": len(articles), "player_links": linked, "with_status": with_status}
 
 
+NEWS_LOADER_LOCK = 734_222  # Postgres advisory lock: only one news loader at a time (ESPN's is 734_221)
+
+
 async def load_news(session: AsyncSession) -> dict[str, Any]:
+    """Link waiting news items. Both news spiders finish within seconds of each other and each starts a load: the
+    second waits for the first to commit, then loads what is still waiting (code review D9), instead of both storing
+    the same stories or deadlocking."""
+    await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": NEWS_LOADER_LOCK})
     teams = await _mapping(session, "team")
     players = await _mapping(session, "player")
     aliases = await team_aliases(session)

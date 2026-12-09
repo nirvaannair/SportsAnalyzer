@@ -294,6 +294,9 @@ max_waits_per_page = 12
 [scraper.espn]
 full_time_minute = 90            # stoppage time after this minute counts on; first-half stoppage stays at 45 (code review M5)
 feed_url = "https://site.api.espn.com/apis/site/v2/sports/soccer"
+# ESPN schedule states that mean "still to be played": its kick-off times move our matches when no fresh API-Football
+# fixture list covers them (after Pro ends; code review D2).
+upcoming_statuses = ["STATUS_SCHEDULED"]
 
 # ---------------------------------------------------------------------------------------------
 # News
@@ -1295,6 +1298,15 @@ ignore = ["match retour", "retour en tete", "de retour en tete", "retour gagnant
 # API collector (Data sources page)
 # ---------------------------------------------------------------------------------------------
 [collector]
+# An answer identical to the newest stored copy of the same request is not stored again (its confirmed_at is
+# updated; code review D8). These providers keep every copy: each Odds API answer is a price snapshot and a counted request.
+raw_keep_every_copy = ["odds_api"]
+# Older copies of these lists, replaced by a newer copy more than keep_days ago, are deleted (at most batch per
+# re-plan). Only lists whose readers take the newest copy; never injuries or squads, which are read point-in-time.
+prune_superseded = { keep_days = 3, batch = 2000, lists = [
+    { provider = "api_football", endpoint = "fixtures", param = "league" },
+    { provider = "football_data_org", endpoint = "%/matches", param = "season" },
+] }
 max_attempts = 3                # tries for an answer that comes back as an error the provider won't fix by waiting
 # Network errors, 429 and 5xx answers are never given up: the task waits retry_backoff_minutes, doubling per try,
 # at most retry_backoff_max_hours (code review D1).
@@ -1556,6 +1568,11 @@ auto_select_min_gain = 0.0003   # log-loss improvement a group must bring to be 
 auto_select_markets = ["1x2", "ou25", "btts"]  # markets whose held-out log loss decides (the strategies bet all three)
 auto_select_min_coverage = 0.2  # share of the tested matches that must have the group's data; below it
                                 # the group is left out untested (a gain on mostly blank data is chance)
+# A group must also still arrive (code review M3): its coverage on upcoming matches and on the finished matches of the
+# latest auto_select_recent_days must be at least auto_select_min_live_ratio of its coverage in the tested seasons
+# (a feed that stopped, e.g. API-Football Pro ended). Skipped when there are no such matches (summer break).
+auto_select_recent_days = 28
+auto_select_min_live_ratio = 0.5
 retrain_every_days = 7          # the app retrains itself this often (0 = never automatically)
 retrain_after_new_results = 200 # ... or sooner, once this many matches have finished since the last run (0 = off)
 retrain_after_new_details = 200 # ... or once the newest seasons' API-Football match details are all in and this many detail batches (20 matches each) arrived since the last run (0 = off)
@@ -1698,15 +1715,17 @@ europe = { days_cap = 10, recent_days = 30, form_matches = 6 }
 # (longer than a summer break) is treated as unknown.
 af_players = { max_age_days = 120, team_window = 5, regular_matches = 10, xi_size = 11, player_matches = 10, prior_weight = 3, missing_types = ["Missing Fixture"] }
 # Coach: days in charge stop counting at days_cap; coach starts are counted over changes_window_days.
-coach = { days_cap = 1000, changes_window_days = 365 }
+# history_max_age_days: a club's coach history fetched longer than this before the match may miss a change: unknown.
+coach = { days_cap = 1000, changes_window_days = 365, history_max_age_days = 21 }
 # API-Football match stats as form (af_stats group; every league and season since 2015/16): exponentially
 # weighted average (half-life in matches) of each stat for the team and conceded to its opponents, earlier
 # matches only; unknown when the team's last match with stats is older than max_age_days. stats: feature
 # name -> API-Football's stat name in team_match_stats.
-af_stats = { halflife_matches = 6, max_age_days = 120, stats = { box_shots = "af_shots_insidebox", shots = "af_total_shots", possession = "af_ball_possession", pass_acc = "af_passes_%" } }
+# max_missed_matches: more of the team's finished matches than this since its last one with stats = unknown (a frozen feed).
+af_stats = { halflife_matches = 6, max_age_days = 120, max_missed_matches = 2, stats = { box_shots = "af_shots_insidebox", shots = "af_total_shots", possession = "af_ball_possession", pass_acc = "af_passes_%" } }
 # xG form (af_xg group; API-Football has xG from 2022/23): xG for and against, goals minus xG scored and
 # conceded, weighted the same way over the team's earlier matches with xG.
-af_xg = { halflife_matches = 6, max_age_days = 120 }
+af_xg = { halflife_matches = 6, max_age_days = 120, max_missed_matches = 2 }
 # Absences (af_absences group): regulars (as in af_players) on API-Football's injury list for the fixture,
 # ruled out (af_players.missing_types) or doubtful (doubtful_types).
 af_absences = { doubtful_types = ["Questionable"] }
@@ -2011,6 +2030,10 @@ stakeShieldEnabled = false
 betType = "sports"
 
 [identity]
+# Identity review lists automatic team links below this confidence (e.g. Odds API names matched by similarity)
+# and the latest review_merges_shown automatic team merges, each with an undo (code review D6).
+review_confidence_below = 0.9
+review_merges_shown = 50
 min_fixtures = 5
 auto_accept = 0.80
 max_runner_up = 0.40

@@ -147,7 +147,7 @@ async def plan(session: AsyncSession) -> dict[str, int]:
               AND NOT EXISTS (
                   SELECT 1 FROM jsonb_array_elements(CAST(:rules AS jsonb)) rule
                   WHERE rule->>0 = t.provider AND rule->>1 = t.kind
-                    AND r.received_at < now() - make_interval(secs => (rule->>2)::float)))
+                    AND coalesce(r.confirmed_at, r.received_at) < now() - make_interval(secs => (rule->>2)::float)))
     """), {"rules": json.dumps(rules), "by_kickoff": json.dumps(by_kickoff)})
     if "odds_api" in PROVIDERS:
         from backend.collector import odds_api
@@ -642,14 +642,30 @@ def classify(provider: str, status_code: int, payload: Any) -> tuple[str, str | 
 
 async def _store_raw(session: AsyncSession, provider: Provider, task: CollectorTask, response: httpx.Response,
                      payload: Any, requested_at: datetime) -> RawProviderObservation:
+    """Keep the answer. One identical to the newest stored copy of the same request isn't stored again (code review
+    D8: about 15 MB a day of copies): that copy's confirmed_at says it is still current, and received_at stays the
+    time it was first seen (squads and other point-in-time readers use it). Providers in
+    collector.raw_keep_every_copy keep every answer (the Odds API: each row is a price snapshot and a counted
+    request)."""
     body = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(body.encode()).hexdigest()
     safe_headers = {k: v for k, v in response.headers.items() if k.lower().startswith(("x-ratelimit", "x-requests", "date", "content-type"))}
+    if provider.name not in cfg("collector.raw_keep_every_copy"):
+        newest = (await session.execute(
+            select(RawProviderObservation).where(
+                RawProviderObservation.provider_name == provider.name, RawProviderObservation.endpoint == task.endpoint,
+                RawProviderObservation.request_parameters == (task.params or {}))
+            .order_by(RawProviderObservation.received_at.desc()).limit(1))).scalar_one_or_none()
+        if newest is not None and newest.payload_hash == digest and newest.status in ("stored", "success"):
+            newest.confirmed_at = datetime.now(UTC)
+            newest.response_headers = safe_headers
+            return newest
     raw = RawProviderObservation(
         provider_name=provider.name, endpoint=task.endpoint, request_id=str(uuid4()), entity_type=task.kind,
         provider_entity_id=None, requested_at=requested_at, received_at=datetime.now(UTC),
         request_parameters=task.params, response_headers=safe_headers,
         payload_format=provider.settings.get("payload_format", "json"),
-        payload_hash=hashlib.sha256(body.encode()).hexdigest(), payload=payload, status="stored",
+        payload_hash=digest, payload=payload, status="stored",
         http_status=response.status_code,
     )
     session.add(raw)
@@ -831,6 +847,29 @@ async def run_task(session: AsyncSession, provider: Provider, task: CollectorTas
 
 
 PARSE_FAILED = "parse_failed"  # raw_provider_observations.status of an answer whose parsing failed (a name)
+
+
+async def prune_superseded(session: AsyncSession) -> int:
+    """Delete stored copies of a request that a newer copy replaced more than keep_days ago (code review D8), for the
+    lists in collector.prune_superseded whose readers only ever take the newest copy (fixture and match lists
+    refreshed hourly). Lists read point-in-time (injuries, squads) are never pruned. At most `batch` per re-plan."""
+    rules = cfg("collector.prune_superseded")
+    deleted = 0
+    for rule in rules["lists"]:
+        result = await session.execute(text("""
+            DELETE FROM raw_provider_observations WHERE id IN (
+                SELECT id FROM (
+                    SELECT id, received_at, row_number() OVER (PARTITION BY endpoint, request_parameters
+                                                               ORDER BY received_at DESC) AS n
+                    FROM raw_provider_observations
+                    WHERE provider_name = :provider AND endpoint LIKE :endpoint AND request_parameters ? :param
+                      AND status IN ('stored', 'success')) copies
+                WHERE n > 1 AND received_at < now() - make_interval(days => :keep)
+                LIMIT :batch)"""), {"provider": rule["provider"], "endpoint": rule["endpoint"],
+                                    "param": rule["param"], "keep": int(rules["keep_days"]),
+                                    "batch": int(rules["batch"])})
+        deleted += result.rowcount or 0
+    return deleted
 
 
 async def reparse_failed(session: AsyncSession) -> dict[str, int]:
@@ -1101,6 +1140,8 @@ async def _loop() -> None:
                             await plan(session)
                             await session.commit()
                             await reparse_failed(session)
+                            await session.commit()
+                            await prune_superseded(session)
                             await session.commit()
                             if "api_football" in PROVIDERS:
                                 from backend.collector.af_season_data import catch_up

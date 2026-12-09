@@ -33,6 +33,8 @@ from backend.integrations.base import ProviderRequestContext
 from backend.integrations.postgres_raw_repository import PostgresRawPayloadRepository
 from backend.integrations.raw import RawPayload
 
+_log = logging.getLogger("sportsanalyzer.fdcuk")
+
 PROVIDER = "fdcuk"
 BASE_URL = "https://www.football-data.co.uk/mmz4281"
 
@@ -143,8 +145,16 @@ def parse_csv(text: str, league: League, only_division: bool = False) -> list[Pa
     """
     tz = ZoneInfo(league.timezone)
     matches: list[ParsedMatch] = []
+    reader = csv.DictReader(io.StringIO(text))
+    header = {(c or "").strip() for c in reader.fieldnames or []}
+    missing = [c for c in ("HomeTeam", "AwayTeam", "Date") if c not in header]
+    if missing and header:
+        # A renamed column used to import 0 rows without a word (code review D9).
+        _log.warning("football-data.co.uk %s file has no %s column: nothing imported from it", league.code,
+                     ", ".join(missing))
+    bad_dates = 0
 
-    for row in csv.DictReader(io.StringIO(text)):
+    for row in reader:
         row = {(k or "").strip(): (v or "").strip() for k, v in row.items()}
         if only_division and row.get("Div") != league.fdcuk_division:
             continue
@@ -152,7 +162,11 @@ def parse_csv(text: str, league: League, only_division: bool = False) -> list[Pa
         if not home or not away or not raw_date:
             continue
 
-        match_date = _parse_date(raw_date)
+        try:
+            match_date = _parse_date(raw_date)
+        except ValueError:  # one bad row used to abort the whole file (code review D9)
+            bad_dates += 1
+            continue
         kickoff_at = None
         if row.get("Time"):
             try:
@@ -188,6 +202,9 @@ def parse_csv(text: str, league: League, only_division: bool = False) -> list[Pa
                 odds=tuple(odds),
             )
         )
+    if bad_dates:
+        _log.warning("football-data.co.uk %s file: %d rows with a date we can't read were skipped", league.code,
+                     bad_dates)
     return matches
 
 

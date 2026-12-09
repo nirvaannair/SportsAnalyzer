@@ -310,6 +310,11 @@ async def link_events(session: AsyncSession, sport: str, events: list[dict[str, 
                                                   ProviderEntityMapping.canonical_id).where(
         ProviderEntityMapping.provider_name == NAME, ProviderEntityMapping.entity_type == "team",
         ProviderEntityMapping.status == MappingStatus.ACTIVE.value))).all())
+    # Names whose link to a club was undone on Identity review: never that club again by similarity (code review D6).
+    not_ids = {name: set(context.get("not", [])) for name, context in (await session.execute(
+        select(ProviderEntityMapping.provider_entity_id, ProviderEntityMapping.context).where(
+            ProviderEntityMapping.provider_name == NAME, ProviderEntityMapping.entity_type == "team",
+            ProviderEntityMapping.status != MappingStatus.ACTIVE.value))).all() if (context or {}).get("not")}
     existing = {m.provider_entity_id: m for m in (await session.execute(select(ProviderEntityMapping).where(
         ProviderEntityMapping.provider_name == NAME, ProviderEntityMapping.entity_type == "match",
         ProviderEntityMapping.provider_entity_id.in_([str(e.get("id")) for e in events if e.get("id")])))).scalars()}
@@ -346,6 +351,8 @@ async def link_events(session: AsyncSession, sport: str, events: list[dict[str, 
             known = team_ids.get(name)
             if known is not None:
                 return 1.0 if known == team_id else 0.0
+            if team_id in not_ids.get(name, ()):
+                return 0.0
             return name_similarity(name, team_name)
 
         scored = sorted(((min(side(home, h_id, h_name), side(away, a_id, a_name)), match_id, h_id, a_id,
