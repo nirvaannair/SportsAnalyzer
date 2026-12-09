@@ -623,6 +623,13 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
   Adopted values go to `data/tuned_settings.json`, under your Settings-page changes, which always win and are never
   tuned. The Training page shows the settings in use (default, tuned or yours) and each run's tries. Details:
   docs/how-it-works.md §4.2.
+- **First tuning, run #15 (2026-12-10): nothing adopted.** 60 tries per model on 2021–2022. The best tries
+  looked about 0.001 better there, but on the check season (2023) the gains shrank: XGBoost +0.0005, interval
+  −0.0003 to +0.0013; neural net +0.0004, interval −0.0005 to +0.0013. Neither is clear of chance, so the
+  hand-set settings stay. XGBoost's best tries all had shallow trees (depth 2) with heavy regularisation, a hint
+  that the inputs carry little signal the trees can still use. The model settings are not what keeps the models
+  behind the bookmakers. Run #15's back-test (32,120 matches, squad strength in, af_players out): XGBoost 1.0219
+  and neural net 1.0209 on 1X2, the same as run #12 within chance.
 - **Injuries:** API-Football injury lists → players ruled out / doubtful per team per match (`injuries` group).
 - **Retrains itself** every `training.retrain_every_days` (7) from the automation loop.
 - **News sentiment** = weighted mix (`news.sentiment_weights`) of the football word list and **VADER** (open-source
