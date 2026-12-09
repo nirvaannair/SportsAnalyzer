@@ -171,7 +171,7 @@ function StillToCollect({ data }: { data: AfCoverage }) {
       <div className="px-5 py-3 text-sm">
         <p className="mb-3">
           {!c.waiting ? 'Nothing waiting: everything API-Football offers for our leagues is in; the current season is refreshed by itself.'
-            : <>{c.waiting.toLocaleString('en-IN')} requests waiting{days !== null && days !== undefined ? <>, about {days < 1 ? 'less than a day' : `${Math.ceil(days)} days`} at today's budget</> : ''}.</>}
+            : <>{c.waiting.toLocaleString('en-IN')} requests waiting{days !== null && days !== undefined ? <>, {days < 1 ? 'less than a day' : `about ${Math.ceil(days)} days`} at today's budget</> : ''}.</>}
           {' '}{c.paid_plan === false
             ? 'API-Football Pro has ended: the collector is on the free plan\'s budget and keeps the other sources going.'
             : c.pro_ends ? `Pro is paid until ${c.pro_ends}; after that the collector drops to the free plan's budget by itself.` : ''}
