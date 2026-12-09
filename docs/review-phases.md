@@ -34,11 +34,31 @@ those against the model review's own wording, then follows its "Recommended orde
 
 | Phase | Theme | Findings | State |
 |---|---|---|---|
-| 9 | Check what Part A already fixed; add the missing tests | ML 1, 4, 8, 10, 15 (as fixed in Part A); ML 11 | To do |
+| 9 | Check what Part A already fixed; add the missing tests | ML 1, 4, 8, 10, 15 (as fixed in Part A); ML 11 | **Done** (2026-12-09) |
 | 10 | The pick correction is used only when it wins out of sample | ML 2 (time-ordered check, fitted on the back-test's value picks), ML 12 | To do |
 | 11 | Uncertainty on every model comparison, used in decisions | ML 9 (stored per-match losses, intervals on the Models page), ML 3, ML 5, ML 7 | To do |
 | 12 | Ensemble and neural net | ML 6, ML 7 (ensemble from the global variants) | To do |
 | 13 | Smaller items | ML 13, ML 14, ML 16, the review's "smaller notes" | To do |
+
+## Phase 9: what Part A fixed, checked against the model review (done 2026-12-09)
+
+Tests: `tests/test_review_phase9.py`, and the wider checks in `tests/test_odds_firewall.py`. No migration.
+
+| Finding | Checked against the model review's fix | Where |
+|---|---|---|
+| **ML 1** the lineup inputs were built differently for training and live | As asked: every match gets the expected XI; the real XI is the report-only group `players_lineup` (code review M2). New: a test builds **all** inputs of a match while upcoming and once played and requires them equal (only the report-only group may differ). | `player_features` in `backend/models/players.py` |
+| **ML 4** the live models never trained on the newest 15% | As asked, for both families: early stopping picks the rounds / epochs, then the final fit uses every match (M7). | `fit(refit=True)` in `backend/models/ml.py` |
+| **ML 8** two live groups depend on API-Football Pro | Phase 6 added the live-availability check to selection (M3). The second half of the fix was missing: **retrain without a group when its source stops**. Now the automation loop compares, every cycle, the saved inputs of upcoming matches with each group the live models use; a group filled for fewer than its tested coverage x `auto_select_min_live_ratio` starts a training run at once (the selection then drops it by the same bar, so it can't loop). At least `retrain_on_stop_min_upcoming` (20) upcoming matches are needed. | `stopped_groups` in `backend/training.py`; `retrain_cycle` in `backend/automation.py`; `training.retrain_on_stopped_groups` |
+| **ML 10** same-day results reached four inputs | As asked: the league scoring level and home advantage (and team ratings) change once per day, after all of that day's matches (M8). | `_strength_ratings` in `backend/models/features.py` |
+| **ML 11** the tests couldn't catch ML 1 and ML 10 | Added both, on the whole input build. The point-in-time test uses two leagues with five matches each Saturday (every team once per matchday) and changes the day's first and last match: with the old per-match update put back, it fails. | `tests/test_review_phase9.py` |
+| **ML 15** the odds check covered `backend/models` only | The functions that fit or apply anything that changes a chance in `training.py`, `forward.py`, `evaluation/picks.py` and `patterns.py` are scanned like model code and may not name a price at all. `_train` reads prices for the simulated-bets report: a data-flow check requires they go only into `evaluate()`. | `tests/test_odds_firewall.py` |
+
+For the owner's judgement (ML 15, unchanged): the pick correction learns only from the model's chance and the result,
+but the picks it learns from were chosen by comparing the model with a price. It doesn't touch the models, the
+forward test or training. Phase 10 decides whether it is used at all (ML 2).
+
+ML 16 (numbers in model code) was done in phases 5 and 7: the seed, early-stop step, gradient clip and Dixon-Coles /
+Elo limits are settings.
 
 ## Phase 7: settings, platform and the no-hard-coded-values rule (done 2026-12-09)
 

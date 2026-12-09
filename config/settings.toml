@@ -1596,6 +1596,10 @@ auto_select_min_coverage = 0.2  # share of the tested matches that must have the
 # (a feed that stopped, e.g. API-Football Pro ended). Skipped when there are no such matches (summer break).
 auto_select_recent_days = 28
 auto_select_min_live_ratio = 0.5
+# Model review ML 8: retrain at once (not at the next weekly run) when a group the live models use stops arriving for
+# upcoming matches by the bar above; fewer upcoming matches than retrain_on_stop_min_upcoming say nothing.
+retrain_on_stopped_groups = true
+retrain_on_stop_min_upcoming = 20
 retrain_every_days = 7          # the app retrains itself this often (0 = never automatically)
 retrain_after_new_results = 200 # ... or sooner, once this many matches have finished since the last run (0 = off)
 retrain_after_new_details = 200 # ... or once the newest seasons' API-Football match details are all in and this many detail batches (20 matches each) arrived since the last run (0 = off)
