@@ -79,11 +79,6 @@ async def set_auto(body: AutoPatch) -> dict[str, Any]:
         return state
 
 
-@router.get("/spiders")
-async def spiders() -> list[dict[str, Any]]:
-    return [{"name": name, **info} for name, info in SPIDER_INFO.items()]
-
-
 @router.get("/runs")
 async def runs(limit: int = Query(30, ge=1)) -> list[dict[str, Any]]:
     params.rows(limit)

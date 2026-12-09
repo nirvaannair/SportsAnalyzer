@@ -19,6 +19,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.leagues import LEAGUES_BY_CODE
+from backend.core.settings import cfg
 from backend.database.models import (
     Match,
     MatchEvent,
@@ -80,8 +81,9 @@ async def register_espn_teams_and_matches(session: AsyncSession) -> int:
             mapping.context = context
             mapping.provider_label = name
 
-    for start in range(0, len(match_rows), 2000):
-        await session.execute(insert(ProviderEntityMapping).values(match_rows[start:start + 2000])
+    batch = cfg("scraper.insert_batch")
+    for start in range(0, len(match_rows), batch):
+        await session.execute(insert(ProviderEntityMapping).values(match_rows[start:start + batch])
                               .on_conflict_do_nothing(constraint="uq_provider_entity_mappings_key"))
     await session.flush()
     return len(names)
@@ -206,12 +208,14 @@ async def load_match_details(session: AsyncSession, limit: int = 20000) -> dict[
     return {"loaded": loaded, "waiting_for_links": waiting}
 
 
-async def create_scheduled_matches(session: AsyncSession, days_back: int = 2) -> int:
+async def create_scheduled_matches(session: AsyncSession, days_back: int | None = None) -> int:
     """Use ESPN's schedule to add upcoming matches we don't have yet (both teams must be linked).
 
     football-data.co.uk only lists the next few days; ESPN lists weeks ahead. Results for
     these matches later arrive from football-data.co.uk on the same row (same teams + date).
     """
+    days_back = cfg("scraper.schedule_days_back") if days_back is None else days_back
+    window = timedelta(days=cfg("scraper.schedule_match_window_days"))
     team_map = dict((await session.execute(
         select(ProviderEntityMapping.provider_entity_id, ProviderEntityMapping.canonical_id).where(
             ProviderEntityMapping.provider_name == PROVIDER, ProviderEntityMapping.entity_type == "team",
@@ -234,7 +238,7 @@ async def create_scheduled_matches(session: AsyncSession, days_back: int = 2) ->
             continue
         exists = (await session.execute(select(Match.id).where(
             Match.home_team_id == home, Match.away_team_id == away,
-            Match.match_date.between(day - timedelta(days=2), day + timedelta(days=2))))).first()
+            Match.match_date.between(day - window, day + window)))).first()
         if exists:
             continue
         season_id = await ensure_season(session, competition_ids[f["league"]], season_start_for(day))

@@ -34,7 +34,6 @@ from backend.api.routes_settings import router as settings_router
 from backend.api.routes_slips import router as slips_router
 from backend.api.routes_stake import router as stake_router
 from backend.api.routes_strategies import router as strategies_router
-from backend.api.routes_teams import router as teams_router
 from backend.api.routes_training import router as training_router
 from backend.api.routes_value import router as value_router
 from backend.core.config import ENV_FILE
@@ -104,7 +103,6 @@ app.include_router(strategies_router)
 app.include_router(training_router)
 app.include_router(collector_router)
 app.include_router(players_router)
-app.include_router(teams_router)
 app.include_router(news_router)
 app.include_router(settings_router)
 app.include_router(forward_router)

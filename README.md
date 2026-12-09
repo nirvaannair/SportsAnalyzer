@@ -139,7 +139,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **Pattern finder + corrector**: segments where the betting model is wrong, confirmed out of time, corrector adopted per market only when it wins on held-out seasons; Patterns page | ✅ (2026-12-04; BTTS corrected, 0 patterns confirmed yet) | `backend/models/patterns.py`, `backend/patterns.py`, Patterns page |
 | **The Odds API** (prices only): O/U 2.5 and BTTS market prices, Pinnacle sharp price on Live analysis, closing prices and CLV on Results; quota-aware, refreshed towards kickoff | ✅ (2026-12-04) | `backend/collector/odds_api.py`, `backend/evaluation/reference_prices.py` |
 | **Edge reality check**: what bets at each claimed edge did in the backtest (closing prices), shown on Live analysis next to every price | ✅ (2026-12-04): **no edge band made money** (ml_ensemble 0–5% −4.7% … 30–50% −13%) | `backend/evaluation/edge_reality.py`, `[edge_reality]` |
-| **Simple slip setup** on every strategy: total odds wanted (or number of matches), stake per slip, slips per day; the app builds the slip with the best chance by the model that reaches the odds (any market, one pick per match, no value rule); the old rules sit under "Advanced settings" | ✅ (2026-12-04, owner's request) | `best_chance_multi`, `likeliest_multi` in `backend/strategies/core.py`, `strategies.pick_by`, `[strategies.simple]`, `StrategyControls.tsx` |
+| **Simple slip setup** on every strategy: total odds wanted (or number of matches), stake per slip, slips per day; the app builds the slip with the best chance by the model that reaches the odds (any market, one pick per match, no value rule) (the old "Advanced settings" were removed from the dashboard; every strategy is re-set to this setup each cycle) | ✅ (2026-12-04, owner's request) | `best_chance_multi`, `likeliest_multi` in `backend/strategies/core.py`, `strategies.pick_by`, `[strategies.simple]`, `StrategyControls.tsx` |
 | **Strategies made easy** (owner, 2026-12-04): every strategy shows only total odds (or matches), stake per slip and slips per day; the system sets the rest (`apply_simple_setup`). Every pick is checked by 5 models (`strategies.simple.check_models`, at most 10 points apart). **Compounding chains**: new slips at the stake; a won slip's stake + winnings go on the next slip (`chain_from`), several chains at once. Testing tracker on each card. Stake prices now also fetched for the Total and Both Teams to Score groups | ✅ | `backend/strategies/engine.py`, `StrategyControls.tsx`, `[strategies.simple]`, `stake.price_refresh_groups` |
 | **Matches and total odds together** (owner, 2026-12-04): each strategy asks for matches per slip AND total odds at most (a ceiling since 2026-12-09: "Total odds at max"); the slip is the likeliest of exactly that many matches whose total odds stay at or under it; 0 odds = the likeliest picks | ✅ | `best_chance_multi` in `backend/strategies/core.py`, `choose_multi` in `engine.py`, `SimpleSetup` in `StrategyControls.tsx` |
 | **Self-healing training and pattern runs** (owner, 2026-12-04: "everything should be happening automatically"): a run whose process is gone (app restart, crash) no longer stays "running" and blocks retraining; the automation loop marks it failed and starts it again after `training.retry_after_failed_minutes` (30), doubling per failure in a row, capped at `retrain_every_days`. Pattern runs check their process too | ✅ | `fail_dead_training_runs`, `retry_wait` in `backend/automation.py`, `backend/patterns.py`, `tests/test_self_healing.py` |
@@ -746,11 +746,11 @@ source (news channels, fan pages, blogs), because relying on ESPN alone biases i
   plays in this season (the competition with most of its matches in its latest season); clubs that dropped out
   (third tier, folded: e.g. Reus Deportiu) have none. Scopes: **Top divisions** (default, tier 1), **+ second tiers**,
   **every club we hold**. Used by the Players page (rows count in the division the club played in that season;
-  club list), Team news (mood list and articles: only stories about clubs in scope) and `GET /api/teams`.
+  club list) and Team news (mood list and articles: only stories about clubs in scope).
 - **Player-to-club map** (table `player_teams`, migration `c6e8a1f3b5d7`): one row per player with his current club,
   the club's division, whether he is still there, source (lineups / squad list) and his latest season there. Rewritten
   at every Players table rebuild. News linking (`current_squads`) now reads it, so a summer signing is searched for
-  at his new club. API: `GET /api/teams/{id}/players`.
+  at his new club.
 - **Value multi** (owner's request: "pick these value bets in a multi leg"): a new starter strategy (`[[strategies.starters]]`)
   that turns the Value bets page into one slip per cycle: legs = value bets (each **5%+** value on its own, new
   per-strategy `leg_min_edge`, migration `d8f2b4c6e0a1`, "Each leg: min value" on the strategy card), one per match,
@@ -848,7 +848,7 @@ Owner's questions: what the Value multi card means, which model bets, what train
 - `[strategies.sure_mode]` in settings (editable on the Settings page): when the **Stake wallet** (the helper's latest
   reading of the available balance) is above `above` (₹5,000), **every strategy, paper and real**, only bets a single or
   a whole multi slip whose chance **after the selected-pick correction** is at least `min_chance` (80%) and whose value
-  is at least `min_edge` (3%; the strategy's own higher minimum still applies). For a multi the whole slip must reach
+  is at least `min_edge` (3%, the same for every strategy). For a multi the whole slip must reach
   80%, so in practice that means one or two near-certain legs; target-odds slips (e.g. 5x) stop betting. If the
   correction isn't active (too few settled picks, or `picks.apply_to_strategies` off) nothing is bet at all in this
   mode (`require_correction`), because the raw model chances on picked bets are over-confident.

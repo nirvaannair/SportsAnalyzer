@@ -36,7 +36,6 @@ from backend.integrations.raw import RawPayload
 _log = logging.getLogger("sportsanalyzer.fdcuk")
 
 PROVIDER = "fdcuk"
-BASE_URL = "https://www.football-data.co.uk/mmz4281"
 
 STAT_COLUMNS = ("Referee", "HS", "AS", "HST", "AST", "HF", "AF", "HC", "AC", "HY", "AY", "HR", "AR")
 
@@ -93,7 +92,7 @@ def season_code(start_year: int) -> str:
 
 
 def csv_url(league: League, start_year: int) -> str:
-    return f"{BASE_URL}/{season_code(start_year)}/{league.fdcuk_division}.csv"
+    return f"{cfg('ingestion.fdcuk_base_url')}/{season_code(start_year)}/{league.fdcuk_division}.csv"
 
 
 def decode_csv(content: bytes) -> str:
@@ -295,8 +294,9 @@ async def _upsert(session: AsyncSession, competition_id: int, season_id: int, le
             for o in m.odds
         )
 
-    for start in range(0, len(odds_rows), 3000):  # stay under Postgres' parameter limit
-        chunk = insert(OddsQuote).values(odds_rows[start:start + 3000])
+    batch = cfg("ingestion.fdcuk_insert_batch")  # stay under Postgres' parameter limit
+    for start in range(0, len(odds_rows), batch):
+        chunk = insert(OddsQuote).values(odds_rows[start:start + batch])
         await session.execute(
             chunk.on_conflict_do_update(constraint="uq_odds_quotes_identity", set_={"price": chunk.excluded.price})
         )
@@ -336,7 +336,6 @@ async def import_season(session: AsyncSession, client: httpx.AsyncClient, league
     return ImportResult(league.code, start_year, "imported", n_matches, n_odds)
 
 
-FIXTURES_URL = "https://www.football-data.co.uk/fixtures.csv"
 
 
 def season_start_for(day: date) -> int:
@@ -352,8 +351,8 @@ async def import_fixtures(session_factory: Callable[[], AsyncSession],
     the same row (matches are unique on home team, away team and date).
     """
     async with httpx.AsyncClient(headers={"User-Agent": cfg("app.user_agent")}, follow_redirects=True,
-                                 timeout=30) as client:
-        response = await client.get(FIXTURES_URL)
+                                 timeout=cfg("ingestion.http_timeout_seconds")) as client:
+        response = await client.get(cfg("ingestion.fdcuk_fixtures_url"))
     response.raise_for_status()
     text = decode_csv(response.content)
 
@@ -395,7 +394,7 @@ async def import_all(session_factory: Callable[[], AsyncSession], leagues: Itera
         await session.commit()
 
         async with httpx.AsyncClient(headers={"User-Agent": cfg("app.user_agent")}, follow_redirects=True,
-                                     timeout=30) as client:
+                                     timeout=cfg("ingestion.http_timeout_seconds")) as client:
             for league in leagues:
                 for start_year in seasons:
                     try:

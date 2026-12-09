@@ -71,7 +71,6 @@ from backend.execution.stake_requests import (
     build_bet_request,
     cashout_view,
     describe_operation,
-    is_bet_mutation,
     is_settled_list,
     order_seed,
     parse_sport_bets,
@@ -234,14 +233,6 @@ async def outcomes(q: str = "", main_markets: bool = True, limit: int = 120,
              "match_id": f.match_id if f else None} for o, f in rows]
 
 
-@router.get("/operations")
-async def operations() -> list[dict[str, Any]]:
-    async with AsyncSessionFactory() as session:
-        rows = (await session.execute(select(StakeOperation).order_by(StakeOperation.last_seen_at.desc()))).scalars()
-        return [{"name": r.operation_name, "kind": r.kind, "seen": r.seen_count, "last_seen_at": r.last_seen_at,
-                 "is_bet": is_bet_mutation(r.operation_name, r.kind)} for r in rows]
-
-
 @router.get("/orders")
 async def orders(limit: int = 50) -> list[dict[str, Any]]:
     async with AsyncSessionFactory() as session:
@@ -392,8 +383,10 @@ async def heartbeat(body: Heartbeat, request: Request) -> dict[str, Any]:
         price_requests = await _price_requests_if_due(session)
         result_requests = await stake_result_requests(session)
         await session.commit()
-    return {"learn_mode": learn, "execution_enabled": enabled, "poll_seconds": 5,
-            "bet_list_request": bet_list_request, "bet_list_every_seconds": 60,
+    return {"learn_mode": learn, "execution_enabled": enabled, "poll_seconds": cfg("stake.helper_poll_seconds"),
+            "request_timeout_seconds": cfg("stake.helper_request_timeout_seconds"),
+            "watchdog_seconds": cfg("stake.helper_watchdog_seconds"),
+            "bet_list_request": bet_list_request, "bet_list_every_seconds": cfg("stake.helper_bet_list_every_seconds"),
             "price_requests": price_requests, "result_requests": result_requests, **_self_update_flags()}
 
 

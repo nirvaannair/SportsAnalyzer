@@ -81,7 +81,7 @@ class EloOutcomeModel:
 
     def __init__(self, home_advantage: float | None = None) -> None:
         self.home_advantage = cfg("elo.home_advantage") if home_advantage is None else home_advantage
-        self._model = LogisticRegression(max_iter=1000)
+        self._model = LogisticRegression(max_iter=cfg("elo.logistic_max_iter"))
 
     def _x(self, elo_home, elo_away) -> np.ndarray:
         return ((np.asarray(elo_home) + self.home_advantage - np.asarray(elo_away)) / 100.0).reshape(-1, 1)

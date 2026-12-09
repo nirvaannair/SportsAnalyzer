@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
+import os
 import threading
 import time
 import tomllib
@@ -39,8 +41,54 @@ def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_log = logging.getLogger("sportsanalyzer.settings")
+
+
 def overrides() -> dict[str, Any]:
-    return json.loads(LOCAL_FILE.read_text(encoding="utf-8")) if LOCAL_FILE.exists() else {}
+    if not LOCAL_FILE.exists():
+        return {}
+    data = json.loads(LOCAL_FILE.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise json.JSONDecodeError("settings.local.json must hold an object", "", 0)
+    return data
+
+
+def _set_aside_bad_file() -> None:
+    """A settings.local.json that can't be read at start-up is moved to settings.local.json.bad (the newest bad copy)
+    and the app starts on the defaults (code review section 7): it used to stop the API, and the Reset button is
+    on the page that then can't load."""
+    bad = LOCAL_FILE.with_name(LOCAL_FILE.name + ".bad")
+    try:
+        os.replace(LOCAL_FILE, bad)
+        _log.error("config/settings.local.json could not be read; it was moved to %s and the defaults are used",
+                   bad.name)
+    except OSError:
+        _log.exception("config/settings.local.json could not be read or moved aside")
+
+
+def _write_local(data: dict[str, Any]) -> None:
+    """Write settings.local.json in one step (a temporary file, then os.replace), so a crash or a reader never
+    sees it half-written."""
+    LOCAL_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temp = LOCAL_FILE.with_name(LOCAL_FILE.name + ".tmp")
+    temp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp, LOCAL_FILE)
+
+
+def prune(patch: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
+    """Overrides minus the keys settings.toml no longer has (renamed or removed) and the values equal to the
+    default (code review section 7): those froze a default, and a renamed key failed every later save."""
+    out: dict[str, Any] = {}
+    for key, value in patch.items():
+        if key not in base:
+            continue
+        if isinstance(value, dict) and isinstance(base[key], dict):
+            inner = prune(value, base[key])
+            if inner:
+                out[key] = inner
+        elif value != base[key]:
+            out[key] = value
+    return out
 
 
 def defaults() -> dict[str, Any]:
@@ -70,7 +118,14 @@ def settings() -> dict[str, Any]:
     with _lock:
         if _cache["stamp"] != stamp:
             try:
-                data = deep_merge(defaults(), overrides())
+                try:
+                    local = overrides()
+                except json.JSONDecodeError:
+                    if _cache["data"] is not None:
+                        raise  # maybe being written right now: keep the last good settings this time
+                    _set_aside_bad_file()
+                    local = {}
+                data = deep_merge(defaults(), local)
             except (OSError, tomllib.TOMLDecodeError, json.JSONDecodeError):
                 # The file is being replaced (git pull, editor save): it can be missing or half-written for a
                 # moment. Keep the last good settings and read again on the next call, so a long training run
@@ -96,11 +151,11 @@ def cfg(path: str, default: Any = KeyError) -> Any:
 
 
 def save_overrides(patch: dict[str, Any]) -> dict[str, Any]:
-    """Merge `patch` into config/settings.local.json (what the Settings page edits)."""
+    """Merge `patch` into config/settings.local.json (what the Settings page edits); overrides equal to the default
+    or no longer in settings.toml are dropped."""
     with _lock:
-        merged = deep_merge(overrides(), patch)
-        LOCAL_FILE.parent.mkdir(parents=True, exist_ok=True)
-        LOCAL_FILE.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
+        merged = prune(deep_merge(overrides(), patch), defaults())
+        _write_local(merged)
         _cache["stamp"] = None
     return merged
 
@@ -112,7 +167,7 @@ def reset_overrides(section: str | None = None) -> None:
         else:
             data = overrides()
             data.pop(section, None)
-            LOCAL_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            _write_local(prune(data, defaults()))
         _cache["stamp"] = None
 
 

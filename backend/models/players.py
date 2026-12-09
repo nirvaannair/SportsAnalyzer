@@ -94,12 +94,12 @@ def _assign_goals(matches: pd.DataFrame, goals: pd.DataFrame) -> dict[int, list[
         own = events[events["kind"] == "own_goal"] if "kind" in events else events.iloc[0:0]
         counts: dict[int, int] = defaultdict(int)
         for e in normal.itertuples(index=False):
-            out[match_id].append((int(e.team_id), float(e.minute if pd.notna(e.minute) else 45)))
+            out[match_id].append((int(e.team_id), float(e.minute if pd.notna(e.minute) else cfg("players.unknown_goal_minute"))))
             counts[int(e.team_id)] += 1
         for e in own.itertuples(index=False):
             short = [t for t, n in need.items() if pd.notna(n) and counts[t] < n]
             team = short[0] if short else int(e.team_id)
-            out[match_id].append((team, float(e.minute if pd.notna(e.minute) else 45)))
+            out[match_id].append((team, float(e.minute if pd.notna(e.minute) else cfg("players.unknown_goal_minute"))))
             counts[team] += 1
     return out
 
@@ -160,7 +160,7 @@ def _lineups_by_match(lineups: pd.DataFrame) -> dict[int, dict[int, list[_Appear
 def match_length(lineup: dict[int, list[_Appearance]], scored: list[tuple[int, float]]) -> float:
     """L = max(90, the last recorded minute): one length for every player of the match (code review M5)."""
     minutes = [a.minute_off for team in lineup.values() for a in team if a.minute_off is not None]
-    return float(max([90.0, *minutes, *(mi for _, mi in scored)]))
+    return float(max([float(cfg("players.match_minutes")), *minutes, *(mi for _, mi in scored)]))
 
 
 def player_features(matches: pd.DataFrame, lineups: pd.DataFrame, goals: pd.DataFrame,
@@ -190,7 +190,7 @@ def player_features(matches: pd.DataFrame, lineups: pd.DataFrame, goals: pd.Data
         return [p for p, _ in sorted(total.items(), key=lambda kv: -kv[1])]
 
     def regulars(team: int) -> list[int]:
-        return ranked(team)[:11]
+        return ranked(team)[:cfg("players.xi_size")]
 
     def impact(player: int) -> float:
         return state[player].impact if player in state else 0.0
@@ -223,7 +223,7 @@ def player_features(matches: pd.DataFrame, lineups: pd.DataFrame, goals: pd.Data
                 continue  # finished match with no lineup data
             regs = regulars(team)
             # Expected XI (what is known before kickoff): the most-used players the news doesn't report out.
-            side_features(feats, f"{side}_", [p for p in ranked(team) if reported.get(p) != "out"][:11], regs)
+            side_features(feats, f"{side}_", [p for p in ranked(team) if reported.get(p) != "out"][:cfg("players.xi_size")], regs)
             actual = [p.player_id for p in (lineup or {}).get(team, []) if p.started]
             if actual:  # the real XI, for the report-only group
                 side_features(feats, f"{side}_lu_", actual, regs)

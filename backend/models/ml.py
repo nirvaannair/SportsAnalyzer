@@ -149,7 +149,7 @@ class XGBMatchModel:
         self.features: list[str] = list(FEATURE_COLUMNS)
 
     def _params(self, objective: str, metric: str, **extra: Any) -> dict[str, Any]:
-        return {**cfg("training.xgb.params"), "objective": objective, "eval_metric": metric, "device": self.device, "seed": 7,
+        return {**cfg("training.xgb.params"), "objective": objective, "eval_metric": metric, "device": self.device, "seed": cfg("training.seed"),
                 **({"num_class": 3} if objective.startswith("multi") else {}), **extra}
 
     def fit(self, train: pd.DataFrame, progress: Progress = _noop, per_league: bool = True,
@@ -414,7 +414,7 @@ class NeuralMatchModel:
         x_val, y_val = self._tensors(val_part)
         optimiser = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=cfg("training.nn.weight_decay"))
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimiser, T_max=epochs)
-        generator = torch.Generator(device="cpu").manual_seed(7)
+        generator = torch.Generator(device="cpu").manual_seed(cfg("training.seed"))
         best, best_state, best_epoch, waited = float("inf"), None, 0, 0
         for epoch in range(1, epochs + 1):
             net.train()
@@ -434,7 +434,7 @@ class NeuralMatchModel:
                 val_loss = float(self._loss(net(x_val), y_val))
             progress({"task": task, "step": epoch, "steps": epochs,
                       "train_loss": total / len(x_fit), "val_loss": val_loss})
-            if val_loss < best - 1e-4:
+            if val_loss < best - cfg("training.nn.min_improvement"):
                 best, best_epoch, waited = val_loss, epoch, 0
                 best_state = {k: v.detach().clone() for k, v in net.state_dict().items()}
             else:
@@ -453,7 +453,7 @@ class NeuralMatchModel:
         x_all, y_all = self._tensors(rows)
         optimiser = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=cfg("training.nn.weight_decay"))
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimiser, T_max=epochs)
-        generator = torch.Generator(device="cpu").manual_seed(7)
+        generator = torch.Generator(device="cpu").manual_seed(cfg("training.seed"))
         for epoch in range(1, keep + 1):
             net.train()
             order = torch.randperm(len(x_all), generator=generator).to(x_all.device)
@@ -479,7 +479,7 @@ class NeuralMatchModel:
         nets are then trained again on every row for the epochs found."""
         import torch
 
-        torch.manual_seed(7)
+        torch.manual_seed(cfg("training.seed"))
         self.pre.fit(time_split(train)[0])
         self.net = _build_net(self.pre.width).to(torch.device(self.device))
         self.epochs["global"] = self._train(self.net, train, cfg("training.nn.learning_rate"),
@@ -493,7 +493,7 @@ class NeuralMatchModel:
                                               cfg("training.nn.tune_patience"), f"{league} · fine-tune", progress)
             self.league_nets[league] = net
         if refit:
-            torch.manual_seed(7)
+            torch.manual_seed(cfg("training.seed"))
             self.pre = _Preprocessor(self.pre.numeric).fit(train)
             self.net = _build_net(self.pre.width).to(torch.device(self.device))
             self._train(self.net, train, cfg("training.nn.learning_rate"), cfg("training.nn.epochs"), 0,
@@ -707,4 +707,5 @@ def walk_forward(feats: pd.DataFrame, family: str, first_test_season: int, progr
 
 def upcoming_rows(feats: pd.DataFrame, as_of: pd.Timestamp) -> pd.DataFrame:
     """Matches still to be played (including last week's with no result yet)."""
-    return feats[(feats["status"] == "scheduled") & (feats["date"] >= as_of - pd.Timedelta(days=7))]
+    return feats[(feats["status"] == "scheduled")
+                 & (feats["date"] >= as_of - pd.Timedelta(days=cfg("training.upcoming_days_back")))]

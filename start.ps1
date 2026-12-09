@@ -28,7 +28,25 @@ function Log($level, $message) {
     } catch { }
 }
 
-function Listening($port) { [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) }
+# A port's listener counts as the app only if its command line (or a parent's, up to 3 levels: uvicorn under its
+# PowerShell window) names this folder (code review section 7): another program on the port is never taken for the
+# app, nor stopped.
+function PortOwners($port) {
+    @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
+}
+function IsOurs($id) {
+    $p = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue
+    for ($i = 0; $p -and $i -le 3; $i++) {
+        if ($p.CommandLine -and $p.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+        $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($p.ParentProcessId)" -ErrorAction SilentlyContinue
+    }
+    $false
+}
+function Listening($port) { [bool](PortOwners $port | Where-Object { IsOurs $_ } | Select-Object -First 1) }
+function Foreign($port) {
+    $other = PortOwners $port | Where-Object { -not (IsOurs $_) } | Select-Object -First 1
+    if ($other) { $name = (Get-Process -Id $other -ErrorAction SilentlyContinue).ProcessName; "$name, pid $other" }
+}
 function EndLog { if ($Unattended) { try { Stop-Transcript | Out-Null } catch {} } }
 function Fail($text) {
     Write-Host "`n  $text" -ForegroundColor Red
@@ -254,6 +272,8 @@ Done "up to date"
 Step "API server"
 if (Listening $apiPort) {
     Done "already running on port $apiPort"
+} elseif ($other = Foreign $apiPort) {
+    Fail "Port $apiPort is used by another program ($other). Close it, or change startup.api_port in config/settings.toml."
 } else {
     $api = "`$host.UI.RawUI.WindowTitle = 'SportsAnalyzer API'; Set-Location '$root'; " + (KeepRunning "& '$venv\uvicorn.exe' backend.api.main:app --port $apiPort" 'The API' -rollback)
     Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-Command', $api -WindowStyle Minimized
@@ -264,6 +284,8 @@ if (Listening $apiPort) {
 Step "Dashboard"
 if (Listening $webPort) {
     Done "already running on port $webPort"
+} elseif ($other = Foreign $webPort) {
+    Fail "Port $webPort is used by another program ($other). Close it, or change startup.dashboard_port in config/settings.toml."
 } else {
     StartDashboard 'Minimized'
     Done "starting (minimised window 'SportsAnalyzer dashboard')"

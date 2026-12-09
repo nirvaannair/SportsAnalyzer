@@ -120,7 +120,6 @@ def stop(run_id: int, message: str = "Stopped from the dashboard") -> bool | Non
 class _Reporter:
     """Collects progress events into a live curve and writes them to the DB at most once a second."""
 
-    MAX_POINTS = 400
 
     def __init__(self, run_id: int, results: dict[str, Any]) -> None:
         self.run_id, self.results = run_id, results
@@ -142,7 +141,7 @@ class _Reporter:
             self.state["curve"] = []
         curve = self.state["curve"]
         curve.append([event["step"], round(event["train_loss"], 5), round(event["val_loss"], 5)])
-        if len(curve) > self.MAX_POINTS:
+        if len(curve) > cfg("training.progress_max_points"):
             del curve[1::2]  # thin out, keeping the shape
         self.state.update({k: v for k, v in event.items() if k not in ("train_loss", "val_loss")})
         self.state["train_loss"], self.state["val_loss"] = event["train_loss"], event["val_loss"]
@@ -166,7 +165,7 @@ class _Reporter:
 
     def _write(self, force: bool = False) -> None:
         now = time.monotonic()
-        if force or now - self.last_write >= 1.0:
+        if force or now - self.last_write >= cfg("training.progress_write_seconds"):
             _set(self.run_id, progress=self.state, results=self.results)
             self.last_write = now
 

@@ -20,7 +20,7 @@ from backend import patterns
 from backend.core.runs import show_dead
 from backend.core.settings import cfg
 from backend.database.engine import AsyncSessionFactory
-from backend.database.models import AppSetting, Pattern, PatternFinding, PatternRun
+from backend.database.models import AppSetting, Pattern, PatternRun
 from backend.scraping.run import pid_alive
 
 router = APIRouter(prefix="/api/patterns")
@@ -71,20 +71,6 @@ async def overview() -> dict[str, Any]:
                  "matches": len(live_matches),
                  "with_patterns": sum(bool(m.get("patterns")) for m in live_matches.values())},
     }
-
-
-@router.get("/{pattern_id}")
-async def pattern(pattern_id: int) -> dict[str, Any]:
-    async with AsyncSessionFactory() as session:
-        row = await session.get(Pattern, pattern_id)
-        if row is None:
-            raise HTTPException(404, "No such pattern")
-        history = (await session.execute(
-            select(PatternFinding, PatternRun.finished_at).join(PatternRun, PatternRun.id == PatternFinding.run_id)
-            .where(PatternFinding.pattern_id == pattern_id).order_by(PatternFinding.run_id))).all()
-    return {**_pattern(row), "history": [
-        {"run_id": f.run_id, "at": at, "confirmed": f.confirmed, "discovery": f.discovery,
-         "confirmation": f.confirmation, "weight": f.weight} for f, at in history]}
 
 
 @router.post("/runs")

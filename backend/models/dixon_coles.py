@@ -65,7 +65,7 @@ class DixonColesModel:
             & (matches["date"] < as_of)
             & (matches["date"] >= as_of - pd.Timedelta(days=p.window_days))
         ].dropna(subset=["home_goals", "away_goals"])
-        if len(train) < 50:
+        if len(train) < cfg("dixon_coles.min_train_rows"):
             raise ValueError(f"Not enough matches to fit ({len(train)})")
 
         team_ids = pd.unique(pd.concat([train["home_id"], train["away_id"]]))
@@ -88,7 +88,7 @@ class DixonColesModel:
         weight = np.exp(-np.log(2) * age_days / p.half_life_days)
         w = np.concatenate([weight, weight])
 
-        glm = PoissonRegressor(alpha=p.l2, max_iter=300)
+        glm = PoissonRegressor(alpha=p.l2, max_iter=cfg("dixon_coles.max_iter"))
         glm.fit(X, y, sample_weight=w / w.mean())
         coef = glm.coef_
         self.attack = coef[:n_teams] - coef[:n_teams].mean()
@@ -108,7 +108,7 @@ class DixonColesModel:
                 return 1e12
             return -float(np.sum(weight * np.log(tau)))
 
-        self.rho = float(minimize_scalar(neg_ll, bounds=(-0.2, 0.2), method="bounded").x)
+        self.rho = float(minimize_scalar(neg_ll, bounds=(-cfg("dixon_coles.rho_bound"), cfg("dixon_coles.rho_bound")), method="bounded").x)
 
         # Remember each team's most recent tier, to place unknown teams sensibly.
         latest = pd.concat([
@@ -125,7 +125,8 @@ class DixonColesModel:
         # Unknown team (e.g. promoted from outside our data): assume a weak team of that tier.
         same_tier = [self.teams[t] for t, tt in self.team_tier.items() if tt == tier and t in self.teams]
         pool = same_tier or list(self.teams.values())
-        return float(np.percentile(self.attack[pool], 20)), float(np.percentile(self.defence[pool], 20))
+        q = cfg("dixon_coles.unknown_team_percentile")
+        return float(np.percentile(self.attack[pool], q)), float(np.percentile(self.defence[pool], q))
 
     def expected_goals(self, home: int, away: int, tier: int) -> tuple[float, float]:
         ah, dh = self._strength(home, tier)
