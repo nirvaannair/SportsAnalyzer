@@ -24,7 +24,6 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pandas as pd
 from sqlalchemy import select, update
 
@@ -190,44 +189,71 @@ def market_loglosses(preds: pd.DataFrame, data: pd.DataFrame) -> dict[str, float
     return out
 
 
-def select_feature_groups(all_feats: pd.DataFrame, report: Any,
-                          proposed: set[str] | None = None) -> tuple[dict[str, bool], dict[str, Any]]:
-    """Quick XGBoost backtest on the latest seasons with and without each extra input group;
-    keep the groups that lower held-out log loss by at least training.auto_select_min_gain, averaged over
-    the markets in training.auto_select_markets (each market's log loss is reported too).
+async def previous_selection(session: Any, run_id: int) -> dict[str, Any] | None:
+    """The input-group selection of the newest finished run before this one (model review ML 3: two runs must agree
+    before a group is switched)."""
+    rows = (await session.execute(select(TrainingRun.results).where(
+        TrainingRun.id < run_id, TrainingRun.status == "finished").order_by(TrainingRun.id.desc()).limit(5))).scalars()
+    return next(((r or {}).get("feature_selection") for r in rows if (r or {}).get("feature_selection")), None)
+
+
+def select_feature_groups(all_feats: pd.DataFrame, report: Any, proposed: set[str] | None = None,
+                          previous: dict[str, Any] | None = None) -> tuple[dict[str, bool], dict[str, Any]]:
+    """Quick XGBoost backtest on the latest seasons with and without each extra input group, each run with
+    training.auto_select_seeds random seeds and averaged per match. A group helps when its gain (mean over the
+    markets in training.auto_select_markets) is at least training.auto_select_min_gain AND the interval of the
+    per-match gain lies above zero (model review ML 3: the seed alone moved scores by as much as the bar). The live
+    inputs change only when this run's answer for a group matches the previous run's (`previous`, its
+    feature_selection); a group whose data stopped arriving is dropped at once.
 
     Groups listed in patterns.proposal_groups are candidates from the pattern finder: they are only
     tested when a confirmed pattern currently points to them (`proposed`, backend/patterns.py).
     Groups with report_only in settings are tested and reported but never kept (their data isn't there
     yet when live predictions are made, e.g. announced lineups)."""
     from backend.models.features import FEATURE_GROUPS, apply_feature_groups
-    from backend.models.ml import training_rows, walk_forward
+    from backend.models.ml import seed_offset, training_rows, walk_forward
+    from backend.models.uncertainty import market_match_losses, paired
 
     seasons = sorted(training_rows(all_feats)["season"].unique())
     # Pick on seasons before the latest auto_select_holdout_seasons, so the back-test, pattern confirmation and the
     # corrector's test on those seasons aren't scored on the seasons the groups were chosen on (code review M4).
     holdout = int(cfg("training.auto_select_holdout_seasons"))
-    usable = seasons[:-holdout] if len(seasons) > holdout + 1 else seasons
+    usable = seasons[:len(seasons) - holdout] if holdout and len(seasons) > holdout + 1 else seasons  # 0: none
     holdout_from = int(seasons[-holdout]) if usable is not seasons else None
     pick = int(cfg("training.auto_select_seasons"))
     first = int(usable[-pick]) if len(usable) > pick else int(usable[0])
     selection_feats = all_feats if holdout_from is None else all_feats[all_feats["season"] < holdout_from]
     markets = list(cfg("training.auto_select_markets"))
 
-    def score(groups: dict[str, bool], label: str) -> dict[str, float]:
-        report.stage("selection", "selection", f"Testing which data helps: {label}")
+    seeds = max(1, int(cfg("training.auto_select_seeds")))
+    all_markets = ["1x2", "ou25", "btts"]
+
+    def score(groups: dict[str, bool], label: str) -> pd.DataFrame:
+        """Per match: each market's log loss and the decisive `loss`, averaged over the seeds."""
         data = apply_feature_groups(selection_feats, groups)
-        preds, _ = walk_forward(data, "xgb", first, report, per_league=False)
-        return market_loglosses(preds["global"], data)
+        frames = []
+        for k in range(seeds):
+            report.stage("selection", "selection", f"Testing which data helps: {label}"
+                         + (f" (seed {k + 1} of {seeds})" if seeds > 1 else ""))
+            with seed_offset(k):
+                preds, _ = walk_forward(data, "xgb", first, report, per_league=False)
+            frames.append(market_match_losses(preds["global"], data, all_markets))
+        out = pd.concat(frames).groupby("match_id", as_index=False).mean()
+        out["loss"] = out[[m for m in markets if m in out]].mean(axis=1)
+        return out
 
-    def decisive(losses: dict[str, float]) -> float:
-        return float(np.mean([losses[m] for m in markets if m in losses]))
+    def means(frame: pd.DataFrame) -> dict[str, float]:
+        return {m: float(frame[m].mean()) for m in all_markets if m in frame}
 
-    base = score({}, "without extra groups")
-    baseline = decisive(base)
+    def decisive(frame: pd.DataFrame) -> float:
+        return float(frame["loss"].mean())
+
+    base_frame = score({}, "without extra groups")
+    base, baseline = means(base_frame), decisive(base_frame)
+    before = (previous or {}).get("groups") or {}
     tested = {"baseline": round(baseline, 5), "first_season": first, "holdout_from": holdout_from, "groups": {},
               "markets": markets, "baseline_markets": {m: round(v, 5) for m, v in base.items()},
-              "min_coverage": cfg("training.auto_select_min_coverage")}
+              "min_coverage": cfg("training.auto_select_min_coverage"), "seeds": seeds}
     chosen = {}
     group_settings = cfg("training.feature_groups")
     for group in FEATURE_GROUPS:
@@ -256,14 +282,26 @@ def select_feature_groups(all_feats: pd.DataFrame, report: Any,
                                        + " or ".join({"upcoming": "upcoming matches", "recent": "recent matches"}[k]
                                                      for k in low)}
             continue
-        losses = score({group: True}, f"with {group}")
-        with_group = decisive(losses)
+        frame = score({group: True}, f"with {group}")
+        losses, with_group = means(frame), decisive(frame)
         gain = baseline - with_group
-        chosen[group] = gain >= cfg("training.auto_select_min_gain") and not report_only
-        why = ("helped, but only tested: its data isn't there before live predictions" if report_only and gain
-               >= cfg("training.auto_select_min_gain") else "helped" if chosen[group] else "did not help")
+        gain_interval = paired(frame, base_frame)  # base - with, per match: above zero = the group helps
+        helps = bool(gain >= cfg("training.auto_select_min_gain") and gain_interval["clear"] and gain_interval["mean"] > 0)
+        earlier = before.get(group) or {}
+        if report_only:
+            chosen[group] = False
+            why = "helped, but only tested: its data isn't there before live predictions" if helps else "did not help"
+        elif "verdict" not in earlier or earlier["verdict"] == helps:
+            chosen[group] = helps
+            why = "helped (clear of chance)" if helps else (
+                "did not help" if gain < cfg("training.auto_select_min_gain") else "its gain can't be told from chance")
+        else:  # the answer changed since the previous run: keep the live inputs until the next run agrees
+            chosen[group] = bool(earlier.get("kept"))
+            why = (f"{'helped' if helps else 'did not help'} this time, the previous run said the opposite: "
+                   f"{'kept' if chosen[group] else 'left out'} until the next run agrees")
         tested["groups"][group] = {
-            "logloss": round(with_group, 5), "gain": round(gain, 5), "kept": chosen[group],
+            "logloss": round(with_group, 5), "gain": round(gain, 5), "gain_interval": gain_interval,
+            "verdict": helps, "kept": chosen[group],
             "coverage": round(share, 4), "live_coverage": live, "why": why, "report_only": report_only,
             "markets": {m: {"logloss": round(v, 5), "gain": round(base[m] - v, 5)} for m, v in losses.items()}}
     report.finish_model()
@@ -373,13 +411,14 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
         from backend.models.extra_inputs import load_extra_inputs
 
         extra_inputs = await load_extra_inputs(session)
+        previous = await previous_selection(session, run_id)
     all_feats = build_features(matches, lineups, goal_events, news, team_stats, injuries, news_players, europe,
                                extra_inputs)
     if auto_select:
         from backend.patterns import proposed_groups
 
         proposed = await proposed_groups()
-        feature_groups, results["feature_selection"] = select_feature_groups(all_feats, report, proposed)
+        feature_groups, results["feature_selection"] = select_feature_groups(all_feats, report, proposed, previous)
         results["feature_selection"]["proposed"] = sorted(proposed)
         _set(run_id, args={"first_test_season": first_test_season, "feature_groups": feature_groups,
                            "auto_select": True})

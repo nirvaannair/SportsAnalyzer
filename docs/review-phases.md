@@ -36,9 +36,28 @@ those against the model review's own wording, then follows its "Recommended orde
 |---|---|---|---|
 | 9 | Check what Part A already fixed; add the missing tests | ML 1, 4, 8, 10, 15 (as fixed in Part A); ML 11 | **Done** (2026-12-09) |
 | 10 | The pick correction is used only when it wins out of sample | ML 2 (time-ordered check, fitted on the back-test's value picks), ML 12 | **Done** (2026-12-09) |
-| 11 | Uncertainty on every model comparison, used in decisions | ML 9 (stored per-match losses, intervals on the Models page), ML 3, ML 5, ML 7 | To do |
+| 11 | Uncertainty on every model comparison, used in decisions | ML 9 (stored per-match losses, intervals on the Models page), ML 3, ML 5, ML 7 | **Done** (2026-12-09) |
 | 12 | Ensemble and neural net | ML 6, ML 7 (ensemble from the global variants) | To do |
 | 13 | Smaller items | ML 13, ML 14, ML 16, the review's "smaller notes" | To do |
+
+## Phase 11: uncertainty on every model comparison, used in decisions (done 2026-12-09)
+
+Tests: `tests/test_review_phase11.py`. No migration. ML 3 and ML 7 take effect at the next training run; ML 5 at
+the next forward-test cycle.
+
+All intervals are mean +- `evaluation.interval_z` (1.96) x standard error of paired per-match differences, on the
+matches both sides predicted (`backend/models/uncertainty.py`). A difference whose interval includes zero is grey on
+the pages and decides nothing.
+
+| Finding | What changed | Where |
+|---|---|---|
+| **ML 9** no uncertainty shown | The Models page has a new card, "Is the difference real?". It shows every model against the betting model on the same matches, per market (1X2, O/U 2.5, BTTS), as the log-loss difference with its interval, coloured only when clear. It is computed from the stored back-test predictions and the results (nothing new stored), and kept until a back-test changes. On the real back-tests (2026-12-09), every model is clearly behind the ensemble on 1X2, e.g. XGBoost global +0.0008 [0.0000, 0.0016]. The Training page shows each input group's gain with its interval, and the Forward test page the temperature's. | `backend/evaluation/comparison.py`, `GET /api/models/compare`; `Models.tsx`, `Training.tsx`, `ForwardTest.tsx` |
+| **ML 3** input groups switched on differences too small to trust | Each selection back-test runs with `training.auto_select_seeds` (2) random seeds, averaged per match. A group helps only when its gain is at least `auto_select_min_gain` **and** the interval of its per-match gain lies above zero. The live inputs change only when two runs in a row agree: when this run's answer differs from the previous finished run's, the group keeps its previous state and the reason says so. A group whose data stopped arriving or is too sparse is still dropped at once. The selection seasons already exclude the reported ones (code review M4). Fixed on the way: `auto_select_holdout_seasons = 0` emptied the season list. | `select_feature_groups`, `previous_selection` in `backend/training.py`; `seed_offset`, `run_seed` in `backend/models/ml.py` |
+| **ML 5** the temperature was about to switch on without enough evidence | The fitted T is pulled towards 1 with weight n / (n + `forward.temperature_prior_matches`) (500), and is used only when, besides enough matches and a lower held-out log loss, its bootstrap interval (`forward.temperature_bootstrap` resamples) excludes 1. On the real forward test (213 matches) every model's interval includes 1 (ensemble: fitted 1.11, [0.79, 1.80]), so none is on. The old rule would have switched the ensemble on now. | `judge_temperature`, `temperature_interval` in `backend/forward.py` |
+| **ML 7** per-league models switched on 0.0002 | A league gets its own model only when the paired interval of (global - league) per match lies above zero, after `league_switch_min_rows`. It is judged on the mean log loss of every market the choice applies to (`training.league_switch_markets`: 1X2, O/U, BTTS), not 1X2 alone. The Training page's league table carries the interval. | `LeagueChooser`, `walk_forward` in `backend/models/ml.py` |
+
+Not done here: building the ensemble from the global variants (ML 7's second half) is phase 12, with the neural net.
+Simulated-bet returns on the Models page still show no interval; they come from aggregates stored with each back-test.
 
 ## Phase 10: the pick correction is used only when it wins out of sample (done 2026-12-09)
 

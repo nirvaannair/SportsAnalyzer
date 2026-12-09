@@ -18,6 +18,8 @@ function correctionText(c: NonNullable<ForwardModel['correction']>, minMatches: 
     ? `too timid: its favourites won more often than it said, so its chances will be made ${change}% bolder`
     : c.temperature > 1 ? `over-confident, so its chances will be softened by ${change}%` : 'about right'
   if (c.active) return `Was ${what.replace('will be', 'are')} (in use).`
+  if (c.n >= minMatches && c.interval && c.interval[0] <= 1 && c.interval[1] >= 1)
+    return `Too few matches to tell: the dial could be anywhere from ${c.interval[0].toFixed(2)} to ${c.interval[1].toFixed(2)}, which includes 1 (no change), so it is off.`
   if (c.n >= minMatches) return `The correction didn't lower the log loss on the newest matches, so it is off.`
   return `Looks ${what} once ${minMatches} matches are settled (${c.n} so far).`
 }
@@ -162,7 +164,8 @@ export default function ForwardTest() {
                     {current.correction ? (
                       <>{correctionText(current.correction, minMatches)} Fitted on the older settled matches; on the newest{' '}
                         {current.correction.n_test ?? 0}, which it never saw, its log loss goes from {num(current.correction.logloss_before)} to{' '}
-                        {num(current.correction.logloss_after)} (dial value {current.correction.temperature.toFixed(2)}; 1 = no change).</>
+                        {num(current.correction.logloss_after)} (dial value {current.correction.temperature.toFixed(2)}; 1 = no change
+                        {current.correction.interval && <>; fitted {current.correction.fitted?.toFixed(2)}, 95% range {current.correction.interval[0].toFixed(2)}–{current.correction.interval[1].toFixed(2)}, pulled towards 1 while matches are few</>}).</>
                     ) : 'The correction is fitted once matches are settled.'}
                   </div>
                 </div>

@@ -1580,6 +1580,9 @@ refit_on_all_rows = true
 min_train_rows = 500            # a season fold needs at least this many earlier matches
 min_league_rows = 1000          # leagues with fewer training matches use only the global model
 league_switch_min_rows = 200    # "auto" only switches a league to its own model after this many scored matches
+# ...and only when the interval of the paired difference (global - league, per match, mean log loss of these markets)
+# lies above zero (model review ML 7: differences of 0.0002 switched leagues; the choice applies to every market).
+league_switch_markets = ["1x2", "ou25", "btts"]
 # Use every data source, but keep only what helps: before each run, each extra input group is tested
 # (quick XGBoost backtest on the latest seasons, with and without it) and kept if log loss drops.
 auto_select = true
@@ -1588,6 +1591,9 @@ auto_select_seasons = 3         # seasons used for the quick test
 # the corrector's test: patterns.eval_seasons) aren't scored on the seasons the groups were picked on (code review M4).
 auto_select_holdout_seasons = 3
 auto_select_min_gain = 0.0003   # log-loss improvement a group must bring to be kept (mean over auto_select_markets)
+# Model review ML 3: ...and the interval of its per-match gain must lie above zero, averaged over this many random
+# seeds; a group's kept/left-out state changes only when two runs in a row give the same answer.
+auto_select_seeds = 2
 auto_select_markets = ["1x2", "ou25", "btts"]  # markets whose held-out log loss decides (the strategies bet all three)
 auto_select_min_coverage = 0.2  # share of the tested matches that must have the group's data; below it
                                 # the group is left out untested (a gain on mostly blank data is chance)
@@ -1823,6 +1829,10 @@ min_name_overlap = 0.5          # a club name that isn't an exact known name mus
 # Evaluation, strategies, Stake matching
 # ---------------------------------------------------------------------------------------------
 [evaluation]
+# Model review ML 9: every comparison of two models (or a model with and without an input) has an interval
+# mean +- interval_z x standard error of the paired per-match differences; a difference whose interval includes
+# zero can't be told from chance and is shown greyed out.
+interval_z = 1.96
 backtest_price_source = "fdcuk"  # backtests and the edge reality check use only football-data.co.uk prices
 edge_thresholds = [0.03, 0.05, 0.10]
 calibration_bins = 10
@@ -2476,6 +2486,10 @@ value_min_edge = 0.05           # a "value" mock bet needs p × price − 1 at l
 calibration_min_matches = 200   # settled matches before a model's learned correction is used
 calibration_test_share = 0.3    # newest share of them the correction is tested on (fitted on the rest; used only if it helps there)
 temperature_bounds = [0.6, 1.8] # how far the correction may soften (>1) or sharpen (<1) a model
+# Model review ML 5: the fitted temperature is pulled towards 1 with weight n / (n + temperature_prior_matches), and is
+# used only when its bootstrap interval (temperature_bootstrap resamples) excludes 1.
+temperature_prior_matches = 500
+temperature_bootstrap = 100
 rolling_window = 100            # matches in the rolling accuracy line on the Forward test page
 min_bets_for_roi = 200          # below this many priced mock bets the page marks an ROI as too early to trust
 insert_batch = 2000             # mock bets written per database statement

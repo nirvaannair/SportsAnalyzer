@@ -63,6 +63,15 @@ async def models() -> list[dict[str, Any]]:
     ]
 
 
+@router.get("/models/compare")
+async def models_compare() -> dict[str, Any]:
+    """Every model against the betting model on the same matches, per market, with intervals (model review ML 9)."""
+    from backend.evaluation.comparison import model_comparison
+
+    async with AsyncSessionFactory() as session:
+        return await model_comparison(session)
+
+
 @router.get("/summary")
 async def summary() -> dict[str, Any]:
     async with AsyncSessionFactory() as session:

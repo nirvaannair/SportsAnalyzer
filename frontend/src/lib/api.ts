@@ -71,6 +71,13 @@ export type ModelSummary = {
   }
 }
 
+export type Interval = { n: number; mean: number | null; low: number | null; high: number | null; clear: boolean }
+export type ModelComparison = {
+  reference: string
+  markets: string[]
+  models: Record<string, Record<string, Interval & { model: number; reference: number }>>
+}
+
 export type Candidate = { team_id: number; name: string; fixture_score: number | null; name_score: number }
 export type PendingMapping = {
   id: number
@@ -411,7 +418,8 @@ export type ForwardModel = {
   rules: Record<string, ForwardRule>
   rolling: { t: string; logloss: number; accuracy: number }[]
   calibration: { bucket: string; predicted: number; observed: number; count: number }[]
-  correction: { temperature: number; n: number; n_test?: number; logloss_before: number | null; logloss_after: number | null; active: boolean } | null
+  correction: { temperature: number; n: number; n_test?: number; logloss_before: number | null; logloss_after: number | null; active: boolean
+    fitted?: number; interval?: [number, number] } | null
   logloss_market_matches: number | null
 }
 export type ForwardPredictionRow = {
@@ -422,7 +430,10 @@ export type ForwardPredictionRow = {
 }
 
 export type TrainingScore = { n: number; logloss_1x2: number; accuracy_1x2: number; ou25_logloss?: number | null; btts_logloss?: number | null }
-export type TrainingLeague = { choice: 'global' | 'league'; global: number | null; league: number | null; n: number }
+export type TrainingLeague = {
+  choice: 'global' | 'league'; global: number | null; league: number | null; n: number
+  difference?: Interval | null  // global - league per match (model review ML 7): the league model only when clearly > 0
+}
 export type TrainingRun = {
   id: number
   models: string[]
@@ -444,6 +455,7 @@ export type TrainingRun = {
     ml_ensemble?: { variants: Record<string, TrainingScore> }
     feature_selection?: { baseline: number; first_season: number; holdout_from?: number | null; min_coverage?: number; markets?: string[]; baseline_markets?: Record<string, number>
       groups: Record<string, { logloss: number | null; gain: number | null; kept: boolean; coverage?: number; why?: string; report_only?: boolean
+        gain_interval?: Interval; verdict?: boolean
         markets?: Record<string, { logloss: number; gain: number }> }> }
   } & Record<string, {
     variants?: Record<string, TrainingScore>
@@ -719,6 +731,7 @@ export const api = {
       `/api/matches?league=${league}&season=${season}&limit=${limit}&offset=${offset}`,
     ),
   models: () => request<ModelSummary[]>('/api/models'),
+  modelsCompare: () => request<ModelComparison>('/api/models/compare'),
   scraperRuns: () => request<ScrapeRun[]>('/api/scraper/runs'),
   scraperTotals: () => request<ScraperTotals>('/api/scraper/totals'),
   scraperItems: (runId: number | null, type: string, limit = 50) =>

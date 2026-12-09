@@ -3,7 +3,7 @@ import { Brain, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import { Guide, type GuideItem } from '../components/Guide'
 import { Badge, Card, CardHeader, EmptyState, PageHeader } from '../components/ui'
-import { api, type ModelSummary } from '../lib/api'
+import { api, type Interval, type ModelComparison, type ModelSummary } from '../lib/api'
 import { MODEL_ABOUT, MODEL_LABEL } from '../lib/models'
 import { setting } from '../lib/settings'
 
@@ -130,8 +130,60 @@ function ModelsGuide({ list, current }: { list: ModelSummary[]; current?: ModelS
   return <Guide items={items} />
 }
 
+const signed = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(4)}`
+const MARKET_LABEL: Record<string, string> = { '1x2': '1X2', ou25: 'O/U 2.5', btts: 'BTTS' }
+
+/** A difference with its interval; greyed out when the interval includes zero (can't be told from chance). */
+function Diff({ d }: { d?: Interval }) {
+  if (!d || d.mean === null) return <span className="text-zinc-400">—</span>
+  const tone = !d.clear ? 'text-zinc-400 dark:text-zinc-500'
+    : d.mean > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'
+  return (
+    <span className={`tabular whitespace-nowrap ${tone}`} title={d.clear ? 'Clear of chance' : "The interval includes zero: can't be told from chance"}>
+      {signed(d.mean)}
+      {d.low !== null && d.high !== null && <span className="ml-1 text-xs">[{signed(d.low)}, {signed(d.high)}]</span>}
+    </span>
+  )
+}
+
+function ComparisonCard({ data }: { data: ModelComparison }) {
+  const rows = Object.entries(data.models)
+  if (!rows.length) return null
+  return (
+    <Card className="mt-6">
+      <CardHeader title={`Is the difference real? Every model against ${LABEL[data.reference] ?? data.reference}`}
+                  aside={<span className="text-xs text-zinc-500">Log loss difference on the same matches, 95% interval</span>} />
+      <p className="px-5 pt-3 text-xs text-zinc-500 dark:text-zinc-400">
+        Positive (red) = worse than {LABEL[data.reference] ?? data.reference}, negative (green) = better. Grey: the interval includes
+        zero, so the difference can't be told from chance and shouldn't decide anything.
+      </p>
+      <div className="overflow-x-auto">
+        <table className="mt-2 w-full text-sm">
+          <thead>
+            <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
+              <th className="px-5 py-2 font-medium">Model</th>
+              <th className="px-3 py-2 text-right font-medium">Matches</th>
+              {data.markets.map((m) => <th key={m} className="px-3 py-2 text-right font-medium">{MARKET_LABEL[m] ?? m}</th>)}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+            {rows.map(([model, markets]) => (
+              <tr key={model}>
+                <td className="px-5 py-2">{LABEL[model] ?? model}</td>
+                <td className="tabular px-3 py-2 text-right">{(markets['1x2']?.n ?? 0).toLocaleString('en-IN')}</td>
+                {data.markets.map((m) => <td key={m} className="px-3 py-2 text-right"><Diff d={markets[m]} /></td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  )
+}
+
 export default function Models() {
   const models = useQuery({ queryKey: ['models'], queryFn: api.models })
+  const comparison = useQuery({ queryKey: ['models-compare'], queryFn: api.modelsCompare })
   const strategies = useQuery({ queryKey: ['strategies'], queryFn: api.strategies })
   const list = models.data ?? []
   const betting = (model: string) => (strategies.data ?? []).filter((s) => s.enabled && s.model === model).map((s) => s.name)
@@ -199,6 +251,8 @@ export default function Models() {
           </table>
         </div>
       </Card>
+
+      {comparison.data && <ComparisonCard data={comparison.data} />}
 
       {current && (
         <>

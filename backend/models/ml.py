@@ -23,7 +23,9 @@ from __future__ import annotations
 import copy
 import json
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +34,24 @@ import pandas as pd
 
 from backend.core.settings import cfg
 from backend.models.features import FEATURE_COLUMNS, LEAGUE_CODES, assert_features_odds_free
+from backend.models.uncertainty import interval, market_match_losses
+
+# Added to training.seed by `seed_offset` (model review ML 3: input groups are judged over several seeds, since the
+# seed alone moved the score by as much as the bar for keeping a group).
+_offset_var: ContextVar[int] = ContextVar("seed_offset", default=0)
+
+
+def run_seed() -> int:
+    return int(cfg("training.seed")) + _offset_var.get()
+
+
+@contextmanager
+def seed_offset(offset: int) -> Iterator[None]:
+    token = _offset_var.set(offset)
+    try:
+        yield
+    finally:
+        _offset_var.reset(token)
 
 Progress = Callable[[dict[str, Any]], None]
 ML_MODELS = ("xgb", "nn")
@@ -149,7 +169,7 @@ class XGBMatchModel:
         self.features: list[str] = list(FEATURE_COLUMNS)
 
     def _params(self, objective: str, metric: str, **extra: Any) -> dict[str, Any]:
-        return {**cfg("training.xgb.params"), "objective": objective, "eval_metric": metric, "device": self.device, "seed": cfg("training.seed"),
+        return {**cfg("training.xgb.params"), "objective": objective, "eval_metric": metric, "device": self.device, "seed": run_seed(),
                 **({"num_class": 3} if objective.startswith("multi") else {}), **extra}
 
     def fit(self, train: pd.DataFrame, progress: Progress = _noop, per_league: bool = True,
@@ -414,7 +434,7 @@ class NeuralMatchModel:
         x_val, y_val = self._tensors(val_part)
         optimiser = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=cfg("training.nn.weight_decay"))
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimiser, T_max=epochs)
-        generator = torch.Generator(device="cpu").manual_seed(cfg("training.seed"))
+        generator = torch.Generator(device="cpu").manual_seed(run_seed())
         best, best_state, best_epoch, waited = float("inf"), None, 0, 0
         for epoch in range(1, epochs + 1):
             net.train()
@@ -453,7 +473,7 @@ class NeuralMatchModel:
         x_all, y_all = self._tensors(rows)
         optimiser = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=cfg("training.nn.weight_decay"))
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimiser, T_max=epochs)
-        generator = torch.Generator(device="cpu").manual_seed(cfg("training.seed"))
+        generator = torch.Generator(device="cpu").manual_seed(run_seed())
         for epoch in range(1, keep + 1):
             net.train()
             order = torch.randperm(len(x_all), generator=generator).to(x_all.device)
@@ -479,7 +499,7 @@ class NeuralMatchModel:
         nets are then trained again on every row for the epochs found."""
         import torch
 
-        torch.manual_seed(cfg("training.seed"))
+        torch.manual_seed(run_seed())
         self.pre.fit(time_split(train)[0])
         self.net = _build_net(self.pre.width).to(torch.device(self.device))
         self.epochs["global"] = self._train(self.net, train, cfg("training.nn.learning_rate"),
@@ -493,7 +513,7 @@ class NeuralMatchModel:
                                               cfg("training.nn.tune_patience"), f"{league} · fine-tune", progress)
             self.league_nets[league] = net
         if refit:
-            torch.manual_seed(cfg("training.seed"))
+            torch.manual_seed(run_seed())
             self.pre = _Preprocessor(self.pre.numeric).fit(train)
             self.net = _build_net(self.pre.width).to(torch.device(self.device))
             self._train(self.net, train, cfg("training.nn.learning_rate"), cfg("training.nn.epochs"), 0,
@@ -599,36 +619,49 @@ def logloss_1x2(preds: pd.DataFrame, outcomes: pd.Series) -> np.ndarray:
 
 
 class LeagueChooser:
-    """Keeps a running per-league score of each variant and picks the better one.
+    """Keeps each variant's per-match losses per league and picks the league's own model only when it is clearly
+    better (model review ML 7): the interval of the paired difference (global - league, same matches) must lie
+    above zero, after training.league_switch_min_rows matches. Differences of 0.0002 used to switch a league.
 
-    Fed fold by fold in season order, so the pick for season S only uses seasons before S.
+    Both variants are fed the same matches in the same order. Fed fold by fold in season order, so the pick for
+    season S only uses seasons before S.
     """
 
     def __init__(self) -> None:
-        self.totals: dict[tuple[str, str], list[float]] = {}  # (league, variant) -> [sum loss, n]
+        self.losses: dict[tuple[str, str], list[np.ndarray]] = {}  # (league, variant) -> per-match losses
+
+    def _pair(self, league: str) -> np.ndarray | None:
+        g, lg = self.losses.get((league, "global")), self.losses.get((league, "league"))
+        if not g or not lg:
+            return None
+        g_all, lg_all = np.concatenate(g), np.concatenate(lg)
+        return g_all - lg_all if len(g_all) == len(lg_all) else None
+
+    def difference(self, league: str) -> dict[str, Any] | None:
+        diff = self._pair(league)
+        return None if diff is None else interval(diff)
 
     def choice(self, league: str) -> str:
-        g, lg = self.totals.get((league, "global")), self.totals.get((league, "league"))
-        if not g or not lg or lg[1] < cfg("training.league_switch_min_rows"):
+        diff = self.difference(league)
+        if not diff or diff["n"] < cfg("training.league_switch_min_rows"):
             return "global"
-        return "league" if lg[0] / lg[1] < g[0] / g[1] else "global"
+        return "league" if diff["clear"] and diff["mean"] > 0 else "global"
 
     def update(self, league: str, variant: str, losses: np.ndarray) -> None:
-        total = self.totals.setdefault((league, variant), [0.0, 0])
-        total[0] += float(losses.sum())
-        total[1] += len(losses)
+        self.losses.setdefault((league, variant), []).append(np.asarray(losses, dtype=float))
 
     def all_choices(self) -> dict[str, str]:
-        return {league: self.choice(league) for league in sorted({lg for lg, _ in self.totals})}
+        return {league: self.choice(league) for league in sorted({lg for lg, _ in self.losses})}
 
     def summary(self) -> dict[str, dict[str, Any]]:
         out = {}
-        for league in sorted({lg for lg, _ in self.totals}):
-            row = {"choice": self.choice(league)}
+        for league in sorted({lg for lg, _ in self.losses}):
+            row: dict[str, Any] = {"choice": self.choice(league), "difference": self.difference(league)}
             for variant in ("global", "league"):
-                t = self.totals.get((league, variant))
-                row[variant] = round(t[0] / t[1], 5) if t and t[1] else None
-                row["n"] = t[1] if t else 0
+                parts = self.losses.get((league, variant))
+                values = np.concatenate(parts) if parts else np.array([])
+                row[variant] = round(float(values.mean()), 5) if len(values) else None
+                row["n"] = int(len(values))
             out[league] = row
         return out
 
@@ -692,13 +725,15 @@ def walk_forward(feats: pd.DataFrame, family: str, first_test_season: int, progr
                  "league": model.predict(test, "league") if per_league else model.predict(test, "global")}
         choice = {lg: chooser.choice(lg) for lg in test["league"].unique()}  # from earlier seasons only
         preds["auto"] = compose_auto(preds, test, choice)
-        outcomes = test.set_index("match_id")["y_1x2"]
-        league_of = test.set_index("match_id")["league"]
-        for variant in ("global", "league"):
-            p = preds[variant]
-            losses = logloss_1x2(p, outcomes.loc[p["match_id"]])
-            for league, mask in p.groupby(league_of.loc[p["match_id"]].to_numpy()).groups.items():
-                chooser.update(str(league), variant, losses[np.asarray(mask)])
+        # Judged on the markets the strategies bet (training.league_switch_markets), since the choice applies to all
+        # of them (model review ML 7: it was judged on 1X2 alone), on the same matches for both variants.
+        markets = cfg("training.league_switch_markets")
+        both = market_match_losses(preds["global"], test, markets)[["match_id", "loss"]].merge(
+            market_match_losses(preds["league"], test, markets)[["match_id", "loss"]], on="match_id",
+            suffixes=("_global", "_league")).merge(test[["match_id", "league"]], on="match_id")
+        for league, part in both.groupby("league"):
+            chooser.update(str(league), "global", part["loss_global"].to_numpy())
+            chooser.update(str(league), "league", part["loss_league"].to_numpy())
         for variant in VARIANTS:
             out[variant].append(preds[variant])
     return ({v: pd.concat(parts, ignore_index=True) if parts else _empty_predictions() for v, parts in out.items()},
