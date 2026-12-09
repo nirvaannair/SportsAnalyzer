@@ -638,6 +638,10 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
   Stake wallet) -> step-by-step table if every bet wins (stake, returns, banked, money if you stop there, chance of
   getting there) and `simulate_runs` simulated runs of `simulate_bets` bets (median, 10th/90th percentile, chance to
   end up, chance to run out). Amber stakes are above STAKE_MAX_BET (only when one is set). "Use these for the Compounder" saves them.
+  It disappeared in the 2026-12-04 "strategies made easy" rework; **back on every strategy card on 2026-12-09** (owner's
+  request), restyled in the Evening Ledger design: per slip (stake, odds, reinvest %), the simulation in one joined
+  strip, "Use these for <strategy>" saves stake per slip, total odds and reinvest %. Its odds are the strategy's total
+  odds at max, so real slips can pay less (`GrowthCalculator.tsx`, `StrategyControls.tsx`).
 - **Wallet strip** above the strategies: Stake wallet, money in open Stake bets (and payout if all win), vault,
   per-bet limit and today's count, test budget left.
 
