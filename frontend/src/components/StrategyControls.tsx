@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Eye, HelpCircle, Play, RotateCcw } from 'lucide-react'
+import { Eye, HelpCircle, Play, RotateCcw, TrendingUp } from 'lucide-react'
 import { useState } from 'react'
 import { api, type SlipPreview, type StrategyRow } from '../lib/api'
 import { useResettable } from '../lib/hooks'
+import GrowthCalculator from './GrowthCalculator'
 import MatchAnalysisDialog from './MatchAnalysis'
 import { Badge, Card, CardHeader } from './ui'
 import { refresh, setting } from '../lib/settings'
@@ -158,6 +159,7 @@ function StrategyRowView({ s, limit }: { s: StrategyRow; limit: number | null | 
   const queryClient = useQueryClient()
   const [openMatch, setOpenMatch] = useState<number | null>(null)
   const preview = useMutation({ mutationFn: () => api.previewStrategy(s.id) })
+  const [showGrowth, setShowGrowth] = useState(false)
   const update = useMutation({
     mutationFn: (body: Parameters<typeof api.updateStrategy>[1]) => api.updateStrategy(s.id, body),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['strategies'] }),
@@ -200,7 +202,17 @@ function StrategyRowView({ s, limit }: { s: StrategyRow; limit: number | null | 
           className="flex items-center gap-1 rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-800 dark:hover:bg-zinc-800">
           <Eye className="size-3.5" /> {preview.isPending ? 'Analysing every match with every model…' : 'Preview the next slip'}
         </button>
+        <button onClick={() => setShowGrowth(!showGrowth)} aria-expanded={showGrowth}
+          className={`flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs ${showGrowth
+            ? 'border-accent/60 bg-accent-soft text-zinc-50'
+            : 'border-zinc-200 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800'}`}>
+          <TrendingUp className="size-3.5" /> {showGrowth ? 'Hide growth' : 'Growth'}
+        </button>
       </div>
+      {showGrowth && (
+        <GrowthCalculator name={s.name} startingBet={s.starting_bet ?? 1} odds={s.target_odds || 5} reinvestPct={s.reinvest_pct}
+          onApply={(v) => update.mutate(v)} />
+      )}
       {preview.data && (STALE_KEYS.some((k) => JSON.stringify(preview.data.strategy[k]) !== JSON.stringify(s[k]))
         ? <p className="mt-3 text-xs text-amber-600">Settings changed since the last preview. Press Preview again.</p>
         : <Preview data={preview.data} onOpen={setOpenMatch} />)}
