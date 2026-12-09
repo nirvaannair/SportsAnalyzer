@@ -15,6 +15,15 @@ from backend.core.config import get_settings
 from backend.database.models import Base
 
 
+@pytest.fixture(autouse=True)
+def _no_tuned_settings(tmp_path_factory, monkeypatch):
+    """Tests run on settings.toml alone: never on model settings an automatic tuning chose on this machine."""
+    from backend.core import settings as settings_module
+
+    monkeypatch.setattr(settings_module, "TUNED_FILE", tmp_path_factory.mktemp("tuned") / "tuned_settings.json")
+    settings_module._cache["stamp"] = None
+
+
 def _database_reachable(url: str) -> bool:
     parsed = urlparse(url.replace("+asyncpg", ""))
     try:

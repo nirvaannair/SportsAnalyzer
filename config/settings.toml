@@ -1753,6 +1753,45 @@ min_std = 1e-6                  # an input with no more spread than this in the 
 # ---------------------------------------------------------------------------------------------
 # Features (all point-in-time, never odds)
 # ---------------------------------------------------------------------------------------------
+[tuning]
+# Automatic tuning of the model settings (backend/models/tuning.py), inside a training run, after the input groups are
+# chosen. Seasons: the latest training.auto_select_holdout_seasons stay out. Of the seasons before them, tries are
+# scored on search_seasons, and the top_k are checked again on the next confirm_seasons (never searched) over
+# confirm_seeds seeds. The best one is adopted only if it beats the current settings there by min_gain (mean log loss
+# over training.auto_select_markets), with the interval of its gain above zero. Adopted values go to
+# data/tuned_settings.json, under your own Settings-page changes: a setting you change yourself is never tuned.
+enabled = true
+every_days = 28                 # tune again when the last tuning is older than this
+on_group_change = true          # ... or when the input groups training chose changed since
+search_seasons = 2
+confirm_seasons = 1
+confirm_seeds = 2
+top_k = 3
+min_gain = 0.0003               # the same bar as an input group (training.auto_select_min_gain)
+refine_share = 0.5              # the last half of the tries are drawn near the best so far ...
+refine_scale = 0.15             # ... within this share of each range (of its log range for log ones)
+# One try (2 seasons, global model) took 9-11 s for XGBoost and 7-11 s for the neural net on the GPU (2026-12-09).
+xgb = { trials = 60, max_minutes = 20 }
+nn = { trials = 60, max_minutes = 20 }
+search_overrides = { nn = { seeds = 1 } }  # tries use one net instead of training.nn.seeds; checks use all of them
+
+[tuning.space.xgb]
+# Ranges searched; log = drawn evenly in log terms. eta's low end keeps early stopping under training.xgb.rounds.
+"params.eta" = { low = 0.015, high = 0.12, log = true }
+"params.max_depth" = { low = 2, high = 7, int = true }
+"params.min_child_weight" = { low = 2, high = 200, log = true }
+"params.subsample" = { low = 0.5, high = 1.0 }
+"params.colsample_bytree" = { low = 0.3, high = 1.0 }
+"params.lambda" = { low = 0.1, high = 50.0, log = true }
+
+[tuning.space.nn]
+learning_rate = { low = 0.0001, high = 0.003, log = true }
+width = { choices = [64, 128, 256, 512] }
+blocks = { low = 1, high = 4, int = true }
+dropout = { low = 0.0, high = 0.5 }
+weight_decay = { low = 0.000001, high = 0.01, log = true }
+batch = { choices = [256, 512, 1024] }
+
 [features]
 form_windows = [5, 10]
 venue_window = 5

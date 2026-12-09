@@ -61,6 +61,7 @@ data/logs/
 data/startup/
 data/live_features.pkl
 data/players_table.pkl
+data/tuned_settings.json
 config/settings.local.json
 
 # salog build output (tools/salog)
