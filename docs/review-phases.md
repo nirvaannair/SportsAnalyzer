@@ -37,8 +37,19 @@ those against the model review's own wording, then follows its "Recommended orde
 | 9 | Check what Part A already fixed; add the missing tests | ML 1, 4, 8, 10, 15 (as fixed in Part A); ML 11 | **Done** (2026-12-09) |
 | 10 | The pick correction is used only when it wins out of sample | ML 2 (time-ordered check, fitted on the back-test's value picks), ML 12 | **Done** (2026-12-09) |
 | 11 | Uncertainty on every model comparison, used in decisions | ML 9 (stored per-match losses, intervals on the Models page), ML 3, ML 5, ML 7 | **Done** (2026-12-09) |
-| 12 | Ensemble and neural net | ML 6, ML 7 (ensemble from the global variants) | To do |
+| 12 | Ensemble and neural net | ML 6, ML 7 (ensemble from the global variants) | **Done** (2026-12-09) |
 | 13 | Smaller items | ML 13, ML 14, ML 16, the review's "smaller notes" | To do |
+
+## Phase 12: the ensemble and the neural net (done 2026-12-09)
+
+Tests: `tests/test_review_phase12.py`. No migration. Takes effect at the next training run. A neural net saved
+before it still loads, as one seed.
+
+| Finding | What changed | Where |
+|---|---|---|
+| **ML 7** the ensemble inherited the per-league models' loss | The ML ensemble averages each family's `training.ensemble_variant` model (`global`) instead of "auto". The per-league and auto variants are still trained, stored and shown on the Models page for comparison. Live predictions follow the members the last training run kept (`models/ensemble.json`); before the first such run, every saved family's global model. | `backend/training.py` `_train`, `ml_live_predictions` |
+| **ML 6** the neural net was barely trained | Four changes. (1) The learning rate warms up linearly from 0.1 x over `training.nn.warmup_epochs` (3), then follows a cosine. (2) Early stopping is judged on the three bet markets without the goals term (`stop_on_bet_markets`). (3) The net is trained with `training.nn.seeds` (3) random seeds and their predictions averaged; this applies to the per-league fine-tunes and the final refit too. (4) The learning rate is `0.0003`. Real-data check (one fold: trained on the seasons before 2025/26, tested on its 3,757 matches): the new setup beat the old one by 0.0018 log loss [0.0007, 0.0029] at 0.0003. It gained 0.0012 at 0.001 and 0.0014 at 0.0001. Best epochs were 7–13 instead of 9. | `NeuralMatchModel` (`_schedule`, `_loss(bet_only)`, `_member`, `_run_all`, save/load) in `backend/models/ml.py` |
+| **ML 6** drop it if it adds under 0.001 | After the back-tests, `choose_members` asks of each family: how much does the ensemble's mean log loss over `training.ensemble_markets` rise without it, on the same matches? The weakest family is dropped while that rise is below `training.ensemble_min_gain` (0.001). The Training page names the members and says why one was left out. With one family left, the "ensemble" is that family's global model. | `choose_members`, `save_ensemble`, `load_ensemble` in `backend/models/ml.py`; `Training.tsx` |
 
 ## Phase 11: uncertainty on every model comparison, used in decisions (done 2026-12-09)
 
