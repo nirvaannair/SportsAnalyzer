@@ -57,7 +57,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-08, code review phases 1, 2a, 2b, 3, 4 + 8: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-09, API-Football Pro used fully: every useful endpoint for our 10 leagues (standings, team and player season stats, top lists, clubs and venues, rounds, head to head, trophies, predictions stored only), the whole daily quota, back to the free plan's budget by itself after 2027-01-04; 2026-12-08: code review phases 1, 2a, 2b, 3, 4 + 8: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -132,6 +132,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **Bet slips page**: animated funnel from the Stake fixtures captured to each strategy's legs, why each leg was picked, why near-misses weren't; SRL games excluded explicitly; La Liga 2 linking fixed | ✅ (2026-12-04) | `backend/slips.py`, `backend/api/routes_slips.py`, `frontend/src/pages/BetSlips.tsx` |
 | football-data.org match lists: fast final scores + Champions League "European games" input group | ✅ (2026-12-04) | `backend/collector/fdorg_matches.py` |
 | **API-Football Pro** (until 2027-01-04): every season since 2015/16, batched match details (xG, player ratings and stats, lineups), coach histories, hourly current fixtures, final scores | ✅ back-fill **finished 2026-12-05** (3,854 requests, 0 waiting); new input groups "Player ratings" and "Coach" | `backend/collector/af_details.py`, `backend/models/extra_inputs.py` |
+| **Every useful API-Football Pro endpoint** (2026-12-09): clubs and venues, rounds, standings, team season stats, every player's season stats (all pages), top scorers / assists / cards, head to head, coach and player trophies, coach histories of every club since 2015, API-Football's predictions (stored only); parsed into `af_*` tables; whole daily quota (/status), free-plan budget by itself after Pro | ✅ built; back-fill about 10k requests (1–2 days) | `backend/collector/af_season_data.py`, `engine.expand_followups`, `[collector.providers.api_football]` |
 | **One desktop shortcut** (owner, 2026-12-05): starts everything, updates to the newest `main` and its packages on a fresh start, opens Stake in Chrome when the helper isn't connected; clicked while running = open / restart / stop | ✅ | `start.ps1`, `scripts/create-desktop-shortcut.ps1`, `[startup]` |
 | **What API-Football has collected** page (per league × season: linked fixtures, team stats, xG, player ratings, lineups, injuries, clubs; identity problems), data checked; split-club merge; new input groups **match stats form** (kept: best held-out gain), xG form, missing key players, announced lineup | ✅ (2026-12-05) | `backend/collector/af_coverage.py`, `backend/identity/team_merge.py`, `frontend/src/pages/ApiFootballData.tsx`, `backend/models/extra_inputs.py` |
 | ClubElo ratings (collector + "ClubElo ratings" input group) | ⏳ built, but api.clubelo.com didn't answer on 2026-12-04, and the input stays blank until its method is checked odds-free | `backend/collector/clubelo.py` |
@@ -335,10 +336,10 @@ safely, self-healing), and scraper run #164 (espn_matches) failed because the ap
    broken).
 
 ### Known issues / gaps
-- **Moved kick-offs** (2026-12-04): the fixture sources we read days ahead keep old times when a league moves a match, and the real-money check then refused Stake's price ("Stake's kick-off time differs from ours"; 35 upcoming matches were stale). `af_details.apply_kickoffs` now takes the time from API-Football's hourly current fixture lists in every results cycle. After Pro ends (2027-01-04) the free plan has no current season, so this needs another source (ESPN's schedule) then.
+- **Moved kick-offs** (2026-12-04): the fixture sources we read days ahead keep old times when a league moves a match, and the real-money check then refused Stake's price ("Stake's kick-off time differs from ours"; 35 upcoming matches were stale). `af_details.apply_kickoffs` now takes the time from API-Football's hourly current fixture lists in every results cycle. After Pro ends (2027-01-04) the free plan has no current season, so this needs another source (ESPN's schedule) then. Since 2026-12-09 only lists younger than `kickoff_list_max_age_hours` (48) move a kick-off (code review D2), so the last Pro list can't set moved matches back to a stale time; the fallback source is still to do.
 - Models are honest and calibrated but **weaker than the market**; the player layer and injuries are the plan to close the gap. Don't enable auto mode for real money until paper trading shows a calibrated, positive edge.
 - Pinnacle closing odds stop partway through 2025/26; market-average closing odds are the comparison from then on.
-- API-Football is on the **Pro plan until 2027-01-04** (7,500 requests/day). After that the free plan can't fetch several fixtures per request and has no current season: lower `default_daily_budget`, `plan_daily_limit` and `plan_per_minute` again, raise `min_interval_seconds`, and lower the budget on the Data sources page. Everything already collected stays in the raw store.
+- API-Football is on the **Pro plan until 2027-01-04** (7,500 requests/day). Nothing needs changing by hand when it ends (2026-12-09): the collector reads the plan from `/status`; once it isn't in `paid_plans` (or, before any answer, after `pro_ends`) the budget drops to `budget_after_pro` (90), the back-fill reserve to a share of it (D9), and the pace follows the plan's per-minute header. The free plan has no current season, so the `current_*` kinds come back "unavailable" and are tried again weekly. Everything already collected stays in the raw store and the `af_*` tables.
 - ESPN's robots.txt returns 403 to automated tools (Scrapy treats that as "no rules"). Requests stay polite: one per 2 s, cached.
 - Stake GraphQL requests carry no `operationName`; names are parsed from the query text. The learned bet mutation is `BetSlipFooter_SportBet`.
 - 35 ESPN teams (mostly Spain) stay unmatched until the backfill provides evidence; they show on Identity review.
@@ -1061,6 +1062,49 @@ needs another source of team stats (ESPN's scraper has shots/possession for some
 Tests: `tests/test_af_data.py` (point in time, stale/blank cases, absences unknown without lists, lineup vs usual
 XI, per-market selection and report-only, split-club merge and its same-season guard, coverage counts, route).
 
+### API-Football Pro used fully: every useful endpoint (2026-12-09)
+The owner said API-Football wasn't used fully: on 2026-12-08 the queue was empty (everything queued was done) and
+only about 60 of the 7,500 daily requests were used. Audit: we collected fixture lists, injury lists, batched match
+details (stats, xG, players, lineups, events), coverage, coach histories, squads, transfers and injury histories of
+the core-season clubs. Now the collector also asks for (all in `[collector.providers.api_football]`, each with its
+own kind, endpoint, priority and refresh rule; every season back to `first_season`, newest first):
+- **Per league and season** (`season_endpoints`): `teams` (clubs and venues), `fixtures/rounds`, `standings`,
+  `players` (every player's season stats, every page: page 1 says how many), `players/topscorers`, `topassists`,
+  `topyellowcards`, `topredcards`. `needs` skips seasons API-Football's coverage says it has no such data for. The
+  current season has its own `current_*` kinds, fetched again (standings twice a day, team stats and top lists
+  daily, players and clubs weekly).
+- **Per club and season** (`team_season`): `teams/statistics` for every club in each league-season's fixture list.
+- **Per club**: coach histories and transfers now for **every club in our leagues since 2015** (`clubs = "all"`),
+  squads still for the core seasons' clubs.
+- **Head to head** (`fixtures/headtohead`) for each pair of clubs meeting this season (older meetings, cup ties).
+- **Trophies** of every coach in the coach histories and every squad player (20 ids a request).
+- **API-Football's predictions** for our matches within 2 days: **stored only**, never parsed, never a model input
+  (`stored_only_endpoints` lets exactly `predictions` past the forbidden words for API-Football only; a test fails
+  if any model module mentions the kind). Odds endpoints stay refused.
+- Not asked for: odds (owner rule), `venues` (the `teams` answer carries every venue), `players/profiles` and
+  `players/teams` (careers; the season pages and transfers cover our leagues), countries/timezones.
+
+**Parsed** (`backend/collector/af_season_data.py`, migration `a7c9e1b3d5f7`, which also merges the two Alembic
+heads): `af_teams`, `af_venues`, `af_standings`, `af_team_seasons` (every number flattened), `af_player_seasons`,
+`af_season_leaders`, `af_coaches` + `af_coach_spells`, `af_trophies`. Answers are parsed when they arrive and caught
+up from the raw store each re-plan (`catch_up`, cursor in `app_settings`), so the 229 coach histories stored before
+are in too. **Not yet a model input:** standings and season stats are end-of-season totals, so a model may only use
+a *previous* season's values (e.g. last season's table as a prior) — that is the next step for the model work
+(phase 5 runs in its own session, so model code was left alone).
+
+**Budget:** while a paid plan is active the whole quota is used: `daily_budget` = the plan's `limit_day` from
+`/status` less `quota_headroom` (50), capped by the owner's budget on the Data sources page (7,500). Requests other
+clients of the key used today count too (`/status` `current` and the remaining-requests header), so the plan's
+quota is never exceeded. After Pro: `budget_after_pro` (90). The back-fill is about 10,000 requests (1–2 days);
+then the current season's refreshes use a few hundred a day.
+
+**Page:** "What API-Football has collected" shows Standings, Team season stats, Player season stats (pages) and Top
+lists per league × season, and a new card "What is in, and what is still to collect" (requests in / waiting /
+retrying / not offered per kind, days left at today's budget, and the Pro end date).
+
+Code review phase 6 items covered: **D2** (age limit on kick-off lists; the fallback kick-off source is still to
+do), **D9** first row (reserve capped at a share of the budget). Not covered: M3, D6, D8.
+
 ### Pattern finder: the models learning from their own mistakes (2026-12-04)
 Owner's request: "make the ML models self improve over time by making a model which goes through all the matches and
 finds patterns". Built end to end; **Patterns** page (Analysis section) and a new step on Live analysis.
@@ -1370,8 +1414,8 @@ at epoch 2; `nn_auto` is worse than `nn`; the stored `xgb` backtest is 203 rows 
 1. **Before 2027-01-04** (Pro ends): **the owner decided on 2026-12-04 not to renew.** So API-Football is not
    made the only source (the owner had asked about dropping the others to end team-name collisions): until then,
    use Pro to back-fill history with API-Football IDs mapped to ours; afterwards ESPN, football-data.org,
-   OpenLigaDB and football-data.co.uk keep the current season coming. On 2027-01-04 set the API-Football settings
-   back to the free plan (see Known issues). Optional while Pro lasts: fetch **confirmed lineups** about 50 minutes before
+   OpenLigaDB and football-data.co.uk keep the current season coming. The collector drops to the free plan by
+   itself after Pro (see Known issues). Optional while Pro lasts: fetch **confirmed lineups** about 50 minutes before
    kickoff (`fixtures?ids=` for upcoming matches) and re-predict with the real XI.
 1. **ClubElo:** retry api.clubelo.com; once it answers, check its method page for odds. If it uses results only,
    set `collector.providers.clubelo.verified_odds_free = true`, check `unmatched_clubs()`, and A/B test the group.

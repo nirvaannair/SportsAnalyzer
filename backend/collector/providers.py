@@ -91,10 +91,31 @@ def season_priority(base: int, season: int, newest: int) -> int:
     return int(base + rank * settings["season_priority_step"] + later)
 
 
+def season_kind(kind: str, current: bool) -> str:
+    """The current season changes every matchday: its tasks get their own kind, fetched again (refresh rules)."""
+    return f"{CURRENT_PREFIX}{kind}" if current else kind
+
+
+CURRENT_PREFIX = "current_"
+
+
+def refresh_rules(provider: str) -> dict[str, float]:
+    """Kind -> days after which a done task is fetched again: the provider's refresh_days, plus the current-season
+    kind of every API-Football league-season and club-season endpoint that sets its own refresh_days."""
+    settings = cfg(f"collector.providers.{provider}", {})
+    rules = {kind: float(days) for kind, days in (settings.get("refresh_days") or {}).items()}
+    specs = [*(settings.get("season_endpoints") or []), *([settings["team_season"]] if "team_season" in settings else [])]
+    for spec in specs:
+        if spec.get("refresh_days") is not None:
+            rules[season_kind(spec["kind"], True)] = float(spec["refresh_days"])
+    return rules
+
+
 def _api_football_tasks() -> list[TaskSpec]:
     """Only the leagues we bet on ([[leagues]]): what API-Football holds for each (coverage), then per season
-    the fixture and injury lists. Injury lists for seasons without coverage are skipped once the coverage
-    answer is in (engine.apply_coverage)."""
+    the fixture and injury lists and every other league-season endpoint (season_endpoints: clubs and venues,
+    rounds, standings, player season stats page 1, top scorers...). Requests for seasons without coverage are
+    skipped once the coverage answer is in (engine.apply_coverage)."""
     settings = cfg("collector.providers.api_football")
     coverage, lists = settings["coverage"], settings["lists"]
     tasks = [TaskSpec(coverage["kind"], coverage["endpoint"], {"id": lg["api_football"]},
@@ -105,12 +126,17 @@ def _api_football_tasks() -> list[TaskSpec]:
         for lg in cfg("leagues"):
             p = {"league": lg["api_football"], "season": season}
             label = f"{lg['name']} {_season_label(season)}"
-            # The current season changes every matchday: its own kinds, fetched again (refresh_days).
-            tasks.append(TaskSpec("current_injuries" if current else "injuries", "injuries", p,
+            tasks.append(TaskSpec(season_kind("injuries", current), "injuries", p,
                                   f"Injuries {label}", season_priority(lists["injuries"], season, seasons[0])))
-            tasks.append(TaskSpec("current_fixtures" if current else "fixtures", "fixtures", p,
+            tasks.append(TaskSpec(season_kind("fixtures", current), "fixtures", p,
                                   f"Fixtures {label}", season_priority(lists["fixtures"], season, seasons[0])))
-    # Match details and per-club requests are added by engine.expand_followups() once fixture lists are in.
+            for spec in settings.get("season_endpoints") or []:
+                params = {**p, "page": 1} if spec.get("paged") else p
+                tasks.append(TaskSpec(season_kind(spec["kind"], current), spec["endpoint"], params,
+                                      f"{spec['label']} {label}" + (" (page 1)" if spec.get("paged") else ""),
+                                      season_priority(spec["priority"], season, seasons[0])))
+    # Match details, further pages, club-season stats and per-club requests are added by engine.expand_followups()
+    # once the fixture lists (and page 1) are in.
     return tasks
 
 
@@ -185,10 +211,17 @@ def is_price_source(provider: str | None) -> bool:
     return bool(provider and cfg(f"collector.providers.{provider}", {}).get("price_source"))
 
 
+def is_stored_only(endpoint: str, provider: str | None) -> bool:
+    """Endpoints a provider may collect although a forbidden word is in their name (settings
+    `stored_only_endpoints`: API-Football's own predictions): kept in the raw store only, never parsed, never a model
+    input. Exact endpoint names only."""
+    return bool(provider) and endpoint in (cfg(f"collector.providers.{provider}", {}).get("stored_only_endpoints") or [])
+
+
 def check_endpoint(endpoint: str, provider: str | None = None) -> None:
     """The collector never asks a data provider for odds (only a price-source provider may)."""
     lowered = endpoint.lower()
-    if is_price_source(provider):
+    if is_price_source(provider) or is_stored_only(endpoint, provider):
         return
     if any(word in lowered for word in cfg("collector.forbidden_endpoint_words")):
         raise ValueError(f"Collector refuses odds endpoint {endpoint!r}")
