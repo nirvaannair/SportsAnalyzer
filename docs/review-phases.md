@@ -23,7 +23,7 @@ API-Football Pro, and tidy-up. Phase 8 is the code review's dashboard items, don
 | 4 | Settlement and self-healing need no person | L3–L11, D1, D3, D4, D5, D7 | **Done** (2026-12-08) |
 | 5 | The code review's model findings | M2, M4–M12 | **Done** (2026-12-09) |
 | 6 | Ready for API-Football Pro ending (2027-01-05) | D2, M3, D6, D8, D9 | **Done** (2026-12-09) |
-| 7 | Settings, platform and the no-hard-coded-values rule | section 7 backend items, the section 9 constants list, P2, section 8 leftovers | To do |
+| 7 | Settings, platform and the no-hard-coded-values rule | section 7 backend items, the section 9 constants list, P2, section 8 leftovers | **Done** (2026-12-09) |
 | 8 | The code review's dashboard items (impeccable session) | section 7: error boundary, Settings page saves only changes, empty number fields, 422 messages, Logs "load older", oxlint warnings; P1's Players auto-refresh; R13's Value bets text; section 9's `Matches.tsx` constants | **Done** (2026-12-08); its backend leftovers are listed under phase 7 and phase 11 |
 
 ## Part B: the model review (`docs/ml-model-review.md`), after Part A
@@ -39,6 +39,31 @@ those against the model review's own wording, then follows its "Recommended orde
 | 11 | Uncertainty on every model comparison, used in decisions | ML 9 (stored per-match losses, intervals on the Models page), ML 3, ML 5, ML 7 | To do |
 | 12 | Ensemble and neural net | ML 6, ML 7 (ensemble from the global variants) | To do |
 | 13 | Smaller items | ML 13, ML 14, ML 16, the review's "smaller notes" | To do |
+
+## Phase 7: settings, platform and the no-hard-coded-values rule (done 2026-12-09)
+
+Tests: `tests/test_review_phase7.py`, `tests/test_keep_listening.py`, `tests/test_eventlog.py`, and a stricter
+`tests/test_settings.py`. The Stake helper is now v0.1.12 (it reloads into it by itself at the next heartbeat).
+
+| Item | What changed | Where |
+|---|---|---|
+| **Section 7** settings file | `settings.local.json` is written through a temporary file and `os.replace`, so a crash or a reader never sees half a file. Saved overrides are pruned: keys `settings.toml` no longer has and values equal to the default are dropped (they froze a default, and a renamed key failed every later save). A file that can't be read at start-up is moved to `settings.local.json.bad` and the app starts on the defaults (it used to stop the API, and the Reset button is on the page that then can't load); while running, the last good settings are kept. A file holding something other than an object counts as unreadable. | `prune`, `_write_local`, `_set_aside_bad_file`, `settings()` in `backend/core/settings.py` |
+| **Section 7** Settings page checks | Numbers: NaN refused, whole numbers for whole-number defaults, ranges by name pattern (`app.setting_ranges`: shares and chances 0–1, ports 1–65535, sizes and batches at least 1) and no negatives where the default is 0 or more. Lists: items keep the default's kind, and table items the keys every default item has. The page names keys that apply only after a restart (`restart_keys`). | `_check`, `_range`, `_items` in `backend/api/routes_settings.py`; `Settings.tsx` |
+| **Section 7** platform | A client that drops while the API accepts it (WinError 64) is retried up to `app.accept_retry_limit` times instead of closing the listening socket. `start.ps1`/`stop.ps1` only treat a port as ours when the process (or a parent) runs from this folder: a foreign program on 8000/5173 stops start-up with its name and pid, and `stop.ps1` never kills it. The dashboard's dev server reads its port from `settings.local.json` too. | `backend/api/keep_listening.py`, `start.ps1`, `stop.ps1`, `frontend/vite.config.ts` |
+| **Section 7** logs and identity | Log search treats `%`, `_` and `\` as plain text (as salog does). Secret redaction caches the secret values and compiled patterns, and follows settings changes. A team mapping already answered can't be answered again (409; two tabs or a double click). | `backend/core/logstore.py`, `backend/core/eventlog.py`, `resolve` in `routes_data.py` |
+| **Section 9** constants | Moved to settings: the helper's poll, bet-list, request-timeout and watchdog times (sent in every heartbeat, which the helper now follows); the collector's start-up wait, error pause, HTTP timeout, API-Football's quota header and error words; football-data.co.uk URLs, timeout and insert batch; the scraper's insert batch, schedule window, cover slack, backfill span and health run count; the training seed, early-stop step, upcoming window and progress points/throttle; Dixon-Coles minimum rows, iterations, rho bound and unknown-team percentile; Elo's minimum rows and fit iterations; the players' XI size, match length and unknown goal minute; the team resolver's noise words, decision rules and link window; the log flush waits. Leagues need their own time zone (no London fallback). | `config/settings.toml` |
+| **Section 9** the check | `test_no_numeric_constants_or_fixed_dates` now also reads class bodies (it missed `MAX_POINTS`) and refuses numbers written into `sleep(...)`, `manual_seed(...)`, `timeout=`, `max_iter=`, `random_state=` and `seed=`. | `tests/test_settings.py` |
+| **P2** | The live page's source counts (about ten `count(*)` queries, 1.6–2.6 s) are kept for `live.sources_cache_seconds` (300). Model predictions are loaded once per request or cycle and shared by every strategy and model check (each gets its own copy). | `_sources` in `routes_live.py`; `upcoming_predictions` in `backend/strategies/engine.py` |
+| **Section 8** leftovers | Removed the API routes nothing called (`GET /api/settings/leagues`, `/api/teams`, `/api/teams/scopes`, `/api/teams/{id}/players`, `/api/scraper/spiders`, `/api/patterns/{id}`, `POST /api/collector/plan`, `GET /api/stake/operations`), `Placeholder.tsx` and the unused `STAKE_ACCESS_TOKEN`/`STAKE_USER_AGENT` lines of `.env.example`. The helper follows the heartbeat's `poll_seconds`/`bet_list_every_seconds`. Out-of-date text fixed: the `.env` caps in `docs/how-it-works.md` §7, the README's "Advanced settings" row, and the claim that a strategy's own higher minimum applies in sure mode (the simple setup has none). | `backend/api/`, `extension/content.js`, docs |
+
+Not done:
+- The helper's address (`127.0.0.1:8000`) stays written in `extension/manifest.json` and `background.js`: Chrome needs
+  host permissions in the file. A test keeps it equal to `startup.api_port`.
+- `.claude/launch.json` keeps its own ports (8010/5180) on purpose: the preview servers must not clash with the app.
+- Section 8's larger items are features, not leftovers, and belong elsewhere: void statuses and loose Stake bets
+  (done in phases 2a/4), the unused API-Football squads/transfers/sidelined answers, OpenLigaDB/TheSportsDB parsers,
+  ClubElo, the old back-test CLIs, the live pattern corrector, style maps, the expected XI from squads, and
+  cross-league strength. The model ones are Part B.
 
 ## Phase 6: ready for API-Football Pro ending (done 2026-12-09)
 

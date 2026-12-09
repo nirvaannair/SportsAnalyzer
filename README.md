@@ -57,7 +57,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-09, API-Football Pro used fully: every useful endpoint for our 10 leagues (standings, team and player season stats, top lists, clubs and venues, rounds, head to head, trophies, predictions stored only), the whole daily quota, back to the free plan's budget by itself after 2027-01-04; code review phases 1, 2a, 2b, 3, 4, 5, 6 + 8: ready for API-Football Pro ending (ESPN follows moved kick-offs, groups whose data stopped are dropped, team merges can be undone, no duplicate raw copies); phase 5: the model findings (expected XI in training, groups chosen before the reported seasons, final fit on every match, honest forward correction, wider odds firewall); earlier: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-09, API-Football Pro used fully: every useful endpoint for our 10 leagues (standings, team and player season stats, top lists, clubs and venues, rounds, head to head, trophies, predictions stored only), the whole daily quota, back to the free plan's budget by itself after 2027-01-04; code review phases 1–8 done (phase 7: settings file safety, every section 9 constant in settings, cached live counts, shared predictions, unused routes removed); phase 6: ready for API-Football Pro ending (ESPN follows moved kick-offs, groups whose data stopped are dropped, team merges can be undone, no duplicate raw copies); phase 5: the model findings (expected XI in training, groups chosen before the reported seasons, final fit on every match, honest forward correction, wider odds firewall); earlier: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -180,9 +180,23 @@ should read that file, take the next phase marked "To do" (Part A before Part B)
 - **P1:** `cfg()` checks the settings files at most every `app.settings_recheck_seconds` (1 s): 135,000 calls (one
   Bet slips request) went from about 19.5 s to 0.07 s. A Settings page save still applies at once. This is the main
   cause of README open problem 1 below (slow Bet slips, API stalls); sharing predictions across strategies is still
-  to do (phase 7, P2).
+  done in phase 7 (P2).
 - Tests: `tests/test_review_phase1.py` (one group per finding, including a check that the old `IN` query really
   fails on Postgres with 40,000 ids).
+
+**Phase 7 (done 2026-12-09): settings, platform and the no-hard-coded-values rule** (details in `docs/review-phases.md`).
+- **Settings file:** written in one step, stale keys and default values pruned, an unreadable file set aside at
+  start-up (`settings.local.json.bad`) instead of stopping the API.
+- **Settings page:** whole numbers, ranges (`app.setting_ranges`) and list shapes checked; keys that need a restart
+  are named.
+- **Platform:** a client dropping mid-accept no longer closes the API's socket; `start.ps1`/`stop.ps1` never treat or
+  kill another program on our ports; log search treats `%` and `_` as text; a team mapping can't be answered twice.
+- **Constants:** the section 9 list moved to `config/settings.toml`; the settings test now also catches class
+  constants, sleeps, timeouts, iteration limits and seeds. Stake helper v0.1.12 takes its timings from the app.
+- **Speed (P2):** the live page's source counts are cached 5 minutes; predictions are loaded once per request or
+  cycle for all strategies.
+- **Tidy-up:** eight unused API routes and `Placeholder.tsx` removed; stale docs fixed.
+- Tests: `tests/test_review_phase7.py`.
 
 **Phase 6 (done 2026-12-09): ready for API-Football Pro ending** (details in `docs/review-phases.md`).
 - **D2:** moved kick-offs keep being followed after Pro: a match no fresh API-Football list covers takes ESPN's
