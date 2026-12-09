@@ -125,6 +125,7 @@ async def resolve_mapping(session: AsyncSession, mapping: ProviderEntityMapping,
             name_score=name_similarity(mapping.provider_label, t.name),
         )
         for t in teams_in_country
+        if t.id not in set(mapping.context.get("not", []))  # links undone on Identity review stay undone
     ]
     candidates.sort(key=lambda c: ((c.fixture_score or 0), c.name_score), reverse=True)
     mapping.candidates = [c.as_json() for c in candidates[:5]]

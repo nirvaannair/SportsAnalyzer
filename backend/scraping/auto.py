@@ -40,7 +40,29 @@ async def status(session: AsyncSession) -> dict[str, Any]:
     auto = await get_auto(session)
     runs = list((await session.execute(select(ScrapeRun).order_by(ScrapeRun.id.desc())
                                        .limit(cfg("scraper.health_runs")))).scalars())
-    return {**auto, "health": health(runs, auto["enabled"])}
+    return {**auto, "health": health(runs, auto["enabled"], feeds=await feed_last_items(session))}
+
+
+async def feed_last_items(session: AsyncSession) -> dict[str, datetime | None]:
+    """Each RSS feed in settings -> when its newest stored story was published (None: none ever)."""
+    from sqlalchemy import func
+
+    from backend.database.models import NewsArticle
+
+    names = [feed["name"] for feed in cfg("news.rss")]
+    newest = dict((await session.execute(
+        select(NewsArticle.provider, func.max(NewsArticle.published_at))
+        .where(NewsArticle.provider.in_(names)).group_by(NewsArticle.provider))).all())
+    return {name: newest.get(name) for name in names}
+
+
+def silent_feeds(feeds: dict[str, datetime | None], now: datetime) -> list[dict[str, Any]]:
+    """RSS feeds with no new story for news.feed_silent_days (code review D9): a feed that died (HTTP 405, moved,
+    stopped updating) used to go unnoticed among the others."""
+    labels = {feed["name"]: feed.get("label", feed["name"]) for feed in cfg("news.rss")}
+    limit = timedelta(days=cfg("news.feed_silent_days"))
+    return [{"feed": name, "label": labels.get(name, name), "last_item_at": last}
+            for name, last in sorted(feeds.items()) if last is None or now - last > limit]
 
 
 async def set_auto(session: AsyncSession, **values: Any) -> dict[str, Any]:
@@ -101,7 +123,8 @@ def _refused(run: ScrapeRun) -> int:
     return sum(int(n) for code, n in errors.items() if str(code).startswith("4"))
 
 
-def health(runs: list[ScrapeRun], enabled: bool, now: datetime | None = None) -> dict[str, Any]:
+def health(runs: list[ScrapeRun], enabled: bool, now: datetime | None = None,
+           feeds: dict[str, datetime | None] | None = None) -> dict[str, Any]:
     """Is the scraper really working? One line per automatic job (newest run first in `runs`):
     ok = its latest run finished and the next one isn't overdue; late = overdue by more than
     scraper.health_grace_minutes (the automation loop starts jobs every 15 minutes); failed = its latest
@@ -134,6 +157,12 @@ def health(runs: list[ScrapeRun], enabled: bool, now: datetime | None = None) ->
             refused = f"; {line['refused']} pages refused by their sites" if line["refused"] else ""
             line.update(state="ok", text=f"OK: run #{last.id} {_span(now - last.created_at)} ago, "
                                          f"{line['items'] or 0:,} items{refused}")
+        if key == "rss_news" and feeds is not None:
+            silent = silent_feeds(feeds, now)
+            line["silent_feeds"] = silent
+            if silent and enabled:
+                line["text"] += (f"; {len(silent)} of {len(feeds)} feeds silent for over "
+                                 f"{cfg('news.feed_silent_days')} days: " + ", ".join(f["label"] for f in silent))
         out.append(line)
     states = {line["state"] for line in out}
     overall = "off" if not enabled else "failed" if "failed" in states else "late" if "late" in states else "ok"

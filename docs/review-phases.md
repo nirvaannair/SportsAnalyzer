@@ -22,7 +22,7 @@ API-Football Pro, and tidy-up. Phase 8 is the code review's dashboard items, don
 | 3 | Only the dashboard can drive the API | S1–S7 | **Done** (2026-12-08) |
 | 4 | Settlement and self-healing need no person | L3–L11, D1, D3, D4, D5, D7 | **Done** (2026-12-08) |
 | 5 | The code review's model findings | M2, M4–M12 | **Done** (2026-12-09) |
-| 6 | Ready for API-Football Pro ending (2027-01-05) | D2, M3, D6, D8, D9 | To do, **before 2027-01-04** (may jump the queue if phases 2–5 run late) |
+| 6 | Ready for API-Football Pro ending (2027-01-05) | D2, M3, D6, D8, D9 | **Done** (2026-12-09) |
 | 7 | Settings, platform and the no-hard-coded-values rule | section 7 backend items, the section 9 constants list, P2, section 8 leftovers | To do |
 | 8 | The code review's dashboard items (impeccable session) | section 7: error boundary, Settings page saves only changes, empty number fields, 422 messages, Logs "load older", oxlint warnings; P1's Players auto-refresh; R13's Value bets text; section 9's `Matches.tsx` constants | **Done** (2026-12-08); its backend leftovers are listed under phase 7 and phase 11 |
 
@@ -39,6 +39,25 @@ those against the model review's own wording, then follows its "Recommended orde
 | 11 | Uncertainty on every model comparison, used in decisions | ML 9 (stored per-match losses, intervals on the Models page), ML 3, ML 5, ML 7 | To do |
 | 12 | Ensemble and neural net | ML 6, ML 7 (ensemble from the global variants) | To do |
 | 13 | Smaller items | ML 13, ML 14, ML 16, the review's "smaller notes" | To do |
+
+## Phase 6: ready for API-Football Pro ending (done 2026-12-09)
+
+Tests: `tests/test_review_phase6.py`. Migration `b9d1f3a5c7e9` (the `team_merges` table, `raw_provider_observations.confirmed_at`
+and an index for the newest copy of a request); `start.ps1` applies it at the next start. Model-side changes apply at
+the next training run.
+
+| Finding | What changed | Where |
+|---|---|---|
+| **D2** after Pro, the 4 January fixture list would keep setting moved matches back | Only API-Football lists fetched within `kickoff_list_max_age_hours` move a kick-off (PR #85). A match no fresh list covers takes **ESPN's schedule** instead (scraped every few hours on any plan; a placeholder "TBD" time, `timeValid` false, moves nothing). The results cycle reports `kickoffs_from_espn`. | `apply_kickoffs`, `_espn_kickoffs` in `backend/collector/af_details.py`; `parse_scoreboard` in `backend/scraping/espn_parse.py`; `scraper.espn.upcoming_statuses` |
+| **M3** auto-selection kept groups whose data stopped arriving | A group must also still arrive: its coverage on upcoming matches and on the finished matches of the latest `auto_select_recent_days` (28) must be at least `auto_select_min_live_ratio` (0.5) of its coverage in the tested seasons, or it is dropped as "its data no longer arrives". Report-only groups are exempt. On the real data today every kept group passes. Frozen inputs now go blank within weeks instead of 120 days: `af_stats` and `af_xg` after `max_missed_matches` (2) of a team's finished matches without stats, the coach inputs when the club's coach history was fetched more than `coach.history_max_age_days` (21) before the match. The Training page shows the reason. | `live_coverage`, `select_feature_groups` in `backend/training.py`; `_af_form_features`, `_coach_features`, `load_coach_starts` in `backend/models/extra_inputs.py` |
+| **D6** automatic team merges couldn't be undone and left no record | Each merge is kept in `team_merges` with the deleted team's row and the id of every row it moved. **Identity review** lists them with "Wrong, split again" (the team comes back with its old id, every moved row goes back, the provider's match links to its matches are cleared and linked again, and the pair is never merged automatically again). It also lists automatic team links below `identity.review_confidence_below` (0.9), e.g. Odds API names matched by similarity, with "Wrong, unlink": the provider's team goes back to "Needs your answer", its match links are cleared, and neither the resolver nor the Odds API matcher picks that club for it again. | `merge_team`, `undo_merge`, `clear_match_mappings` in `backend/identity/team_merge.py`; `/api/identity/{id}/unmap`, `/api/identity/merges/{id}/undo` in `routes_data.py`; `team_resolver.py`, `odds_api.py`; `IdentityReview.tsx` |
+| **D8** the raw store kept identical copies (~15 MB a day) | An answer identical to the newest stored copy of the same request isn't stored again; that copy's `confirmed_at` is updated instead (`received_at` stays the first time it was seen, which point-in-time readers use). Freshness checks (refresh rules, kick-off lists, coach history age, the Collector page) read `confirmed_at` first. The Odds API keeps every copy (`collector.raw_keep_every_copy`: each answer is a price snapshot and a counted request). Copies of hourly fixture and match lists replaced more than `prune_superseded.keep_days` (3) ago are deleted at each re-plan; injury lists and squads, read point-in-time, are never pruned. `newest_payloads` lets Postgres pick the newest copy (`DISTINCT ON`). | `_store_raw`, `prune_superseded` in `backend/collector/engine.py`; `newest_payloads` in `fdorg_matches.py`; `[collector]` settings |
+| **D9** smaller data issues | Backfill reserve capped at a share of the budget (PR #85). News loads take a Postgres advisory lock: the second waits for the first, so both news spiders finishing together no longer store stories twice or deadlock. football-data.co.uk: a row with an unreadable date is skipped and counted instead of aborting the file, and a file missing `HomeTeam`/`AwayTeam`/`Date` is logged. RSS feeds with no new story for `news.feed_silent_days` (7) are named on the Scraper page. An idle collector sleeps until the next due moment (pacing, pause, retry time, re-plan), at most `collector.idle_max_sleep_seconds` (30), instead of asking the database every second. Removed unused `backend/identity/canonical.py` and `backend/integrations/registry.py`. | `news_loader.py`, `parse_csv` in `backend/ingestion/fdcuk.py`, `silent_feeds` in `backend/scraping/auto.py`, `idle_wait` in `engine.py` |
+
+Not done:
+- `backend/identity/provider_entities.py` stays: `mappings.py` uses it.
+- `backend/integrations/api_football.py` and `rate_limiter.py` stay: they serve the command-line sync (`backend/ingestion/api_football_sync.py`), not the collector.
+- Silent feeds are shown, not removed: whether to drop psgtalk, football-italia, sempremilan or elmundo_segunda from `[[news.rss]]` is a settings choice.
 
 ## Phase 5: the code review's model findings (done 2026-12-09)
 

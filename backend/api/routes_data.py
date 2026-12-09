@@ -21,6 +21,7 @@ from backend.database.models import (
     ProviderEntityMapping,
     Season,
     Team,
+    TeamMerge,
 )
 from backend.database.sql import any_of
 from backend.identity.mappings import MappingStatus, ResolutionMethod
@@ -191,7 +192,29 @@ async def identity_review() -> dict[str, Any]:
             .group_by(ProviderEntityMapping.provider_name, ProviderEntityMapping.status,
                       ProviderEntityMapping.method)
         )).all()
+        # Automatic decisions that could be wrong, to check and undo (code review D6).
+        unsure = (await session.execute(
+            select(ProviderEntityMapping, Team.name).join(Team, Team.id == ProviderEntityMapping.canonical_id)
+            .where(ProviderEntityMapping.entity_type == "team",
+                   ProviderEntityMapping.status == MappingStatus.ACTIVE.value,
+                   ProviderEntityMapping.method != ResolutionMethod.MANUAL_OVERRIDE.value,
+                   ProviderEntityMapping.confidence < cfg("identity.review_confidence_below"))
+            .order_by(ProviderEntityMapping.confidence, ProviderEntityMapping.provider_label))).all()
+        merges = (await session.execute(select(TeamMerge).order_by(TeamMerge.merged_at.desc())
+                                        .limit(cfg("identity.review_merges_shown")))).scalars().all()
     return {
+        "unsure": [
+            {"id": m.id, "provider": m.provider_name, "label": m.provider_label, "team_id": m.canonical_id,
+             "team": team, "method": m.method, "confidence": m.confidence}
+            for m, team in unsure
+        ],
+        "merges": [
+            {"id": g.id, "drop_name": g.drop_name, "keep_name": g.keep_name, "provider": g.provider,
+             "votes": g.votes, "merged_at": g.merged_at, "undone_at": g.undone_at,
+             "matches": len((g.moved or {}).get("matches.home_team_id", []))
+             + len((g.moved or {}).get("matches.away_team_id", []))}
+            for g in merges
+        ],
         "pending": [
             {
                 "id": m.id, "provider": m.provider_name, "provider_id": m.provider_entity_id,
@@ -242,6 +265,41 @@ async def resolve(mapping_id: int, body: ResolveBody) -> dict[str, Any]:
         mapping.confidence = 1.0
         await session.commit()
     return {"ok": True}
+
+
+@router.post("/identity/{mapping_id}/unmap")
+async def unmap(mapping_id: int) -> dict[str, Any]:
+    """Undo an automatic team link (code review D6): the provider's team goes back to "needs your answer", is never
+    linked to that club automatically again, and the provider's match links to that club's matches are cleared so
+    they are linked again."""
+    from backend.identity.team_merge import clear_match_mappings
+
+    async with AsyncSessionFactory() as session:
+        mapping = await _pending_mapping(session, mapping_id)
+        if mapping.status != MappingStatus.ACTIVE.value or mapping.canonical_id is None:
+            raise HTTPException(409, "This team isn't linked")
+        team_id = mapping.canonical_id
+        mapping.context = {**mapping.context, "not": sorted({*mapping.context.get("not", []), team_id})}
+        mapping.canonical_id, mapping.status, mapping.method, mapping.confidence = (
+            None, MappingStatus.UNRESOLVED.value, None, None)
+        matches = (await session.execute(select(Match.id).where(
+            (Match.home_team_id == team_id) | (Match.away_team_id == team_id)))).scalars().all()
+        cleared = await clear_match_mappings(session, list(matches), provider=mapping.provider_name)
+        await session.commit()
+    return {"ok": True, "match_links_cleared": cleared}
+
+
+@router.post("/identity/merges/{merge_id}/undo")
+async def undo_team_merge(merge_id: int) -> dict[str, Any]:
+    """Split an automatically merged team back into two (code review D6)."""
+    from backend.identity.team_merge import undo_merge
+
+    async with AsyncSessionFactory() as session:
+        result = await undo_merge(session, merge_id)
+        if not result:
+            raise HTTPException(404, "Merge not found or already undone")
+        await session.commit()
+    return {"ok": True, **result}
 
 
 @router.post("/identity/{mapping_id}/reject")

@@ -237,22 +237,14 @@ def moved_kickoff(current: datetime | None, new: datetime, tolerance: timedelta)
     return current is None or abs(current - new) > tolerance
 
 
-async def apply_kickoffs(session: AsyncSession, today: date | None = None) -> dict[str, int]:
-    """Moved kick-offs: the newest API-Football fixture list per league and season (refreshed hourly for the
-    current season) -> kick-off time and date of our upcoming matches, through the fixture mappings.
-
-    Fixture sources we read days ahead (football-data.co.uk, ESPN) keep the time they had then; when a league
-    moves a match (TV picks, cup ties), Stake and API-Football show the new time and the bettable check refused
-    the Stake price ("Stake's kick-off time differs from ours"). Only matches still scheduled are changed.
-
-    Only lists fetched within kickoff_list_max_age_hours count (code review D2): once Pro ends the free plan refuses
-    the current season, and the last Pro list would set every later-moved match back to its stale time."""
+async def _af_kickoffs(session: AsyncSession, today: date) -> dict[str, datetime]:
+    """API-Football fixture id -> kick-off, from fixture lists fetched within kickoff_list_max_age_hours."""
     settings = cfg("collector.providers.api_football")
-    today = today or datetime.now(UTC).date()
     fresh = datetime.now(UTC) - timedelta(hours=float(settings["kickoff_list_max_age_hours"]))
     rows = (await session.execute(text("""
         WITH newest AS (
-            SELECT DISTINCT ON (request_parameters) payload, received_at FROM raw_provider_observations
+            SELECT DISTINCT ON (request_parameters) payload, coalesce(confirmed_at, received_at) AS received_at
+            FROM raw_provider_observations
             WHERE provider_name = 'api_football' AND endpoint = 'fixtures' AND request_parameters ? 'league'
               AND status IN ('stored', 'success')
             ORDER BY request_parameters, received_at DESC)
@@ -261,20 +253,70 @@ async def apply_kickoffs(session: AsyncSession, today: date | None = None) -> di
         WHERE item->'fixture'->'status'->>'short' = ANY(:upcoming) AND item->'fixture'->>'date' >= :today
           AND newest.received_at >= CAST(:fresh AS timestamptz)
     """), {"upcoming": list(settings["statuses_upcoming"]), "today": today.isoformat(), "fresh": fresh})).all()
-    if not rows:
-        return {}
-    kickoffs = {fixture_id: datetime.fromisoformat(stamp) for fixture_id, stamp in rows if stamp}
+    return {fixture_id: datetime.fromisoformat(stamp) for fixture_id, stamp in rows if stamp}
+
+
+async def _mapped(session: AsyncSession, provider: str, kickoffs: dict[str, datetime]) -> list[tuple[Match, str, datetime]]:
+    """(our scheduled match, its league, the provider's kick-off) through the provider's match mappings."""
+    if not kickoffs:
+        return []
     targets = (await session.execute(
         select(ProviderEntityMapping.provider_entity_id, Match, Competition.code)
         .join(Match, Match.id == ProviderEntityMapping.canonical_id)
         .join(Competition, Competition.id == Match.competition_id)
-        .where(ProviderEntityMapping.provider_name == "api_football", ProviderEntityMapping.entity_type == "match",
+        .where(ProviderEntityMapping.provider_name == provider, ProviderEntityMapping.entity_type == "match",
                ProviderEntityMapping.provider_entity_id.in_(list(kickoffs)), Match.status == "scheduled"))).all()
+    return [(match, code, kickoffs[pid].astimezone(UTC)) for pid, match, code in targets]
+
+
+async def _espn_kickoffs(session: AsyncSession, today: date) -> dict[str, datetime]:
+    """ESPN event id -> kick-off, from ESPN schedule pages scraped within kickoff_list_max_age_hours (the scraper
+    refreshes the next weeks every few hours, on every plan)."""
+    from backend.database.models import ScrapedItem
+    from backend.scraping.loaders import SPIDER
+
+    fresh = datetime.now(UTC) - timedelta(hours=float(cfg("collector.providers.api_football.kickoff_list_max_age_hours")))
+    items = (await session.execute(select(ScrapedItem.data).where(
+        ScrapedItem.spider == SPIDER, ScrapedItem.item_type == "fixture", ScrapedItem.scraped_at >= fresh))).scalars()
+    upcoming = set(cfg("scraper.espn.upcoming_statuses"))
+    out = {}
+    for f in items:
+        if f.get("completed") or not f.get("kickoff") or f.get("status") not in upcoming or f.get("time_valid") is False:
+            continue
+        when = datetime.fromisoformat(str(f["kickoff"]).replace("Z", "+00:00"))
+        if when.date() >= today:
+            out[str(f["event_id"])] = when
+    return out
+
+
+async def apply_kickoffs(session: AsyncSession, today: date | None = None) -> dict[str, int]:
+    """Moved kick-offs -> kick-off time and date of our upcoming matches, through the fixture mappings.
+
+    Fixture sources we read days ahead (football-data.co.uk) keep the time they had then; when a league moves a match
+    (TV picks, cup ties), Stake shows the new time and the bettable check refused the Stake price ("Stake's kick-off
+    time differs from ours"). Only matches still scheduled are changed.
+
+    The newest API-Football fixture list per league and season decides, but only lists fetched within
+    kickoff_list_max_age_hours (code review D2): once Pro ends the free plan refuses the current season, and the last
+    Pro list would set every later-moved match back to its stale time. A match no fresh API-Football list covers takes
+    ESPN's schedule instead (scraped every few hours on any plan), so moved matches keep being followed after Pro."""
+    today = today or datetime.now(UTC).date()
+    targets = await _mapped(session, "api_football", await _af_kickoffs(session, today))
+    covered = {match.id for match, _, _ in targets}
+    from backend.scraping.loaders import PROVIDER as ESPN
+
+    fallback = [t for t in await _mapped(session, ESPN, await _espn_kickoffs(session, today)) if t[0].id not in covered]
+    counts = await _move_kickoffs(session, targets)
+    from_espn = await _move_kickoffs(session, fallback)
+    counts["moved_by_espn"] = from_espn["moved"] + from_espn["merged"]
+    return counts if targets or fallback else {}
+
+
+async def _move_kickoffs(session: AsyncSession, targets: list[tuple[Match, str, datetime]]) -> dict[str, int]:
     zones = {lg["code"]: ZoneInfo(lg["timezone"]) for lg in cfg("leagues")}
-    tolerance = timedelta(minutes=settings["kickoff_change_minutes"])
+    tolerance = timedelta(minutes=cfg("collector.providers.api_football.kickoff_change_minutes"))
     counts = {"moved": 0, "unchanged": 0, "merged": 0}
-    for fixture_id, match, code in targets:
-        new = kickoffs[fixture_id].astimezone(UTC)
+    for match, code, new in targets:
         if not moved_kickoff(match.kickoff_at, new, tolerance):
             counts["unchanged"] += 1
             continue

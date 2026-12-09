@@ -59,6 +59,7 @@ def parse_scoreboard(payload: dict[str, Any], league: League) -> list[dict[str, 
             "league": league.code,
             "date": (event.get("date") or "")[:10],
             "kickoff": event.get("date"),
+            "time_valid": competition.get("timeValid", event.get("timeValid")),  # False: the time is a placeholder
             "completed": bool(status.get("completed")),
             "status": status.get("name"),
             "home": {"id": str(home["team"]["id"]), "name": home["team"].get("displayName"),

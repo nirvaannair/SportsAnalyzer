@@ -239,7 +239,8 @@ async def _api_football(session: AsyncSession) -> dict[str, Any]:
     statuses = await apply_statuses(session)
     kickoffs = await apply_kickoffs(session)
     return {**af, **({"statuses": statuses} if statuses else {}),
-            **({"kickoffs_moved": kickoffs.get("moved", 0), "merged": kickoffs.get("merged", 0)} if kickoffs else {})}
+            **({"kickoffs_moved": kickoffs.get("moved", 0), "merged": kickoffs.get("merged", 0),
+                "kickoffs_from_espn": kickoffs.get("moved_by_espn", 0)} if kickoffs else {})}
 
 
 SOURCES = (("espn", _espn), ("fdorg", _fdorg), ("af", _api_football))  # (state key prefix, step)

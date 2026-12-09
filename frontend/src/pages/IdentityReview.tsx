@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, GitMerge, Info, X } from 'lucide-react'
+import { Check, GitMerge, Info, Undo2, X } from 'lucide-react'
 import { Badge, Card, CardHeader, EmptyState, PageHeader } from '../components/ui'
-import { api, type Candidate, type PendingMapping } from '../lib/api'
+import { api, type Candidate, type PendingMapping, type TeamMergeRecord, type UnsureMapping } from '../lib/api'
 
 const PROVIDER_LABEL: Record<string, string> = {
   fdcuk: 'football-data.co.uk',
@@ -9,6 +9,8 @@ const PROVIDER_LABEL: Record<string, string> = {
   football_data: 'football-data.org',
   football_data_org: 'football-data.org',
   thesportsdb: 'TheSportsDB',
+  odds_api: 'The Odds API',
+  espn: 'ESPN',
 }
 
 const METHOD_LABEL: Record<string, string> = {
@@ -107,10 +109,79 @@ function PendingRow({ item }: { item: PendingMapping }) {
   )
 }
 
+function useRefresh() {
+  const queryClient = useQueryClient()
+  return () => {
+    queryClient.invalidateQueries({ queryKey: ['identity'] })
+    queryClient.invalidateQueries({ queryKey: ['summary'] })
+  }
+}
+
+/** An automatic link that could be wrong: undoing it sends the team back to "Needs your answer". */
+function UnsureRow({ item }: { item: UnsureMapping }) {
+  const unmap = useMutation({ mutationFn: () => api.unmapMapping(item.id), onSuccess: useRefresh() })
+  return (
+    <li className="flex items-center gap-3 px-5 py-3 text-sm">
+      <div className="min-w-0 flex-1">
+        <div>
+          <span className="font-medium">{item.label}</span> <span className="text-zinc-500 dark:text-zinc-400">is linked to</span>{' '}
+          <span className="font-medium">{item.team}</span>
+        </div>
+        <div className="text-xs text-zinc-500 dark:text-zinc-400">
+          {PROVIDER_LABEL[item.provider] ?? item.provider} · {METHOD_LABEL[item.method ?? ''] ?? 'Matched by similar name'} ·{' '}
+          {Math.round(item.confidence * 100)}% sure
+        </div>
+        {unmap.error && <p className="text-xs text-rose-600">{(unmap.error as Error).message}</p>}
+      </div>
+      <button
+        onClick={() => unmap.mutate()}
+        disabled={unmap.isPending}
+        className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 px-2.5 py-1.5 text-xs hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/50"
+      >
+        <Undo2 className="size-3.5" /> Wrong, unlink
+      </button>
+    </li>
+  )
+}
+
+/** An automatic merge of two of our teams into one club; undoing it splits them again for good. */
+function MergeRow({ item }: { item: TeamMergeRecord }) {
+  const undo = useMutation({ mutationFn: () => api.undoTeamMerge(item.id), onSuccess: useRefresh() })
+  return (
+    <li className="flex items-center gap-3 px-5 py-3 text-sm">
+      <div className="min-w-0 flex-1">
+        <div>
+          <span className="font-medium">{item.drop_name ?? 'A team'}</span>{' '}
+          <span className="text-zinc-500 dark:text-zinc-400">was merged into</span>{' '}
+          <span className="font-medium">{item.keep_name ?? 'another team'}</span>
+        </div>
+        <div className="text-xs text-zinc-500 dark:text-zinc-400">
+          {new Date(item.merged_at).toLocaleDateString()} · {item.matches} matches moved
+          {item.votes != null && ` · ${item.votes} results from ${PROVIDER_LABEL[item.provider ?? ''] ?? item.provider} agreed`}
+        </div>
+        {undo.error && <p className="text-xs text-rose-600">{(undo.error as Error).message}</p>}
+      </div>
+      {item.undone_at ? (
+        <Badge>Undone</Badge>
+      ) : (
+        <button
+          onClick={() => undo.mutate()}
+          disabled={undo.isPending}
+          className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 px-2.5 py-1.5 text-xs hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/50"
+        >
+          <Undo2 className="size-3.5" /> Wrong, split again
+        </button>
+      )}
+    </li>
+  )
+}
+
 export default function IdentityReview() {
   const review = useQuery({ queryKey: ['identity'], queryFn: api.identityReview })
   const pending = review.data?.pending ?? []
   const resolvedCounts = (review.data?.counts ?? []).filter((c) => c.status === 'active')
+  const unsure = review.data?.unsure ?? []
+  const merges = review.data?.merges ?? []
 
   return (
     <>
@@ -151,6 +222,30 @@ export default function IdentityReview() {
             {resolvedCounts.length === 0 && <div className="px-5 py-3 text-zinc-500">None yet</div>}
           </dl>
         </Card>
+
+        {unsure.length > 0 && (
+          <Card className="lg:col-span-2">
+            <CardHeader title="Automatic links to check" />
+            <p className="px-5 pb-2 text-sm text-zinc-500 dark:text-zinc-400">
+              Linked automatically, but not with full certainty. They stay in use; unlink one if it is wrong.
+            </p>
+            <ul className="divide-y divide-zinc-100 dark:divide-zinc-800">
+              {unsure.map((item) => <UnsureRow key={item.id} item={item} />)}
+            </ul>
+          </Card>
+        )}
+
+        {merges.length > 0 && (
+          <Card className="lg:col-span-2">
+            <CardHeader title="Automatic team merges" />
+            <p className="px-5 pb-2 text-sm text-zinc-500 dark:text-zinc-400">
+              One club that had two names in our data (renamed between seasons) was joined into one team.
+            </p>
+            <ul className="divide-y divide-zinc-100 dark:divide-zinc-800">
+              {merges.map((item) => <MergeRow key={item.id} item={item} />)}
+            </ul>
+          </Card>
+        )}
       </div>
     </>
   )

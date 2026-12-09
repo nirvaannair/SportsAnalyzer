@@ -69,14 +69,17 @@ def parse_matches(payload: Any) -> list[dict[str, Any]]:
 
 
 async def newest_payloads(session: AsyncSession) -> dict[tuple[str, int], Any]:
-    """(competition code, season) -> the newest stored match list."""
+    """(competition code, season) -> the newest stored match list. Postgres picks the newest copy of each request
+    (DISTINCT ON), instead of every stored copy being loaded and all but one thrown away (code review D8)."""
     rows = (await session.execute(
         select(RawProviderObservation.endpoint, RawProviderObservation.request_parameters,
                RawProviderObservation.payload)
         .where(RawProviderObservation.provider_name == PROVIDER,
                RawProviderObservation.endpoint.like("%/matches"),
                RawProviderObservation.status.in_(("stored", "success")))
-        .order_by(RawProviderObservation.received_at.desc()))).all()
+        .distinct(RawProviderObservation.endpoint, RawProviderObservation.request_parameters)
+        .order_by(RawProviderObservation.endpoint, RawProviderObservation.request_parameters,
+                  RawProviderObservation.received_at.desc()))).all()
     newest: dict[tuple[str, int], Any] = {}
     for endpoint, params, payload in rows:
         code = endpoint.rstrip("/").split("/")[-2]

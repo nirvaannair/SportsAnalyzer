@@ -283,7 +283,7 @@ function Results({ run }: { run: TrainingRun }) {
                     {g === undefined ? '' : `${g > 0 ? '−' : '+'}${Math.abs(g).toFixed(4)}`}</td>
                 )
               })}
-              <td className="px-5 py-2 text-right" title={r.why}><Badge tone={r.kept ? 'accent' : 'neutral'}>{r.kept ? 'kept' : r.why === 'too little data' ? 'too little data' : r.report_only ? 'tested only' : 'left out'}</Badge></td>
+              <td className="px-5 py-2 text-right" title={r.why}><Badge tone={r.kept ? 'accent' : 'neutral'}>{r.kept ? 'kept' : r.why === 'too little data' ? 'too little data' : r.why?.startsWith('its data no longer arrives') ? 'data stopped' : r.report_only ? 'tested only' : 'left out'}</Badge></td>
             </tr>
           ))}
         </tbody>

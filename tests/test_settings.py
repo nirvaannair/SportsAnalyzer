@@ -21,7 +21,7 @@ FRONTEND = ROOT / "frontend" / "src"
 
 # Names allowed to be numbers in code: maths and fixed identifiers, not tunables.
 # PROJECT_ROOT: folder depth. The underscored names are fixed Windows API values (backend/core/process.py).
-ALLOWED_NUMERIC_CONSTANTS = {"EPS", "LOADER_LOCK", "PROJECT_ROOT", "_PROCESS_QUERY_LIMITED_INFORMATION",
+ALLOWED_NUMERIC_CONSTANTS = {"EPS", "LOADER_LOCK", "NEWS_LOADER_LOCK", "PROJECT_ROOT", "_PROCESS_QUERY_LIMITED_INFORMATION",
                              "_STILL_ACTIVE", "_FILETIME_EPOCH"}
 
 

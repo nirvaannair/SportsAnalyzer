@@ -136,7 +136,18 @@ class RawProviderObservation(Base):
         server_default=func.now(),
     )
 
+    # The last time the same answer came back (code review D8): identical answers aren't stored again, so
+    # received_at stays the first time it was seen and this says it is still current.
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     __table_args__ = (
+        Index(
+            "ix_raw_provider_observations_request",
+            "provider_name",
+            "endpoint",
+            "request_parameters",
+            "received_at",
+        ),
         Index(
             "ix_raw_provider_observations_provider_endpoint",
             "provider_name",
@@ -188,6 +199,27 @@ class Season(Base):
     label: Mapped[str] = mapped_column(String(16), nullable=False)
 
     __table_args__ = (UniqueConstraint("competition_id", "start_year"),)
+
+
+class TeamMerge(Base):
+    """An automatic team merge (backend/identity/team_merge.py): the deleted team's row and the ids of every row
+    moved to the kept team, so it can be undone from Identity review (code review D6)."""
+
+    __tablename__ = "team_merges"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    drop_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    keep_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    drop_name: Mapped[str | None] = mapped_column(String(200))
+    keep_name: Mapped[str | None] = mapped_column(String(200))
+    provider: Mapped[str | None] = mapped_column(String(64))
+    votes: Mapped[int | None] = mapped_column(Integer)
+    drop_team: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    moved: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    merged_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (Index("ix_team_merges_pair", "drop_id", "keep_id"),)
 
 
 class Team(Base):

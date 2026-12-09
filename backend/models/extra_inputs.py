@@ -38,7 +38,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.settings import cfg
@@ -136,23 +136,29 @@ async def load_coach_starts(session: AsyncSession, maps: dict[str, dict[str, int
     """When each coach started at each of our clubs (newest coach-history answer per club)."""
     from backend.database.models import RawProviderObservation
 
-    rows = (await session.execute(select(RawProviderObservation.request_parameters, RawProviderObservation.payload)
+    rows = (await session.execute(select(RawProviderObservation.request_parameters,
+                                         func.coalesce(RawProviderObservation.confirmed_at,
+                                                       RawProviderObservation.received_at),
+                                         RawProviderObservation.payload)
                                   .where(RawProviderObservation.provider_name == "api_football",
                                          RawProviderObservation.endpoint == "coachs",
                                          RawProviderObservation.status.in_(("stored", "success")))
                                   .order_by(RawProviderObservation.received_at.desc()))).all()
-    seen, records = set(), set()
-    for params, payload in rows:
+    seen, records, fetched = set(), set(), {}
+    for params, received_at, payload in rows:
         af_team = str((params or {}).get("team") or "")
         if not af_team or af_team in seen or af_team not in maps["team"]:
             continue
         seen.add(af_team)
+        fetched[maps["team"][af_team]] = received_at
         for coach in (payload or {}).get("response") or []:
             for stint in coach.get("career") or []:
                 if str((stint.get("team") or {}).get("id")) == af_team and stint.get("start"):
                     records.add((maps["team"][af_team], coach.get("id"), str(stint["start"])[:10]))
     frame = pd.DataFrame(sorted(records), columns=["team_id", "coach", "start"])
     frame["start"] = pd.to_datetime(frame["start"], errors="coerce")
+    # When the club's history was fetched: a newer sacking can't be in an old answer (code review M3).
+    frame["fetched"] = pd.to_datetime(frame["team_id"].map(fetched), utc=True).dt.tz_localize(None)
     return frame.dropna(subset=["start"])
 
 
@@ -339,12 +345,18 @@ def _coach_features(sides: pd.DataFrame, coaches: pd.DataFrame) -> pd.DataFrame:
     if coaches.empty:
         return out
     starts = {team: np.sort(g["start"].values) for team, g in coaches.groupby("team_id")}
+    # A history fetched more than history_max_age_days before the match may miss a later change: unknown, not
+    # "the same coach for ever longer" (Pro ended, code review M3). Histories fetched after the match cover it.
+    fetched = (coaches.groupby("team_id")["fetched"].max().to_dict() if "fetched" in coaches else {})
+    max_age = np.timedelta64(settings["history_max_age_days"], "D")
     window = np.timedelta64(settings["changes_window_days"], "D")
     days, changes = [], []
     for team, day in zip(sides["team_id"], sides["date"], strict=True):
         s = starts.get(team)
         day64 = np.datetime64(day, "ns")
-        i = 0 if s is None else int(np.searchsorted(s, day64, side="right"))  # coaches started by the match day
+        got = fetched.get(team)
+        stale = got is not None and not pd.isna(got) and np.datetime64(got, "ns") + max_age < day64
+        i = 0 if s is None or stale else int(np.searchsorted(s, day64, side="right"))  # coaches started by the day
         if i == 0:
             days.append(np.nan)
             changes.append(np.nan)
@@ -411,12 +423,21 @@ def _af_form_features(matches: pd.DataFrame, stats: pd.DataFrame) -> pd.DataFram
     for column, source in (("afx_xg_for", XG_KEY), ("afx_xg_against", f"{XG_KEY}__opp"),
                            ("afx_finish", "finish"), ("afx_keep", "keep")):
         out[column] = _ewm_before(grouped, source, xg_settings["halflife_matches"])
-    # Stale form (the team's last match with these stats long ago, e.g. back from a lower division) is unknown.
-    for columns, present, max_age in (
-            (list(AF_STATS_FEATURES), long[list(named.values())].notna().any(axis=1), form["max_age_days"]),
-            (list(AF_XG_FEATURES), long[XG_KEY].notna(), xg_settings["max_age_days"])):
+    # Stale form is unknown: the team's last match with these stats long ago (back from a lower division), or more
+    # than max_missed_matches of its finished matches since then came without them. The second catches a frozen
+    # feed within weeks (API-Football Pro ended, code review M3); history is back-filled, so training rows rarely
+    # miss any.
+    finished = long["goals_for"].notna().astype(int)
+    finished_before = finished.groupby(grouped.ngroup()).cumsum() - finished
+    for columns, present, settings in (
+            (list(AF_STATS_FEATURES), long[list(named.values())].notna().any(axis=1), form),
+            (list(AF_XG_FEATURES), long[XG_KEY].notna(), xg_settings)):
         last = _last_seen_before(grouped, long["date"], present)
-        stale = last.isna() | ((long["date"] - last) > pd.Timedelta(days=max_age))
+        through = (finished_before + finished).where(present).astype(float)
+        through_last = through.groupby(grouped.ngroup()).transform(lambda s: s.ffill().shift(1))
+        missed = finished_before - through_last
+        stale = (last.isna() | ((long["date"] - last) > pd.Timedelta(days=settings["max_age_days"]))
+                 | (missed > settings["max_missed_matches"]))
         out.loc[stale.to_numpy(), columns] = np.nan
     return out[out_columns]
 

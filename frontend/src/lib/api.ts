@@ -81,8 +81,31 @@ export type PendingMapping = {
   fixtures: number
   candidates: Candidate[]
 }
+export type UnsureMapping = {
+  id: number
+  provider: string
+  label: string
+  team_id: number
+  team: string
+  method: string | null
+  confidence: number
+}
+
+export type TeamMergeRecord = {
+  id: number
+  drop_name: string | null
+  keep_name: string | null
+  provider: string | null
+  votes: number | null
+  merged_at: string
+  undone_at: string | null
+  matches: number
+}
+
 export type IdentityReview = {
   pending: PendingMapping[]
+  unsure: UnsureMapping[]
+  merges: TeamMergeRecord[]
   counts: { provider: string; status: string; method: string | null; count: number }[]
 }
 
@@ -346,7 +369,9 @@ export type AfCoverage = {
 }
 export type Collector = { enabled: boolean; providers: CollectorProvider[]; loop?: CollectorLoop }
 export type ScraperJob = { job: string; label: string; every_minutes: number; last_at: string | null; status: string | null
-  items: number | null; refused: number; state: 'off' | 'ok' | 'running' | 'late' | 'failed'; text: string }
+  items: number | null; refused: number; state: 'off' | 'ok' | 'running' | 'late' | 'failed'; text: string
+  /** RSS feeds with no new story for news.feed_silent_days (only on the RSS job). */
+  silent_feeds?: { feed: string; label: string; last_item_at: string | null }[] }
 export type ScraperAuto = { enabled: boolean; last_action: { at: string; action: string } | null
   health?: { state: 'off' | 'ok' | 'late' | 'failed'; jobs: ScraperJob[] } }
 
@@ -776,6 +801,8 @@ export const api = {
   identityReview: () => request<IdentityReview>('/api/identity/review'),
   resolveMapping: (id: number, teamId: number) => post(`/api/identity/${id}/resolve`, { team_id: teamId }),
   rejectMapping: (id: number) => post(`/api/identity/${id}/reject`),
+  unmapMapping: (id: number) => post(`/api/identity/${id}/unmap`),
+  undoTeamMerge: (id: number) => post(`/api/identity/merges/${id}/undo`),
   logs: (f: LogFilter, beforeId?: number) =>
     request<{ events: LogEvent[]; limit: number }>(`/api/logs?${new URLSearchParams(
       Object.entries({ ...f, before_id: beforeId ?? '' })
