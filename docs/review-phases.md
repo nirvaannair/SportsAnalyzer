@@ -35,10 +35,25 @@ those against the model review's own wording, then follows its "Recommended orde
 | Phase | Theme | Findings | State |
 |---|---|---|---|
 | 9 | Check what Part A already fixed; add the missing tests | ML 1, 4, 8, 10, 15 (as fixed in Part A); ML 11 | **Done** (2026-12-09) |
-| 10 | The pick correction is used only when it wins out of sample | ML 2 (time-ordered check, fitted on the back-test's value picks), ML 12 | To do |
+| 10 | The pick correction is used only when it wins out of sample | ML 2 (time-ordered check, fitted on the back-test's value picks), ML 12 | **Done** (2026-12-09) |
 | 11 | Uncertainty on every model comparison, used in decisions | ML 9 (stored per-match losses, intervals on the Models page), ML 3, ML 5, ML 7 | To do |
 | 12 | Ensemble and neural net | ML 6, ML 7 (ensemble from the global variants) | To do |
 | 13 | Smaller items | ML 13, ML 14, ML 16, the review's "smaller notes" | To do |
+
+## Phase 10: the pick correction is used only when it wins out of sample (done 2026-12-09)
+
+Tests: `tests/test_review_phase10.py`. No migration. The next refit (every automation cycle with new picks) applies it.
+
+| Finding | What changed | Where |
+|---|---|---|
+| **ML 2** the correction was on although its own check said it didn't help | The map now also rests on the **walk-forward back-test's value picks**: the forward test's value rule (`forward.mock_picks`, `value_min_edge`) at football-data.co.uk's prices, with the model's out-of-sample chance and the result (`picks.backtest_models`, empty = the strategies' model). On the real data: 34,038 picks, 1X2 and O/U; the model said 38.2%, they won 31.3%. A match the live picks hold counts once, as its live pick. It is **switched on only while confirmed**: the map fitted on the back-test picks dated before the first live pick must lower the live picks' log loss by `picks.min_logloss_gain` (0.001), with at least `min_picks` (30) distinct live picks. Without a back-test, the time-ordered check on the live picks decides. On 2026-12-09: 0.60006 → 0.59077 on 1,618 live picks (448 distinct), so it stays on; the live-only fit the review measured made it worse. The Results page shows the check and its reason. | `load_backtest_picks`, `judge`, `refresh` in `backend/evaluation/picks.py`; `[picks]`; `Results.tsx` |
+| **ML 12** three correction layers stacked | The pick correction is fitted on and applied to the model's **own** chance: before the pattern corrector (its live record keeps that chance for the markets it changed) and before the forward-test temperature. Forward picks are read the same way (`pattern_raw`). While the correction is on, it is the one calibration step behind every bet; the pattern corrector and the temperature change only the shown predictions. While it is off, strategies bet with the shown chance as before. | `own_chance` in `picks.py`; `_before_patterns`, `upcoming_predictions` in `backend/strategies/engine.py` |
+
+Not done:
+- Sure mode still needs the correction to be on (`strategies.sure_mode.require_correction`). If the live check ever
+  fails, real bets above ₹5,000 wait. That fails closed, by design.
+- The pattern corrector and the temperature stay as they are for the shown predictions; folding them into the one
+  step is not needed for bets now.
 
 ## Phase 9: what Part A fixed, checked against the model review (done 2026-12-09)
 

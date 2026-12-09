@@ -2518,7 +2518,14 @@ legs_shown = 200                # latest legs listed on the Results page
 [picks]
 enabled = true
 apply_to_strategies = true      # strategies and the Value bets page bet with the corrected chance
-min_picks = 30                  # settled distinct picks needed before the correction is used
+min_picks = 30                  # settled distinct live picks needed before the correction can be confirmed
+# Model review ML 2: the map is fitted on the walk-forward back-test's value picks too (the forward test's value
+# rule at football-data.co.uk's prices; empty list = strategies.default_model) and is used only while the map fitted
+# on those alone lowers the log loss of the later live picks by min_logloss_gain.
+fit_on_backtest = true
+backtest_models = []
+min_logloss_gain = 0.001
+goal_line = 2.5                 # the over/under line of the ou25 market
 sources = ["forward", "bets"]   # forward-test value picks, and paper + real bet legs
 prior_sd_intercept = 0.5        # how far the pooled correction may move from "no change" (logit scale) ...
 prior_sd_slope = 0.3

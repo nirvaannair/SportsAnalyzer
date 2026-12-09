@@ -95,8 +95,8 @@ async def _load_upcoming_predictions(session: AsyncSession, model: str) -> list[
     """The model's live chances for matches still to come. "Still to come" is decided by kick-off time, else by the
     match date in its league's zone (code review L5: the laptop's India date dropped evening matches early).
 
-    p_untempered: the model's own chances before the forward-test temperature (code review L9), which is what the
-    pick correction is fitted on and applied to."""
+    p_untempered: the model's own chances, before the pattern corrector (model review ML 12) and the forward-test
+    temperature (code review L9): what the pick correction is fitted on and applied to, so the layers never stack."""
     from backend.core.matchtime import earliest_league_today, league_today
     from backend.forward import run_temperature, untemper_1x2
 
@@ -110,6 +110,7 @@ async def _load_upcoming_predictions(session: AsyncSession, model: str) -> list[
         .where(ModelRun.model == model, ModelRun.kind == "live", Match.status == "scheduled",
                Match.match_date.between(first_day, first_day + timedelta(days=cfg("strategies.lookahead_days"))))
     )).all()
+    before_patterns = await _before_patterns(session, model)
     out = []
     for p, m, league, params in rows:
         if m.kickoff_at and m.kickoff_at < now + timedelta(minutes=cfg("strategies.min_minutes_before_kickoff")):
@@ -122,8 +123,30 @@ async def _load_upcoming_predictions(session: AsyncSession, model: str) -> list[
             ("btts", "yes"): p.p_btts, ("btts", "no"): None if p.p_btts is None else 1 - p.p_btts,
         }
         home, draw, away = untemper_1x2(p.p_home, p.p_draw, p.p_away, run_temperature(params))
-        out.append({"match_id": m.id, "league": league, "p": chances,
-                    "p_untempered": {**chances, ("1x2", "home"): home, ("1x2", "draw"): draw, ("1x2", "away"): away}})
+        own = {**chances, ("1x2", "home"): home, ("1x2", "draw"): draw, ("1x2", "away"): away,
+               **before_patterns.get(m.id, {})}
+        out.append({"match_id": m.id, "league": league, "p": chances, "p_untempered": own})
+    return out
+
+
+async def _before_patterns(session: AsyncSession, model: str) -> dict[int, dict[tuple[str, str], float]]:
+    """The model's chances before the pattern corrector, for the markets it changed (its live record)."""
+    from backend.patterns import live_record
+
+    record = await live_record(session)
+    adopted = set(record.get("adopted") or [])
+    if record.get("model") != model or not adopted:
+        return {}
+    out: dict[int, dict[tuple[str, str], float]] = {}
+    for match_id, row in (record.get("matches") or {}).items():
+        raw = row.get("raw") or {}
+        own: dict[tuple[str, str], float] = {}
+        if "1x2" in adopted:
+            own.update({("1x2", s): raw[f"p_{s}"] for s in ("home", "draw", "away") if raw.get(f"p_{s}") is not None})
+        for market, column, yes, no in (("ou25", "p_over25", "over", "under"), ("btts", "p_btts", "yes", "no")):
+            if market in adopted and raw.get(column) is not None:
+                own.update({(market, yes): raw[column], (market, no): 1 - raw[column]})
+        out[int(match_id)] = own
     return out
 
 

@@ -304,6 +304,10 @@ export type PickCalibration = {
   pooled?: MapParams; markets?: Record<string, MapParams>; models?: Record<string, Record<string, MapParams>>
   leagues?: Record<string, { u: number; n: number }>
   cv?: { overall: PickScores; models: Record<string, PickScores>; markets: Record<string, PickScores> } | null
+  check?: {
+    passed: boolean; why?: string; method?: string; n_live: number; n_backtest: number
+    logloss_raw?: number; logloss_corrected?: number; gain?: number
+  }
   settings: { enabled: boolean; apply_to_strategies: boolean; min_picks: number }
   value_min_edge: number
   temperatures: Record<string, { temperature: number; n: number; active: boolean }>
