@@ -24,6 +24,8 @@
     match, compared with the usual XI, and how many regulars are on the bench or not in the squad. Live
     predictions are made earlier than that, so the group is tested and reported but never kept
     (training.feature_groups.af_lineup.report_only) until confirmed lineups are fetched before kickoff.
+  * squad_strength, squad_change, team_quality: what is known days before kick-off (squads, transfers, last
+    season's table and player stats), built in backend/models/prekickoff.py and loaded here with the rest.
 
 Everything is point-in-time: a match only sees ratings, minutes, stats, coach starts and Elo values from
 before its date; injury lists and lineups are published before kickoff. Nothing here reads or uses odds.
@@ -42,6 +44,12 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.settings import cfg
+from backend.models.prekickoff import (
+    PREKICKOFF_GROUPS,
+    PREKICKOFF_SIDE_FEATURES,
+    load_prekickoff_inputs,
+    prekickoff_features,
+)
 
 AF_PLAYER_FEATURES: tuple[str, ...] = ("afp_rating_l5", "afp_squad_rating", "afp_avail_rating", "afp_missing_share")
 COACH_FEATURES: tuple[str, ...] = ("coach_days", "coach_changes_year")
@@ -54,7 +62,7 @@ AF_ABSENCE_FEATURES: tuple[str, ...] = ("afa_missing_n", "afa_doubtful_n", "afa_
 AF_LINEUP_FEATURES: tuple[str, ...] = ("afl_xi_rating", "afl_xi_vs_usual", "afl_regulars_benched")
 EXTRA_SIDE_FEATURES: tuple[str, ...] = (*AF_PLAYER_FEATURES, *COACH_FEATURES, *CLUBELO_SIDE_FEATURES,
                                         *AF_STATS_FEATURES, *AF_XG_FEATURES, *AF_ABSENCE_FEATURES,
-                                        *AF_LINEUP_FEATURES)
+                                        *AF_LINEUP_FEATURES, *PREKICKOFF_SIDE_FEATURES)
 EXTRA_MATCH_FEATURES: tuple[str, ...] = CLUBELO_MATCH_FEATURES
 
 
@@ -70,6 +78,7 @@ EXTRA_GROUPS: dict[str, tuple[str, ...]] = {
     "af_xg": _sided(AF_XG_FEATURES),
     "af_absences": _sided(AF_ABSENCE_FEATURES),
     "af_lineup": _sided(AF_LINEUP_FEATURES),
+    **PREKICKOFF_GROUPS,  # squad strength, squad changes, last season's quality (backend/models/prekickoff.py)
 }
 EXTRA_COLUMNS: tuple[str, ...] = tuple(c for cols in EXTRA_GROUPS.values() for c in cols)
 XG_KEY = "af_expected_goals"  # API-Football's xG in team_match_stats (a stat name, not a tunable)
@@ -189,7 +198,8 @@ async def load_extra_inputs(session: AsyncSession) -> dict[str, pd.DataFrame]:
     return {"af_players": await load_af_players(session, maps), "af_missing": await load_af_missing(session, maps),
             "af_doubtful": await load_af_missing(session, maps, list(cfg("features.af_absences.doubtful_types"))),
             "af_team_stats": await load_af_team_stats(session),
-            "coaches": await load_coach_starts(session, maps), "clubelo": await load_clubelo(session)}
+            "coaches": await load_coach_starts(session, maps), "clubelo": await load_clubelo(session),
+            **await load_prekickoff_inputs(session, maps)}
 
 
 # ---------------------------------------------------------------------------
@@ -471,7 +481,8 @@ def extra_features(matches: pd.DataFrame, inputs: dict[str, pd.DataFrame]) -> pd
                                      inputs.get("af_doubtful", empty), covered),
                  _af_form_features(matches, inputs.get("af_team_stats", empty)),
                  _coach_features(sides, inputs.get("coaches", empty)),
-                 _clubelo_features(sides, inputs.get("clubelo", empty))):
+                 _clubelo_features(sides, inputs.get("clubelo", empty)),
+                 prekickoff_features(matches, inputs)):
         per_side = per_side.merge(part, on=["match_id", "side"], how="left")
     wide = matches[["match_id"]].copy()
     for side in ("home", "away"):

@@ -21,8 +21,9 @@ FRONTEND = ROOT / "frontend" / "src"
 
 # Names allowed to be numbers in code: maths and fixed identifiers, not tunables.
 # PROJECT_ROOT: folder depth. The underscored names are fixed Windows API values (backend/core/process.py).
+# ELSEWHERE: the id standing for "a club outside our leagues" (backend/models/prekickoff.py).
 ALLOWED_NUMERIC_CONSTANTS = {"EPS", "_RETRYABLE_HTTP_STATUSES", "LOADER_LOCK", "NEWS_LOADER_LOCK", "PROJECT_ROOT", "_PROCESS_QUERY_LIMITED_INFORMATION",
-                             "_STILL_ACTIVE", "_FILETIME_EPOCH"}
+                             "_STILL_ACTIVE", "_FILETIME_EPOCH", "ELSEWHERE"}
 
 
 TIMED_CALLS = {"sleep", "manual_seed", "seed"}
