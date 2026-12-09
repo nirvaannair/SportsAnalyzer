@@ -283,7 +283,7 @@ function Body({ a }: { a: Analysis }) {
           <div className="mt-4">
             <ResultBar h={main.p_home} d={main.p_draw} a={main.p_away} strong />
             <div className="mt-2 flex flex-wrap justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-              <span>Expected goals {main.exp_home_goals?.toFixed(2) ?? '—'} – {main.exp_away_goals?.toFixed(2) ?? '—'}</span>
+              <span title="For information: the expected goals come from their own model, so they can differ a few points from the Over 2.5 chance, which is what bets use (model review ML 13)">Expected goals {main.exp_home_goals?.toFixed(2) ?? '—'} – {main.exp_away_goals?.toFixed(2) ?? '—'}</span>
               <span>Over 2.5 {pct(main.p_over25)} · Both score {pct(main.p_btts)}</span>
               <span>Model: {main.model}</span>
             </div>

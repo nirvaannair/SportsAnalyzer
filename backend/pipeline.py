@@ -15,6 +15,7 @@ import pandas as pd
 from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.core.settings import cfg
 from backend.database.models import ModelRun, Prediction
 from backend.evaluation.metrics import evaluate, load_prices
 from backend.models.backtest import MODELS, live_predictions, run_backtest
@@ -62,9 +63,28 @@ async def _store(session: AsyncSession, model: str, kind: str, preds: pd.DataFra
          **{c: _clean(row.get(c)) for c in PREDICTION_COLUMNS}}
         for row in preds.to_dict("records")
     ]
-    for start in range(0, len(records), 3000):
-        await session.execute(insert(Prediction), records[start:start + 3000])
-    return run.id
+    # Model review ML 14: a stored back-test once held 203 fewer rows than its own metrics were computed on, with no
+    # error. The rows are counted back after every store; on a shortfall they are written once more, and a second
+    # shortfall fails the store (the transaction rolls back, so the previous run stays).
+    expected = max(len(records), int(metrics.get("n") or 0))
+    for attempt in (1, 2):
+        batch = int(cfg("training.store_batch"))
+        for start in range(0, len(records), batch):
+            await session.execute(insert(Prediction), records[start:start + batch])
+        stored = await stored_rows(session, run.id)
+        if stored >= expected:
+            return run.id
+        log.error("%s %s run stored %d prediction rows, expected %d (attempt %d)", model, kind, stored, expected,
+                  attempt, extra={"component": "training"})
+        await session.execute(delete(Prediction).where(Prediction.run_id == run.id))
+    raise RuntimeError(f"{model} {kind}: stored {stored} prediction rows, expected {expected}")
+
+
+async def stored_rows(session: AsyncSession, run_id: int) -> int:
+    from sqlalchemy import func
+
+    return int((await session.execute(select(func.count()).select_from(Prediction).where(
+        Prediction.run_id == run_id))).scalar_one())
 
 
 async def backtest_and_store(session: AsyncSession, start: date,

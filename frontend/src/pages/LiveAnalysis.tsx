@@ -195,7 +195,7 @@ function ModelsStep({ match, defaultModel }: { match: LiveMatch; defaultModel: s
         </div>
       ))}
       {rows[0]?.exp_home_goals != null && (
-        <p className="pt-1 text-[11px] text-zinc-500">
+        <p className="pt-1 text-[11px] text-zinc-500" title="For information: the expected goals come from their own model, so they can differ a few points from the Over 2.5 chance, which is what bets use (model review ML 13)">
           Expected goals ({modelLabel(rows[0].model)}): {match.home} {rows[0].exp_home_goals?.toFixed(2)} – {rows[0].exp_away_goals?.toFixed(2)} {match.away}
           {' · '}Over 2.5: {pct(rows[0].p_over25, 0)} · Both score: {pct(rows[0].p_btts, 0)}
         </p>

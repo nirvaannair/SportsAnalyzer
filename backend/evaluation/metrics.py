@@ -84,6 +84,23 @@ async def load_prices(session: AsyncSession, match_ids: list[int]) -> pd.DataFra
     return wide.reset_index()
 
 
+def remove_margin(prices: np.ndarray) -> np.ndarray:
+    """Chances from one market's prices (one row per match), the bookmaker's margin removed by
+    evaluation.margin_method. "proportional" divides 1/price by the row's sum. "power" (the review's smaller notes:
+    proportional understates how good the market is on long shots, where most of the margin sits) raises 1/price to
+    the power k that makes the row sum to 1, which takes more off long shots."""
+    implied = 1 / np.asarray(prices, dtype=float)
+    if cfg("evaluation.margin_method") == "proportional":
+        return implied / implied.sum(axis=1, keepdims=True)
+    k = np.ones((len(implied), 1))
+    logs = np.log(np.clip(implied, EPS, 1))
+    for _ in range(int(cfg("evaluation.margin_iterations"))):  # Newton: sum(q^k) - 1 = 0, convex and decreasing
+        powered = implied ** k
+        k = k - (powered.sum(axis=1, keepdims=True) - 1) / (powered * logs).sum(axis=1, keepdims=True)
+    out = implied ** k
+    return out / out.sum(axis=1, keepdims=True)
+
+
 def market_reference(prices: pd.DataFrame, results: pd.DataFrame) -> dict[str, float] | None:
     """Reporting only: how the bookmakers' own (margin-removed) closing prices would have scored."""
     cols = ["1x2_home", "1x2_draw", "1x2_away"]
@@ -92,9 +109,41 @@ def market_reference(prices: pd.DataFrame, results: pd.DataFrame) -> dict[str, f
     merged = results.merge(prices, on="match_id").dropna(subset=cols)
     if merged.empty:
         return None
-    implied = 1 / merged[cols].to_numpy()
-    implied /= implied.sum(axis=1, keepdims=True)
-    return {**score_1x2(implied, _outcomes(merged)), "n": int(len(merged))}
+    implied = remove_margin(merged[cols].to_numpy())
+    return {**score_1x2(implied, _outcomes(merged)), "n": int(len(merged)), "method": cfg("evaluation.margin_method")}
+
+
+def market_reference_ou25(prices: pd.DataFrame, results: pd.DataFrame) -> dict[str, float] | None:
+    """Reporting only: the bookmakers' Over/Under 2.5 closing prices scored like the models' O/U chances (the review's
+    smaller notes: the market was compared on 1X2 only)."""
+    cols = ["ou25_over", "ou25_under"]
+    if not set(cols) <= set(prices.columns):
+        return None
+    merged = results.merge(prices, on="match_id").dropna(subset=cols)
+    if merged.empty:
+        return None
+    over = remove_margin(merged[cols].to_numpy())[:, 0]
+    total = merged["home_goals"].to_numpy() + merged["away_goals"].to_numpy()
+    return {"logloss": _binary_logloss(over, (total > cfg("picks.goal_line")).astype(float)), "n": int(len(merged))}
+
+
+def goals_consistency(preds: pd.DataFrame) -> dict[str, float] | None:
+    """Model review ML 13: how far a model's Over 2.5 chance is from what its own expected goals imply (Poisson on
+    the expected total). XGBoost trains each market separately, so they can disagree; only the chances are used for
+    bets, the expected goals are shown for information."""
+    from scipy.stats import poisson
+
+    cols = ["p_over25", "exp_home_goals", "exp_away_goals"]
+    if not set(cols) <= set(preds.columns):
+        return None
+    rows = preds.dropna(subset=cols)
+    if rows.empty:
+        return None
+    total = rows["exp_home_goals"].to_numpy(float) + rows["exp_away_goals"].to_numpy(float)
+    implied = 1 - poisson.cdf(np.floor(cfg("picks.goal_line")), total)
+    gap = np.abs(rows["p_over25"].to_numpy(float) - implied)
+    return {"mean_gap": round(float(gap.mean()), 4),
+            "share_far": round(float((gap > cfg("evaluation.goals_gap_far")).mean()), 4), "n": int(len(rows))}
 
 
 def simulate_bets(preds: pd.DataFrame, results: pd.DataFrame, prices: pd.DataFrame) -> list[dict[str, Any]]:
@@ -146,6 +195,8 @@ def evaluate(preds: pd.DataFrame, results: pd.DataFrame, prices: pd.DataFrame | 
             data["p_btts"].to_numpy(float),
             ((data["home_goals"] > 0) & (data["away_goals"] > 0)).to_numpy(float))
 
+    metrics["goals_consistency"] = goals_consistency(data)
+
     # Naive baseline: always predict the long-run home/draw/away frequencies.
     freq = np.bincount(outcome, minlength=3) / len(outcome)
     metrics["baseline_1x2"] = score_1x2(np.tile(freq, (len(outcome), 1)), outcome)
@@ -162,5 +213,6 @@ def evaluate(preds: pd.DataFrame, results: pd.DataFrame, prices: pd.DataFrame | 
     ]
     if prices is not None and not prices.empty:
         metrics["market_reference_1x2"] = market_reference(prices, data[["match_id", "home_goals", "away_goals"]])
+        metrics["market_reference_ou25"] = market_reference_ou25(prices, data[["match_id", "home_goals", "away_goals"]])
         metrics["simulated_bets"] = simulate_bets(preds, data[["match_id", "home_goals", "away_goals"]], prices)
     return metrics
