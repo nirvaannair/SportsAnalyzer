@@ -92,7 +92,7 @@ def _covers(run: ScrapeRun, start: date, end: date) -> bool:
         return False
     try:
         covered_from, covered_to = date.fromisoformat(args["date_from"]), date.fromisoformat(args["date_to"])
-        return covered_from <= start and covered_to >= end - timedelta(days=3)
+        return covered_from <= start and covered_to >= end - timedelta(days=cfg("scraper.cover_slack_days"))
     except (KeyError, ValueError):
         return False
 
@@ -101,7 +101,7 @@ def _is_backfill(run: ScrapeRun) -> bool:
     args = run.args or {}
     try:
         span = date.fromisoformat(args["date_to"]) - date.fromisoformat(args["date_from"])
-        return not args.get("leagues") and span > timedelta(days=60)
+        return not args.get("leagues") and span > timedelta(days=cfg("scraper.backfill_min_span_days"))
     except (KeyError, ValueError):
         return False
 
@@ -198,7 +198,8 @@ async def cycle(session: AsyncSession, today: date | None = None) -> dict[str, A
     if not auto["enabled"]:
         return {"scraper": "auto off"}
 
-    runs = (await session.execute(select(ScrapeRun).order_by(ScrapeRun.id.desc()).limit(200))).scalars().all()
+    runs = (await session.execute(select(ScrapeRun).order_by(ScrapeRun.id.desc())
+                                  .limit(cfg("scraper.health_runs")))).scalars().all()
     for run in runs:  # a process that died without reporting back
         if run.status in ACTIVE and not await asyncio.to_thread(runner.pid_alive, run.pid, run.started_at):
             run.status, run.finished_at = "failed", datetime.now(UTC)

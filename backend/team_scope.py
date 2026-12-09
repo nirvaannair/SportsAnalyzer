@@ -13,7 +13,6 @@ Team news pages filter with them (default teams.default_scope).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -78,9 +77,3 @@ async def team_divisions(session: AsyncSession) -> dict[int, Division]:
         GROUP BY 1, 2, 3
     """))).all()
     return divisions_from_rows([(int(a), int(b), str(c), int(d)) for a, b, c, d in rows])
-
-
-def scopes_view() -> dict[str, Any]:
-    return {"default": cfg("teams.default_scope"),
-            "scopes": [{"key": key, "label": s["label"], "tiers": list(s.get("tiers") or [])}
-                       for key, s in cfg("teams.scopes").items()]}

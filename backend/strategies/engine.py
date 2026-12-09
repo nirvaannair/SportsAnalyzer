@@ -19,6 +19,7 @@ only) the market-average price. Every leg of every bet gets its own result row
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from collections import Counter
 from contextlib import asynccontextmanager
@@ -81,6 +82,16 @@ async def cycle_lock(session: AsyncSession):
 # ----------------------------------------------------------------------------- inputs
 
 async def upcoming_predictions(session: AsyncSession, model: str) -> list[dict[str, Any]]:
+    """upcoming_predictions for one database session (one request or one cycle): every strategy and every model check
+    in it shares one load per model (code review P1/P2: each strategy loaded and corrected them again). Each caller
+    gets its own copy, so changing one changes nothing for the others."""
+    cache = session.info.setdefault("upcoming_predictions", {})
+    if model not in cache:
+        cache[model] = await _load_upcoming_predictions(session, model)
+    return copy.deepcopy(cache[model])
+
+
+async def _load_upcoming_predictions(session: AsyncSession, model: str) -> list[dict[str, Any]]:
     """The model's live chances for matches still to come. "Still to come" is decided by kick-off time, else by the
     match date in its league's zone (code review L5: the laptop's India date dropped evening matches early).
 

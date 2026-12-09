@@ -45,16 +45,17 @@ _state: dict[str, Any] = {"component": "app", "process": "app", "ids": {}, "hand
 
 # ----------------------------------------------------------------------------- secrets
 
-@lru_cache(maxsize=1)
-def _secret_values() -> tuple[str, ...]:
+@lru_cache(maxsize=4)
+def _secret_values(pattern: str | None = None, min_length: int | None = None) -> tuple[str, ...]:
     """Values of env / .env variables whose name looks secret, longest first (so a URL is masked before its
-    password alone would be)."""
+    password alone would be). Cached per setting value: a changed logs.secret_env_pattern applies without a restart
+    (code review section 7)."""
     from urllib.parse import urlparse
 
     from dotenv import dotenv_values
 
-    names = re.compile(cfg("logs.secret_env_pattern"))
-    shortest = cfg("logs.secret_min_length")
+    names = re.compile(pattern if pattern is not None else cfg("logs.secret_env_pattern"))
+    shortest = min_length if min_length is not None else cfg("logs.secret_min_length")
     values: set[str] = set()
     env = {**{k: v for k, v in dotenv_values(ENV_FILE).items() if v}, **os.environ}
     for name, value in env.items():
@@ -67,16 +68,24 @@ def _secret_values() -> tuple[str, ...]:
     return tuple(sorted(values, key=len, reverse=True))
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=4)
+def _compiled(patterns: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
+    return tuple(re.compile(p) for p in patterns)
+
+
 def _patterns() -> tuple[re.Pattern[str], ...]:
-    return tuple(re.compile(p) for p in cfg("logs.redact_patterns"))
+    """The masking patterns, compiled once per setting value (a changed logs.redact_patterns applies at once)."""
+    return _compiled(tuple(cfg("logs.redact_patterns")))
+
+
+_patterns.cache_clear = _compiled.cache_clear  # type: ignore[attr-defined]
 
 
 def redact(text: str | None) -> str | None:
     """Mask secrets: known secret values, then anything shaped like `token=...`, `Bearer ...` or a URL password."""
     if not text:
         return text
-    for value in _secret_values():
+    for value in _secret_values(cfg("logs.secret_env_pattern"), cfg("logs.secret_min_length")):
         if value in text:
             text = text.replace(value, "***")
     for pattern in _patterns():
@@ -330,7 +339,7 @@ class DatabaseHandler(logging.Handler):
             except queue.Empty:
                 continue
             except Exception:
-                time.sleep(1)
+                time.sleep(cfg("logs.flush_seconds"))  # an unexpected queue error: wait a flush interval
                 continue
             try:
                 if self._stop.is_set():
@@ -345,7 +354,7 @@ class DatabaseHandler(logging.Handler):
         deadline = time.monotonic() + (cfg("logs.exit_flush_seconds") if timeout is None else timeout)
         while self.queue.unfinished_tasks and time.monotonic() < deadline:
             if self.queue.empty():
-                time.sleep(0.01)  # the writer thread is saving a batch right now
+                time.sleep(cfg("logs.flush_poll_seconds"))  # the writer thread is saving a batch right now
             else:
                 self._save(self._drain())
 

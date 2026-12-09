@@ -245,6 +245,10 @@ async def _pending_mapping(session, mapping_id: int) -> ProviderEntityMapping:
 async def resolve(mapping_id: int, body: ResolveBody) -> dict[str, Any]:
     async with AsyncSessionFactory() as session:
         mapping = await _pending_mapping(session, mapping_id)
+        if mapping.status != MappingStatus.UNRESOLVED.value:
+            # Two answers to the same question (two tabs, a double click): the second one doesn't overwrite the first
+            # (code review section 7). Undo a link with "unlink" first.
+            raise HTTPException(409, f"'{mapping.provider_label}' was already answered ({mapping.status})")
         team = await session.get(Team, body.team_id)
         if team is None:
             raise HTTPException(404, "Team not found")

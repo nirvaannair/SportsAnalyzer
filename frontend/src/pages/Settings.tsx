@@ -155,6 +155,7 @@ export default function Settings() {
   const invalid = draft?.invalid.length ?? 0
   const overridden = current && data.data?.overrides && current in data.data.overrides
   const needsRestart = current && data.data?.restart_sections.includes(current)
+  const restartKeys = current ? (data.data?.restart_keys ?? []).filter((k) => k.startsWith(`${current}.`)) : []
 
   return (
     <>
@@ -182,6 +183,7 @@ export default function Settings() {
           <CardHeader title={current ? current.replaceAll('_', ' ') : 'Loading…'} aside={
             <div className="flex items-center gap-2">
               {needsRestart && <Badge tone="warn">applies after restart</Badge>}
+              {!needsRestart && restartKeys.length > 0 && <Badge tone="warn">{restartKeys.map((k) => k.slice(current!.length + 1)).join(', ')} applies after restart</Badge>}
               {invalid > 0 && <span className="text-xs text-rose-400">Fix {invalid === 1 ? 'the highlighted value' : `${invalid} highlighted values`} to save</span>}
               {overridden && (
                 <button onClick={() => reset.mutate()} className="flex items-center gap-1 rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-300 transition-colors hover:bg-zinc-800">

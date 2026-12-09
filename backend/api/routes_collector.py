@@ -56,14 +56,6 @@ async def change(body: CollectorPatch) -> dict[str, Any]:
         return await engine.overview(session)
 
 
-@router.post("/plan")
-async def plan() -> dict[str, Any]:
-    async with AsyncSessionFactory() as session:
-        added = await engine.plan(session)
-        await session.commit()
-    return {"added": added}
-
-
 @router.post("/providers/{name}/retry-failed")
 async def retry_failed(name: str) -> dict[str, Any]:
     if name not in PROVIDERS:

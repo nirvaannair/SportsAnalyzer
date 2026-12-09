@@ -19,6 +19,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Any
 
 from sqlalchemy import and_, select
@@ -29,16 +30,17 @@ from backend.database.models import Competition, Match, ProviderEntityMapping, T
 from backend.identity.mappings import MappingStatus, ResolutionMethod
 from backend.identity.normalization import EntityNameNormalizer
 
-# Words that carry no identity in club names.
-_normalizer = EntityNameNormalizer(
-    remove_tokens=["fc", "cf", "afc", "sc", "ac", "ssc", "as", "us", "club", "calcio", "de", "the", "1"],
-)
+
+@lru_cache(maxsize=4)
+def _normalizer(words: tuple[str, ...]) -> EntityNameNormalizer:
+    """Club names without the words that carry no identity (identity.name_noise_words)."""
+    return EntityNameNormalizer(remove_tokens=list(words))
 
 
 
 def normalize(name: str) -> str:
     try:
-        return _normalizer.normalize(name).normalized
+        return _normalizer(tuple(cfg("identity.name_noise_words"))).normalize(name).normalized
     except ValueError:
         return name.casefold().strip()
 
@@ -133,25 +135,28 @@ async def resolve_mapping(session: AsyncSession, mapping: ProviderEntityMapping,
     best = candidates[0] if candidates else None
     runner_up = candidates[1] if len(candidates) > 1 else None
     decision: tuple[str, float] | None = None
+    rules = cfg("identity.rules")
+    same, few, close = rules["same_name"], rules["few_results"], rules["close_name"]
 
     if best and usable >= cfg("identity.min_fixtures") and best.fixture_score is not None:
         second = (runner_up.fixture_score or 0) if runner_up else 0
         if best.fixture_score >= cfg("identity.auto_accept") and second <= cfg("identity.max_runner_up"):
             decision = (ResolutionMethod.COMPOSITE_SCORE.value, best.fixture_score)
-    elif best and best.name_score == 1.0 and (not runner_up or runner_up.name_score < 0.9):
-        decision = (ResolutionMethod.NAME_AND_CONTEXT.value, 0.97)
-    elif best and usable >= 2 and best.fixture_score == 1.0:
+    elif best and best.name_score == 1.0 and (not runner_up or runner_up.name_score < same["runner_up_below"]):
+        decision = (ResolutionMethod.NAME_AND_CONTEXT.value, same["confidence"])
+    elif best and usable >= few["min_results"] and best.fixture_score == 1.0:
         # Few results, but every one of them lines up with this team.
         second = (runner_up.fixture_score or 0) if runner_up else 0
-        if usable >= 3 and second <= 0.34:
-            decision = (ResolutionMethod.COMPOSITE_SCORE.value, 0.92)
-        elif best.name_score >= 0.5 and second <= 0.5:
-            decision = (ResolutionMethod.COMPOSITE_SCORE.value, 0.9)
-    elif best and best.name_score >= 0.8 and (best.fixture_score is None or best.fixture_score >= 0.5):
+        if usable >= few["clear_min_results"] and second <= few["clear_runner_up_max"]:
+            decision = (ResolutionMethod.COMPOSITE_SCORE.value, few["clear_confidence"])
+        elif best.name_score >= few["min_name"] and second <= few["runner_up_max"]:
+            decision = (ResolutionMethod.COMPOSITE_SCORE.value, few["confidence"])
+    elif best and best.name_score >= close["min_name"] and (best.fixture_score is None
+                                                           or best.fixture_score >= close["min_results_share"]):
         # Very close name ("Birmingham City" / "Birmingham"), clearly ahead, results don't disagree.
         by_name = sorted((c.name_score for c in candidates), reverse=True)
-        if len(by_name) < 2 or by_name[1] <= best.name_score - 0.15:
-            decision = (ResolutionMethod.NAME_AND_CONTEXT.value, 0.9)
+        if len(by_name) < 2 or by_name[1] <= best.name_score - close["margin"]:
+            decision = (ResolutionMethod.NAME_AND_CONTEXT.value, close["confidence"])
 
     if decision is None or best is None or best.team_id in taken:
         mapping.status = MappingStatus.UNRESOLVED.value
@@ -199,6 +204,7 @@ async def resolve_unresolved_teams(session: AsyncSession) -> dict[str, int]:
 
 async def link_fixtures_to_matches(session: AsyncSession, provider: str = "api_football") -> int:
     """Map a provider's fixtures to canonical matches once both teams are resolved."""
+    window = timedelta(days=cfg("identity.link_day_window"))
     team_map = dict((await session.execute(
         select(ProviderEntityMapping.provider_entity_id, ProviderEntityMapping.canonical_id).where(
             ProviderEntityMapping.provider_name == provider,
@@ -224,7 +230,7 @@ async def link_fixtures_to_matches(session: AsyncSession, provider: str = "api_f
         match_id = (await session.execute(
             select(Match.id).where(
                 Match.home_team_id == home, Match.away_team_id == away,
-                Match.match_date.between(d - timedelta(days=1), d + timedelta(days=1)),
+                Match.match_date.between(d - window, d + window),
             )
         )).scalar_one_or_none()
         if match_id is not None:

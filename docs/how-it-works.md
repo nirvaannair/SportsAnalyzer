@@ -248,8 +248,9 @@ A real order is only sent if all of these hold:
   - Stake's kickoff is at least 10 minutes away and within 3 hours of ours;
   - it is the same league, with home-to-home and away-to-away names matching;
   - both teams are in a tracked division.
-- **`.env` caps**: `STAKE_MAX_BET` (₹1), `STAKE_TEST_BUDGET` (₹20 total), `STAKE_MAX_BETS_PER_DAY` (10), and approval
-  needed above `STAKE_APPROVAL_ABOVE`.
+- **Optional `.env` caps** (none set by default since 2026-12-05): `STAKE_MAX_BET` per bet, `STAKE_TEST_BUDGET` in
+  total and `STAKE_MAX_BETS_PER_DAY`; the Stake wallet always caps a real stake. Approval is needed above
+  `STAKE_APPROVAL_ABOVE`.
 
 Results come back through the helper reading your **Settled** bets list every 10 minutes. Each leg is then
 compared with our own score.

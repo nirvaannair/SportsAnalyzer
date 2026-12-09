@@ -48,8 +48,22 @@ def install(proactor: Any = None) -> bool:
         outer: asyncio.Future = self._loop.create_future()
         current: list[asyncio.Future] = []
 
-        def start() -> None:
-            inner = original(self, listener)
+        def start(retries: int = 0) -> None:
+            try:
+                inner = original(self, listener)
+            except BaseException as exc:
+                # The retried accept can fail straight away, inside the callback below: before, that exception was
+                # lost and the listener stopped silently with the process still up (code review section 7). A
+                # dropped client is retried up to app.accept_retry_limit times in a row; anything else fails the
+                # accept as asyncio itself would.
+                from backend.core.settings import cfg
+
+                if dropped(exc) and listener.fileno() != -1 and retries < int(cfg("app.accept_retry_limit")):
+                    log.warning("a client dropped its connection before it was accepted (%s); still listening", exc)
+                    start(retries + 1)
+                elif not outer.done():
+                    outer.set_exception(exc)
+                return
             current[:] = [inner]
 
             def done(f: asyncio.Future) -> None:

@@ -62,8 +62,10 @@ async def events(session: AsyncSession, *, level: str | None = None, components:
             where.append("(message ~* :search OR coalesce(exception, '') ~* :search)")
             params["search"] = search
         else:
-            where.append("(message ILIKE :search OR coalesce(exception, '') ILIKE :search)")
-            params["search"] = f"%{search}%"
+            # %, _ and \ are plain text, as in salog (code review section 7): "50%" finds "50%", not "50" + anything.
+            where.append(r"(message ILIKE :search ESCAPE '\' OR coalesce(exception, '') ILIKE :search ESCAPE '\')")
+            escaped = search.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+            params["search"] = f"%{escaped}%"
     order = "id DESC"
     if after_id is not None:
         where.append("id > :after_id")

@@ -594,8 +594,7 @@ def _header_int(headers: httpx.Headers, name: str | None) -> int | None:
 
 
 def _remaining(provider: str, headers: httpx.Headers) -> int | None:
-    name = {"api_football": "x-ratelimit-requests-remaining"}.get(provider) \
-        or cfg(f"collector.providers.{provider}", {}).get("remaining_header")
+    name = cfg(f"collector.providers.{provider}", {}).get("remaining_header")
     value = headers.get(name) if name else None
     try:
         return int(value) if value is not None else None
@@ -620,11 +619,12 @@ def classify(provider: str, status_code: int, payload: Any) -> tuple[str, str | 
             # day's quota (code review D4: it used to pause the provider until UTC midnight).
             if any(word in low for word in cfg("collector.rate_limit_words")):
                 return "retry", message
-            if "request" in low and ("limit" in low or "day" in low):
+            words = cfg("collector.error_words")
+            if any(all(word in low for word in group) for group in words["quota"]):
                 return "quota", message
-            if "token" in low or "key" in low or "subscription" in low:
+            if any(word in low for word in words["auth"]):
                 return "auth", message
-            if "plan" in low or "season" in low or "free" in low:
+            if any(word in low for word in words["unavailable"]):
                 return "unavailable", message
             return "failed", message
     if status_code == 200:
@@ -1144,10 +1144,11 @@ async def loop() -> None:
 
 async def _loop() -> None:
     load_dotenv(ENV_FILE)
-    await asyncio.sleep(25)  # let the server finish starting
+    await asyncio.sleep(cfg("collector.startup_delay_seconds"))  # let the server finish starting
     planned_at: datetime | None = None
     LOOP.update(started_at=datetime.now(UTC), last_pass_at=None, last_error=None, last_error_at=None)
-    async with httpx.AsyncClient(timeout=30, headers={"User-Agent": "SportsAnalyzer/0.1 (personal research)"}) as client:
+    async with httpx.AsyncClient(timeout=cfg("collector.http_timeout_seconds"),
+                                 headers={"User-Agent": cfg("app.user_agent")}) as client:
         while True:
             try:
                 # Re-plan often: new seasons, refreshes that are due, match details for newly finished fixtures.
@@ -1174,7 +1175,7 @@ async def _loop() -> None:
             except Exception as exc:
                 log.exception("collector tick failed")
                 LOOP.update(last_error=f"{type(exc).__name__}: {str(exc)[:300]}", last_error_at=datetime.now(UTC))
-                await asyncio.sleep(30)
+                await asyncio.sleep(cfg("collector.error_pause_seconds"))
                 wait = 1.0
             await asyncio.sleep(wait)
 

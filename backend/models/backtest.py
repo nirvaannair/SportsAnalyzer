@@ -33,7 +33,7 @@ def _elo_predictions(matches: pd.DataFrame, cutoffs: list[pd.Timestamp]) -> pd.D
         before = ratings[(ratings["status"] == "finished") & (ratings["date"] < start)].dropna(
             subset=["home_goals", "away_goals"])
         train = before[before["date"] >= first_day]
-        if len(train) < 200:  # short history: use everything rather than nothing
+        if len(train) < cfg("elo.min_train_rows"):  # short history: use everything rather than nothing
             train = before
         model = EloOutcomeModel().fit(train["elo_home"], train["elo_away"],
                                       train["home_goals"], train["away_goals"])
@@ -106,7 +106,7 @@ def live_predictions(matches: pd.DataFrame, as_of: pd.Timestamp,
     Includes matches from the past week whose result has not been published yet.
     """
     assert_odds_free(matches.columns)
-    window_start = as_of - pd.Timedelta(days=7)
+    window_start = as_of - pd.Timedelta(days=cfg("training.upcoming_days_back"))
     upcoming = matches[(matches["status"] == "scheduled") & (matches["date"] >= window_start)]
     if upcoming.empty:
         return {name: pd.DataFrame() for name in MODELS}

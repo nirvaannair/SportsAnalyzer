@@ -29,7 +29,6 @@ import Overview from './pages/Overview'
 import Patterns from './pages/Patterns'
 import Players from './pages/Players'
 import Results from './pages/Results'
-import Placeholder from './pages/Placeholder'
 import ValueBets from './pages/ValueBets'
 import { refresh } from './lib/settings'
 
@@ -37,8 +36,6 @@ type NavItem = {
   to: string
   label: string
   icon: ComponentType<{ className?: string }>
-  phase?: number
-  blurb?: string
 }
 
 const NAV: { section: string; items: NavItem[] }[] = [
@@ -107,7 +104,7 @@ function Sidebar() {
               {section}
             </div>
             <ul className="space-y-0.5">
-              {items.map(({ to, label, icon: Icon, phase }) => (
+              {items.map(({ to, label, icon: Icon }) => (
                 <li key={to}>
                   <NavLink
                     to={to}
@@ -122,7 +119,6 @@ function Sidebar() {
                   >
                     <Icon className="size-4 shrink-0" />
                     <span className="flex-1">{label}</span>
-                    {phase && <span className="text-[11px] text-zinc-600">P{phase}</span>}
                     {to === '/identity' && reviewCount > 0 && (
                       <span className="tabular rounded-md bg-amber-400/10 px-1.5 text-[11px] font-medium text-amber-300">{reviewCount}</span>
                     )}
@@ -158,7 +154,6 @@ function Sidebar() {
 }
 
 export default function App() {
-  const placeholders = NAV.flatMap((s) => s.items).filter((i) => i.phase)
   const { pathname } = useLocation()
   return (
     <div className="flex min-h-screen">
@@ -190,20 +185,6 @@ export default function App() {
             <Route path="/strategies" element={<Navigate to="/" replace />} />
             <Route path="/identity" element={<IdentityReview />} />
             <Route path="/logs" element={<Logs />} />
-            {placeholders.map((item) => (
-              <Route
-                key={item.to}
-                path={item.to}
-                element={
-                  <Placeholder
-                    title={item.label}
-                    icon={<item.icon className="size-6" />}
-                    phase={item.phase!}
-                    blurb={item.blurb!}
-                  />
-                }
-              />
-            ))}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
           </ErrorBoundary>

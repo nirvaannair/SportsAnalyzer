@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import math
 import re
+import time
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -131,7 +132,21 @@ def _num(value: Any) -> float | None:
 
 # --------------------------------------------------------------------------- the data feeding the models
 
+_SOURCES_CACHE: dict[str, Any] = {"at": None, "data": None}
+
+
 async def _sources(session) -> list[dict[str, Any]]:
+    """The source counts, kept for live.sources_cache_seconds (code review P2): about ten count(*) queries, one over
+    1.4M player rows, ran on every 60-second poll of this page and took 1.6-2.6 s."""
+    now = time.monotonic()
+    if _SOURCES_CACHE["data"] is not None and now - _SOURCES_CACHE["at"] < cfg("live.sources_cache_seconds"):
+        return _SOURCES_CACHE["data"]
+    data = await _count_sources(session)
+    _SOURCES_CACHE.update(at=now, data=data)
+    return data
+
+
+async def _count_sources(session) -> list[dict[str, Any]]:
     """Each kind of data and how much of it the models can draw on today."""
     from backend.database.models import MatchPlayer
 

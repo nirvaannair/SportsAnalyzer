@@ -27,10 +27,27 @@ Log 'info' 'stopping the API and dashboard'
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
     Where-Object { $_.CommandLine -match 'SportsAnalyzer (API|dashboard)' } |
     ForEach-Object { taskkill /PID $_.ProcessId /T /F *> $null }
+# A port's listener counts as the app only if its command line (or a parent's, up to 3 levels: uvicorn under its
+# PowerShell window) names this folder (code review section 7): another program on the port is never taken for the
+# app, nor stopped.
+function PortOwners($port) {
+    @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
+}
+function IsOurs($id) {
+    $p = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue
+    for ($i = 0; $p -and $i -le 3; $i++) {
+        if ($p.CommandLine -and $p.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+        $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($p.ParentProcessId)" -ErrorAction SilentlyContinue
+    }
+    $false
+}
 foreach ($port in $s.api_port, $s.dashboard_port) {
-    $owners = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
-        Select-Object -ExpandProperty OwningProcess -Unique
-    foreach ($id in $owners) {
+    foreach ($id in PortOwners $port) {
+        if (-not (IsOurs $id)) {
+            Write-Host "Left the program on port $port alone (pid $id): it isn't SportsAnalyzer"
+            Log 'warning' "port $port is held by another program (pid $id): not stopped"
+            continue
+        }
         taskkill /PID $id /T /F *> $null
         Write-Host "Stopped the process on port $port"
         Log 'info' "stopped the process on port $port (pid $id)"
@@ -38,7 +55,7 @@ foreach ($port in $s.api_port, $s.dashboard_port) {
 }
 # Anything left: uvicorn's parent process, a scrape or training run
 Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
-    Where-Object { $_.CommandLine -match 'backend\.api\.main|backend\.scraping\.run|backend\.training' } |
+    Where-Object { $_.CommandLine -match 'backend\.api\.main|backend\.scraping\.run|backend\.training|backend\.patterns' } |
     ForEach-Object { taskkill /PID $_.ProcessId /T /F *> $null }
 
 if ($Database) {

@@ -3,11 +3,11 @@
 // learned, and, ONLY if execution is switched on in the dashboard, asks for the next bet
 // you approved and places it from this tab, using this tab's own logged-in session.
 
-const VERSION = '0.1.11';
+const VERSION = '0.1.12';
 const MARK = '__sportsanalyzer__';
-const POLL_MS = 5000;
-const REQUEST_TIMEOUT_MS = 30000; // a request that hangs (e.g. the app restarting) is given up after this
-const WATCHDOG_MS = 180000; // a tick stuck longer than this is abandoned so the helper never freezes
+// Timings come from the app's settings with every heartbeat ([stake] helper_*_seconds, code review section 9);
+// these are only used until the first heartbeat answers.
+const timing = { pollMs: 5000, requestTimeoutMs: 30000, watchdogMs: 180000 };
 const BALANCES = `query UserBalances { user { id balances { available { amount currency } vault { amount currency } } } }`;
 
 let learnMode = false;
@@ -21,7 +21,7 @@ let lastBetList = 0; // when your Stake bets were last refreshed
 
 const send = (message) => Promise.race([
   new Promise((resolve) => chrome.runtime.sendMessage(message, resolve)),
-  new Promise((resolve) => setTimeout(() => resolve({ ok: false, error: 'timeout' }), REQUEST_TIMEOUT_MS)),
+  new Promise((resolve) => setTimeout(() => resolve({ ok: false, error: 'timeout' }), timing.requestTimeoutMs)),
 ]);
 
 // Problems go to the app's log (Logs page / salog), once per kind until the message changes.
@@ -72,7 +72,7 @@ async function accessToken() {
 async function graphql(body) {
   const { token } = await accessToken();
   const response = await fetch(`${location.origin}/_api/graphql`, {
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timing.requestTimeoutMs),
     method: 'POST',
     credentials: 'include',
     headers: { 'content-type': 'application/json', ...(token ? { 'x-access-token': token } : {}) },
@@ -227,7 +227,7 @@ async function placeNext() {
 }
 
 async function tick() {
-  if (busy && Date.now() - busySince < WATCHDOG_MS) return;
+  if (busy && Date.now() - busySince < timing.watchdogMs) return;
   const token = ++tickToken;
   busy = true;
   busySince = Date.now();
@@ -246,6 +246,7 @@ async function tick() {
                  user_id: ownerId },
     });
     if (!beat || !beat.ok) return;
+    applyTiming(beat.flags);
     // A newer helper on disk: reload into it now, before any bet starts, so a reload never cuts a bet short (R8).
     if (await selfUpdate(beat.flags)) return;
     setLearn(Boolean(beat.flags.learn_mode));
@@ -298,5 +299,17 @@ async function tick() {
   }
 }
 
-setInterval(tick, POLL_MS);
-setTimeout(tick, 1500);
+function applyTiming(flags) {
+  const ms = (seconds) => (typeof seconds === 'number' && seconds > 0 ? seconds * 1000 : null);
+  timing.pollMs = ms(flags.poll_seconds) ?? timing.pollMs;
+  timing.requestTimeoutMs = ms(flags.request_timeout_seconds) ?? timing.requestTimeoutMs;
+  timing.watchdogMs = ms(flags.watchdog_seconds) ?? timing.watchdogMs;
+}
+
+// The next tick is scheduled with the newest poll interval (a fixed setInterval ignored the app's setting). A tick
+// isn't waited for, as with setInterval: one that hangs is abandoned by the watchdog in the next tick.
+function loop() {
+  tick().catch(() => {});
+  setTimeout(loop, timing.pollMs);
+}
+setTimeout(loop, 1500);

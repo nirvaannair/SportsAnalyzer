@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import re
 from typing import Any
 
@@ -13,8 +14,9 @@ from backend.core.settings import cfg
 
 router = APIRouter(prefix="/api/settings")
 
-# Sections that only take effect after a restart (they are read once at start-up).
-RESTART_SECTIONS = ("leagues", "collector")
+# Sections and single settings that only take effect after a restart (they are read once at start-up).
+RESTART_SECTIONS = ("leagues", "collector", "startup")
+RESTART_KEYS = ("logs.queue_size",)
 
 
 class Patch(BaseModel):
@@ -87,18 +89,71 @@ def _check(patch: dict[str, Any], defaults: dict[str, Any], path: str = "") -> N
         elif isinstance(current, bool) != isinstance(value, bool):
             raise HTTPException(400, f"{where!r} must be true or false")
         elif isinstance(current, (int, float)) and not isinstance(current, bool):
-            if not isinstance(value, (int, float)) or isinstance(value, bool):
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or value != value:
                 raise HTTPException(400, f"{where!r} must be a number")
+            if isinstance(current, int) and not float(value).is_integer():
+                raise HTTPException(400, f"{where!r} must be a whole number")
+            _range(where, current, value)
         elif isinstance(current, str) and not isinstance(value, str):
             raise HTTPException(400, f"{where!r} must be text")
-        elif isinstance(current, list) and not isinstance(value, list):
-            raise HTTPException(400, f"{where!r} must be a list")
+        elif isinstance(current, list):
+            if not isinstance(value, list):
+                raise HTTPException(400, f"{where!r} must be a list")
+            _items(where, current, value)
+
+
+def _range(where: str, default: float, value: float) -> None:
+    """Ranges (code review section 7): those in app.setting_ranges (shell-style patterns on the dotted name, first
+    match wins), and a setting whose default is 0 or more can't go below 0."""
+    for pattern, bounds in cfg("app.setting_ranges").items():
+        low, high = ([*bounds, None, None])[:2]  # [low] alone: no upper limit
+        if fnmatch.fnmatchcase(where, pattern):
+            if (low is not None and value < low) or (high is not None and value > high):
+                raise HTTPException(400, f"{where!r} must be between {low} and {high}" if high is not None
+                                    else f"{where!r} must be at least {low}")
+            return
+    if default >= 0 and value < 0:
+        raise HTTPException(400, f"{where!r} can't be negative")
+
+
+def _items(where: str, default: list[Any], value: list[Any]) -> None:
+    """List items keep the shape of the default's items (code review section 7): a leagues entry without `code`
+    crashed the API at start-up. Group items need every key all default items have, each of the same kind; plain
+    items the same kind as the default's."""
+    if not default:
+        return
+    if all(isinstance(d, dict) for d in default):
+        required = set.intersection(*(set(d) for d in default))
+        for i, item in enumerate(value):
+            if not isinstance(item, dict):
+                raise HTTPException(400, f"{where!r} item {i + 1} must be a group of settings")
+            missing = sorted(required - set(item))
+            if missing:
+                raise HTTPException(400, f"{where!r} item {i + 1} is missing {', '.join(missing)}")
+            for key in required:
+                _same_kind(f"{where}[{i + 1}].{key}", default[0][key], item[key])
+        return
+    for i, item in enumerate(value):
+        _same_kind(f"{where}[{i + 1}]", default[0], item)
+
+
+def _same_kind(where: str, default: Any, value: Any) -> None:
+    number = (int, float)
+    if isinstance(default, bool) or isinstance(value, bool):
+        ok = isinstance(default, bool) == isinstance(value, bool)
+    elif isinstance(default, number):
+        ok = isinstance(value, number)
+    else:
+        ok = isinstance(value, type(default))
+    if not ok:
+        raise HTTPException(400, f"{where!r} must be like {default!r}")
 
 
 @router.get("")
 async def get_settings() -> dict[str, Any]:
     return {"effective": store.settings(), "defaults": store.defaults(), "overrides": store.overrides(),
-            "restart_sections": list(RESTART_SECTIONS), "read_only": read_only_keys(store.defaults())}
+            "restart_sections": list(RESTART_SECTIONS), "restart_keys": list(RESTART_KEYS),
+            "read_only": read_only_keys(store.defaults())}
 
 
 @router.patch("")
@@ -113,8 +168,3 @@ async def reset(section: str | None = None) -> dict[str, Any]:
     store.reset_overrides(section)
     return await get_settings()
 
-
-@router.get("/leagues")
-async def leagues() -> list[dict[str, Any]]:
-    return [{"code": lg["code"], "name": lg["name"], "country": lg["country"], "tier": lg["tier"]}
-            for lg in cfg("leagues")]

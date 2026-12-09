@@ -28,7 +28,7 @@ def _load() -> tuple[League, ...]:
     """Leagues come from config/settings.toml ([[leagues]]); restart after editing them."""
     return tuple(
         League(lg["code"], lg["name"], lg["country"], int(lg["tier"]), lg["fdcuk"], int(lg["api_football"]),
-               lg.get("timezone", "Europe/London"), lg["espn"])
+               lg["timezone"], lg["espn"])
         for lg in cfg("leagues")
     )
 

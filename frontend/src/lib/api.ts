@@ -746,11 +746,11 @@ export const api = {
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]))
     return request<NewsArticleRow[]>(`/api/news/articles?${qs}`)
   },
-  settings: () => request<{ effective: Record<string, unknown>; defaults: Record<string, unknown>; overrides: Record<string, unknown>; restart_sections: string[]; read_only: string[] }>('/api/settings'),
+  settings: () => request<{ effective: Record<string, unknown>; defaults: Record<string, unknown>; overrides: Record<string, unknown>; restart_sections: string[]; restart_keys?: string[]; read_only: string[] }>('/api/settings'),
   saveSettings: (values: Record<string, unknown>) =>
-    patch<{ effective: Record<string, unknown>; defaults: Record<string, unknown>; overrides: Record<string, unknown>; restart_sections: string[]; read_only: string[] }>('/api/settings', { values }),
+    patch<{ effective: Record<string, unknown>; defaults: Record<string, unknown>; overrides: Record<string, unknown>; restart_sections: string[]; restart_keys?: string[]; read_only: string[] }>('/api/settings', { values }),
   resetSettings: (section: string) =>
-    post<{ effective: Record<string, unknown>; defaults: Record<string, unknown>; overrides: Record<string, unknown>; restart_sections: string[]; read_only: string[] }>(`/api/settings/reset?section=${encodeURIComponent(section)}`),
+    post<{ effective: Record<string, unknown>; defaults: Record<string, unknown>; overrides: Record<string, unknown>; restart_sections: string[]; restart_keys?: string[]; read_only: string[] }>(`/api/settings/reset?section=${encodeURIComponent(section)}`),
   forwardSummary: () => request<{ models: ForwardModel[]; market: { logloss: number; n: number } | null; calibration_min_matches: number; min_bets_for_roi: number; first_prediction: string | null }>('/api/forward/summary'),
   forwardPredictions: (model: string, status: 'open' | 'settled') =>
     request<ForwardPredictionRow[]>(`/api/forward/predictions?model=${encodeURIComponent(model)}&status=${status}`),
@@ -764,7 +764,6 @@ export const api = {
   stakeSettings: (body: { execution_enabled?: boolean; learn_mode?: boolean }) => post('/api/stake/settings', body),
   stakeOutcomes: (q: string, mainMarkets = true) =>
     request<StakeOutcome[]>(`/api/stake/outcomes?q=${encodeURIComponent(q)}&main_markets=${mainMarkets}`),
-  stakeOperations: () => request<{ name: string; kind: string; seen: number; last_seen_at: string; is_bet: boolean }[]>('/api/stake/operations'),
   stakeOrders: () => request<StakeOrder[]>('/api/stake/orders'),
   stakeCreateOrder: (outcome_id: string, amount: number) => post<StakeOrder>('/api/stake/orders', { outcome_id, amount }),
   stakeApprove: (id: number) => post(`/api/stake/orders/${id}/approve`),
