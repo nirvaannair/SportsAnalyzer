@@ -31,6 +31,7 @@ class StartTraining(BaseModel):
     first_test_season: int | None = None  # default: derived from the data
     feature_groups: dict[str, bool] | None = None  # default: training.feature_groups.*.default in settings
     auto_select: bool | None = None  # default: training.auto_select (test each group, keep what helps)
+    tune: bool = False  # tune the model settings in this run even when it isn't due (tuning.every_days)
 
 
 def _json(run: TrainingRun, full: bool = True) -> dict[str, Any]:
@@ -73,7 +74,29 @@ async def info() -> dict[str, Any]:
             "auto_select": cfg("training.auto_select"),
             "feature_groups": [{"name": n, "label": g["label"], "about": g["about"]}
                                for n, g in cfg("training.feature_groups").items()],
-            "models": [{"name": n, **i, "saved": saved[n]} for n, i in MODEL_INFO.items()]}
+            "models": [{"name": n, **i, "saved": saved[n]} for n, i in MODEL_INFO.items()],
+            "tuning": tuning_state()}
+
+
+def tuning_state() -> dict[str, Any]:
+    """What automatic tuning last did and the model settings in use now, each marked tuned, yours or default."""
+    from backend.core import settings as settings_module
+    from backend.models.tuning import _get, current
+
+    meta = settings_module.tuned().get("meta") or {}
+    tuned = settings_module.tuned_values().get("training", {})
+    owner = settings_module.overrides().get("training", {})
+    out: dict[str, Any] = {"enabled": cfg("tuning.enabled"), "every_days": cfg("tuning.every_days"),
+                           "last": meta.get("at"), "groups": meta.get("groups"), "families": {}}
+    for family, specs in (cfg("tuning.space") or {}).items():
+        now = current(family, list(specs))
+        out["families"][family] = {
+            "result": (meta.get("families") or {}).get(family),
+            "settings": [{"key": k, "value": v, "default": _get(settings_module.defaults()["training"][family], k),
+                          "source": "yours" if _get(owner.get(family, {}), k) is not None else
+                          "tuned" if _get(tuned.get(family, {}), k) is not None else "default"}
+                         for k, v in now.items()]}
+    return out
 
 
 @router.get("/runs")
@@ -117,7 +140,7 @@ async def start(body: StartTraining) -> dict[str, Any]:
     if busy:
         raise HTTPException(409, "A training run is already going. Stop it or wait for it to finish.")
     run_id = await asyncio.to_thread(training.create_run, body.models, body.first_test_season,
-                                     body.feature_groups, body.auto_select)
+                                     body.feature_groups, body.auto_select, body.tune)
     await asyncio.to_thread(training.launch, run_id)
     return {"id": run_id}
 

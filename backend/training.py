@@ -66,7 +66,9 @@ def default_first_test_season() -> int:
 
 
 def create_run(models: list[str], first_test_season: int | None = None,
-               feature_groups: dict[str, bool] | None = None, auto_select: bool | None = None) -> int:
+               feature_groups: dict[str, bool] | None = None, auto_select: bool | None = None,
+               tune: bool = False) -> int:
+    """Queue a training run. `tune`: tune the model settings in this run even if it isn't due (tuning.every_days)."""
     from backend.models.ml import ML_MODELS
 
     unknown = [m for m in models if m not in ML_MODELS]
@@ -79,7 +81,8 @@ def create_run(models: list[str], first_test_season: int | None = None,
             TrainingRun.__table__.insert().values(
                 models=models, status="queued",
                 args={"first_test_season": first_test_season, "feature_groups": groups,
-                      "auto_select": cfg("training.auto_select") if auto_select is None else auto_select},
+                      "auto_select": cfg("training.auto_select") if auto_select is None else auto_select,
+                      "tune": bool(tune)},
             ).returning(TrainingRun.id)
         ).scalar_one()
 
@@ -366,7 +369,7 @@ def group_coverage(feats: pd.DataFrame, group: str, first_season: int) -> float:
 
 
 async def _train(run_id: int, models: list[str], first_test_season: int, as_of: date,
-                 feature_groups: dict[str, bool], auto_select: bool = False) -> dict[str, Any]:
+                 feature_groups: dict[str, bool], auto_select: bool = False, tune: bool = False) -> dict[str, Any]:
     from backend.database.engine import AsyncSessionFactory
     from backend.evaluation.metrics import evaluate, load_prices
     from backend.models.data import (
@@ -424,8 +427,13 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
         feature_groups, results["feature_selection"] = select_feature_groups(all_feats, report, proposed, previous)
         results["feature_selection"]["proposed"] = sorted(proposed)
         _set(run_id, args={"first_test_season": first_test_season, "feature_groups": feature_groups,
-                           "auto_select": True})
+                           "auto_select": True, "tune": tune})
     feats = apply_feature_groups(all_feats, feature_groups)
+    # Model settings tuned on the chosen inputs when due (backend/models/tuning.py); the back-tests and the final fit
+    # below then use whatever it adopted.
+    from backend.models import tuning
+
+    results["tuning"] = await asyncio.to_thread(_tune, tuning, feats, feature_groups, models, report, tune)
     finished = matches[matches["status"] == "finished"][["match_id", "home_goals", "away_goals", "season", "league"]]
     upcoming = upcoming_rows(feats, pd.Timestamp(as_of))
     done = matches.loc[matches["status"] == "finished", "date"]
@@ -500,6 +508,16 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
         await store("ml_ensemble", "live", live_ensemble["ml_ensemble"], params)
     results["statistical"] = await _statistical_backtests(first_test_season, report)
     return results
+
+
+def _tune(tuning: Any, feats: pd.DataFrame, groups: dict[str, bool], models: list[str], report: Any,
+          forced: bool) -> dict[str, Any]:
+    try:
+        return tuning.run(feats, groups, models, report, forced)
+    except Exception as exc:  # a tuning failure keeps the current settings; the run itself goes on
+        log.exception("tuning failed: %s: %s", type(exc).__name__, exc)
+        report.results.pop(tuning.PROGRESS_KEY, None)
+        return {"ran": False, "why": f"failed ({type(exc).__name__}: {exc}); the current settings stay"}
 
 
 async def _statistical_backtests(first_test_season: int, report: Any) -> dict[str, Any]:
@@ -583,7 +601,8 @@ def execute(run_id: int) -> None:
         first = int((run.args or {}).get("first_test_season") or default_first_test_season())
         groups = dict((run.args or {}).get("feature_groups") or {})
         auto = bool((run.args or {}).get("auto_select"))
-        results = asyncio.run(_run_async(run_id, list(run.models), first, groups, auto))
+        tune = bool((run.args or {}).get("tune"))
+        results = asyncio.run(_run_async(run_id, list(run.models), first, groups, auto, tune))
         _set(run_id, status="finished", finished_at=datetime.now(UTC), results=results,
              message="Trained, backtested and predicting upcoming matches")
         log.info("training run #%s finished", run_id)
@@ -594,13 +613,13 @@ def execute(run_id: int) -> None:
 
 
 async def _run_async(run_id: int, models: list[str], first: int, groups: dict[str, bool],
-                     auto: bool = False) -> dict[str, Any]:
+                     auto: bool = False, tune: bool = False) -> dict[str, Any]:
     from backend.database.engine import dispose_database_engine
 
     try:
         from backend.core.matchtime import earliest_league_today
 
-        return await _train(run_id, models, first, earliest_league_today(), groups, auto)
+        return await _train(run_id, models, first, earliest_league_today(), groups, auto, tune)
     finally:
         await dispose_database_engine()
 

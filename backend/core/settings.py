@@ -1,4 +1,6 @@
-"""Central settings: config/settings.toml, overridden by config/settings.local.json (dashboard edits).
+"""Central settings: config/settings.toml, then the model settings automatic tuning chose (data/tuned_settings.json,
+backend/models/tuning.py), then config/settings.local.json (dashboard edits), each overriding the one before. The
+owner's own changes always win over tuned values.
 
 Use `cfg("training.xgb.rounds")` or `cfg("players")["half_life_days"]` at the point of use, so
 edits apply without restarting (the files are re-read when they change).
@@ -13,6 +15,9 @@ import os
 import threading
 import time
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -20,15 +25,28 @@ from backend.core.config import PROJECT_ROOT
 
 BASE_FILE = PROJECT_ROOT / "config" / "settings.toml"
 LOCAL_FILE = PROJECT_ROOT / "config" / "settings.local.json"
+TUNED_FILE = PROJECT_ROOT / "data" / "tuned_settings.json"
 
 _lock = threading.Lock()
 _cache: dict[str, Any] = {"stamp": None, "data": None}
+# Settings for one block of code only (`trial`): automatic tuning scores candidate model settings with it.
+_trial: ContextVar[dict[str, Any] | None] = ContextVar("settings_trial", default=None)
 
 
-def _stamp() -> tuple[float, float]:
+@contextmanager
+def trial(patch: dict[str, Any]) -> Iterator[None]:
+    """Inside the block, cfg() sees the current settings with `patch` on top; nothing is written."""
+    token = _trial.set(deep_merge(settings(), patch))
+    try:
+        yield
+    finally:
+        _trial.reset(token)
+
+
+def _stamp() -> tuple[float, float, float]:
     def mtime(p: Path) -> float:
         return p.stat().st_mtime if p.exists() else 0.0
-    return mtime(BASE_FILE), mtime(LOCAL_FILE)
+    return mtime(BASE_FILE), mtime(TUNED_FILE), mtime(LOCAL_FILE)
 
 
 def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
@@ -51,6 +69,46 @@ def overrides() -> dict[str, Any]:
     if not isinstance(data, dict):
         raise json.JSONDecodeError("settings.local.json must hold an object", "", 0)
     return data
+
+
+def tuned() -> dict[str, Any]:
+    """The file automatic tuning writes: {"values": settings patch, "meta": what was tuned, when, on what}. A missing
+    or unreadable file is no tuning (the defaults apply)."""
+    try:
+        data = json.loads(TUNED_FILE.read_text(encoding="utf-8")) if TUNED_FILE.exists() else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def tuned_values() -> dict[str, Any]:
+    """The tuned settings patch, limited to keys settings.toml still has."""
+    values = tuned().get("values")
+    return _known(values, defaults()) if isinstance(values, dict) else {}
+
+
+def _known(patch: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in patch.items():
+        if key not in base:
+            continue
+        if isinstance(value, dict) and isinstance(base[key], dict):
+            inner = _known(value, base[key])
+            if inner:
+                out[key] = inner
+        elif not isinstance(base[key], dict):
+            out[key] = value
+    return out
+
+
+def save_tuned(values: dict[str, Any], meta: dict[str, Any]) -> None:
+    """Write the tuned settings (through a temporary file, so a reader never sees half of it)."""
+    TUNED_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = TUNED_FILE.with_name(TUNED_FILE.name + ".tmp")
+    tmp.write_text(json.dumps({"values": values, "meta": meta}, indent=2), encoding="utf-8")
+    with _lock:
+        os.replace(tmp, TUNED_FILE)
+        _cache["stamp"] = None
 
 
 def _set_aside_bad_file() -> None:
@@ -104,7 +162,7 @@ def _recently_checked() -> bool:
     if data is None or _cache["stamp"] is None or checked is None:
         return False
     at, files = checked
-    if files != (BASE_FILE, LOCAL_FILE):
+    if files != (BASE_FILE, TUNED_FILE, LOCAL_FILE):
         return False
     every = (data.get("app") or {}).get("settings_recheck_seconds") or 0
     return time.monotonic() - at < every
@@ -112,6 +170,9 @@ def _recently_checked() -> bool:
 
 def settings() -> dict[str, Any]:
     """The effective settings (a fresh deep copy is not made; treat it as read-only)."""
+    tried = _trial.get()
+    if tried is not None:
+        return tried
     if _recently_checked():
         return _cache["data"]
     stamp = _stamp()
@@ -125,7 +186,7 @@ def settings() -> dict[str, Any]:
                         raise  # maybe being written right now: keep the last good settings this time
                     _set_aside_bad_file()
                     local = {}
-                data = deep_merge(defaults(), local)
+                data = deep_merge(deep_merge(defaults(), tuned_values()), local)
             except (OSError, tomllib.TOMLDecodeError, json.JSONDecodeError):
                 # The file is being replaced (git pull, editor save): it can be missing or half-written for a
                 # moment. Keep the last good settings and read again on the next call, so a long training run
@@ -134,13 +195,14 @@ def settings() -> dict[str, Any]:
                     raise
                 return _cache["data"]
             _cache["data"], _cache["stamp"] = data, stamp
-        _cache["checked"] = (time.monotonic(), (BASE_FILE, LOCAL_FILE))
+        _cache["checked"] = (time.monotonic(), (BASE_FILE, TUNED_FILE, LOCAL_FILE))
         return _cache["data"]
 
 
 def cfg(path: str, default: Any = KeyError) -> Any:
     """Dotted lookup, e.g. cfg("scraper.rate_limit.first_wait_seconds")."""
-    node: Any = settings()
+    tried = _trial.get()  # checked here too: tests replace settings() itself
+    node: Any = settings() if tried is None else tried
     for part in path.split("."):
         if not isinstance(node, dict) or part not in node:
             if default is KeyError:

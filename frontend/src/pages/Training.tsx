@@ -3,7 +3,7 @@ import { Cpu, GraduationCap, Play, ShieldCheck, Square } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Guide, type GuideItem } from '../components/Guide'
 import { Badge, Card, CardHeader, EmptyState, PageHeader, StatusDot } from '../components/ui'
-import { api, type TrainingRun, type TrainingScore } from '../lib/api'
+import { api, type TrainingInfo, type TrainingRun, type TrainingScore, type TuningFamily, type TuningReport } from '../lib/api'
 import { useFollowActive } from '../lib/hooks'
 import { refresh, setting } from '../lib/settings'
 
@@ -20,6 +20,15 @@ const LEAGUE_NAME: Record<string, string> = {
 }
 // Markets the auto-selection scores (labels only; which ones decide comes from the run's results).
 const MARKETS: [string, string][] = [['1x2', '1X2'], ['ou25', 'O/U 2.5'], ['btts', 'BTTS']]
+// Model settings automatic tuning searches (tuning.space in settings), in words.
+const SETTING_LABEL: Record<string, string> = {
+  'params.eta': 'Learning rate', 'params.max_depth': 'Tree depth', 'params.min_child_weight': 'Min. weight per leaf',
+  'params.subsample': 'Rows per tree', 'params.colsample_bytree': 'Inputs per tree', 'params.lambda': 'L2 penalty',
+  learning_rate: 'Learning rate', width: 'Width', blocks: 'Blocks', dropout: 'Dropout', weight_decay: 'Weight decay',
+  batch: 'Batch size',
+}
+const settingValue = (v: number | undefined) => (v === undefined ? '—' : String(Number(v.toPrecision(3))))
+const signedGain = (gain: number) => `${gain > 0 ? '−' : '+'}${Math.abs(gain).toFixed(4)}`  // gain > 0: lower log loss
 const isActive = (r?: TrainingRun) => Boolean(r && ['queued', 'running'].includes(r.status))
 const num = (v: number | null | undefined, d = 4) => (v === null || v === undefined ? '—' : v.toFixed(d))
 
@@ -100,6 +109,7 @@ function NewRun({ disabled }: { disabled: boolean }) {
   const [first, setFirst] = useState<number | null>(null)
   const [groups, setGroups] = useState<Record<string, boolean> | null>(null)
   const [auto, setAuto] = useState<boolean | null>(null)
+  const [tune, setTune] = useState(false)
   const chosenAuto = auto ?? info.data?.auto_select ?? true
   // Defaults come from the API (settings + data); the owner's picks override them.
   const chosenModels = models ?? (info.data?.models.map((m) => m.name) ?? [])
@@ -109,7 +119,7 @@ function NewRun({ disabled }: { disabled: boolean }) {
   const seasons = [...new Set((competitions.data ?? []).flatMap((c) => c.seasons.map((s) => s.start_year)))].sort()
   const seasonOptions = seasons.slice(1, -1)
   const start = useMutation({
-    mutationFn: () => api.startTraining({ models: chosenModels, first_test_season: chosenFirst, feature_groups: chosenGroups, auto_select: chosenAuto }),
+    mutationFn: () => api.startTraining({ models: chosenModels, first_test_season: chosenFirst, feature_groups: chosenGroups, auto_select: chosenAuto, tune }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['training'] }),
   })
   const missing = info.data && (!info.data.libraries.xgboost || !info.data.libraries.torch)
@@ -150,6 +160,14 @@ function NewRun({ disabled }: { disabled: boolean }) {
             </label>
           ))}
         </div>
+        <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 p-3 text-sm dark:border-zinc-800">
+          <input type="checkbox" className="mt-0.5" checked={tune} onChange={(e) => setTune(e.target.checked)} />
+          <span><span className="font-medium">Tune the model settings in this run</span> <span className="text-xs text-zinc-500 dark:text-zinc-400">
+            {info.data?.tuning.enabled
+              ? `Searches the models' settings on earlier seasons and keeps a change only if it clearly predicts better. It also runs by itself every ${info.data.tuning.every_days} days and when the chosen inputs change${info.data.tuning.last ? `; last tuned ${new Date(info.data.tuning.last).toLocaleDateString()}` : '; never tuned yet'}. Adds up to about an hour.`
+              : 'Tuning is switched off in settings (tuning.enabled).'}
+          </span></span>
+        </label>
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="text-zinc-500 dark:text-zinc-400">Backtest from season</span>
           <select value={chosenFirst ?? ''} onChange={(e) => setFirst(Number(e.target.value))}
@@ -315,13 +333,15 @@ function Results({ run }: { run: TrainingRun }) {
       </p>
     </Card>
   )
-  if (rows.length === 0) return selectionCard ?? null
+  const tuningCard = run.results.tuning?.ran ? <TuningCard report={run.results.tuning} /> : null
+  if (rows.length === 0) return <>{selectionCard}{tuningCard}</>
   const best = Math.min(...rows.map((r) => r.s.logloss_1x2))
   const leagueFamilies = run.models.filter((m) => run.results[m]?.leagues)
 
   return (
     <>
       {selectionCard}
+      {tuningCard}
       <Card className="mt-6">
         <CardHeader title="Backtest scores" aside={<span className="text-xs text-zinc-500">Real results · lower log loss = better · compare with Models page</span>} />
         <div className="overflow-x-auto">
@@ -382,6 +402,110 @@ function Results({ run }: { run: TrainingRun }) {
         </Card>
       )}
     </>
+  )
+}
+
+function ModelSettings() {
+  const info = useQuery({ queryKey: ['training', 'info'], queryFn: api.trainingInfo })
+  const families = Object.entries(info.data?.tuning.families ?? {}) as [string, TrainingInfo['tuning']['families'][string]][]
+  if (families.length === 0) return null
+  return (
+    <Card>
+      <CardHeader title="Model settings in use" aside={<span className="text-xs text-zinc-500">
+        {info.data?.tuning.last ? `Tuned ${new Date(info.data.tuning.last).toLocaleDateString()}` : 'Not tuned yet'}</span>} />
+      <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
+        {families.map(([family, f]) => (
+          <div key={family} className="px-5 py-3">
+            <div className="mb-1.5 flex items-center gap-2 text-sm font-medium">
+              {FAMILY[family] ?? family}
+              {f.result && <Badge tone={f.result.adopted ? 'accent' : 'neutral'}>{f.result.adopted ? 'tuned' : 'defaults kept'}</Badge>}
+            </div>
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+              {f.settings.map((x) => (
+                <div key={x.key} className="flex items-baseline justify-between gap-2">
+                  <dt className="text-zinc-500 dark:text-zinc-400">{SETTING_LABEL[x.key] ?? x.key}</dt>
+                  <dd className="tabular" title={x.source === 'default' ? 'From settings.toml' : x.source === 'tuned'
+                    ? `Chosen by tuning (settings.toml: ${settingValue(x.default)})` : 'Set by you on the Settings page: never tuned'}>
+                    {settingValue(x.value)}{x.source !== 'default' && <span className="ml-1 text-zinc-400">{x.source}</span>}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        ))}
+      </div>
+    </Card>
+  )
+}
+
+function TuningCard({ report }: { report: TuningReport }) {
+  return (
+    <Card className="mt-6">
+      <CardHeader title="Model settings tuning" aside={<span className="text-xs text-zinc-500">Why it ran: {report.why}</span>} />
+      <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
+        {Object.entries(report.families ?? {}).map(([family, f]) => <TuningFamilyView key={family} family={family} f={f} />)}
+      </div>
+      <p className="px-5 py-3 text-xs text-zinc-500 dark:text-zinc-400">
+        Each try is a back-test on the search seasons, every season predicted by a model trained only on earlier ones.
+        The best tries are then checked on the next season, which the search never saw, against the settings in use.
+        A change is kept only if it beats them there by at least 0.0003 log loss, with its interval above zero. The
+        latest seasons, which the scores on this page are judged on, are never used.
+      </p>
+    </Card>
+  )
+}
+
+function TuningFamilyView({ family, f }: { family: string; f: TuningFamily }) {
+  const name = FAMILY[family] ?? family
+  if (f.skipped) return <div className="px-5 py-3 text-sm"><span className="font-medium">{name}</span> <span className="text-zinc-500">· {f.skipped}</span></div>
+  const span = (s?: number[]) => (s && s.length ? (s.length > 1 ? `${s[0]}–${s[s.length - 1]}` : `${s[0]}`) : '—')
+  const changed = f.adopted && f.winner ? Object.entries(f.winner.values).filter(([k, v]) => f.current?.[k] !== v) : []
+  return (
+    <div className="px-5 py-4">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="font-medium">{name}</span>
+        <Badge tone={f.adopted ? 'accent' : 'neutral'}>{f.adopted ? 'new settings adopted' : 'settings in use kept'}</Badge>
+        <span className="text-xs text-zinc-500 dark:text-zinc-400">
+          {f.tries?.length ?? 0} tries on {span(f.search_seasons)}, best {f.checked?.length ?? 0} checked on {span(f.confirm_seasons)} over {f.seeds} seeds
+          {f.seconds !== undefined && ` · ${Math.round(f.seconds / 60)} min`}
+        </span>
+      </div>
+      <table className="mt-2 w-full text-sm">
+        <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+          <tr className="text-left text-xs text-zinc-500 dark:text-zinc-400">
+            <th className="py-1.5 font-medium">Settings</th>
+            <th className="px-3 py-1.5 text-right font-medium" title="Log loss on the search seasons">Search</th>
+            <th className="px-3 py-1.5 text-right font-medium" title="Log loss on the check season">Check</th>
+            <th className="py-1.5 text-right font-medium" title="Against the settings in use, on the check season">Change</th>
+          </tr>
+          <tr>
+            <td className="py-1.5 text-zinc-500">In use</td>
+            <td className="tabular px-3 py-1.5 text-right">{num(f.tries?.find((t) => t.current)?.search_loss)}</td>
+            <td className="tabular px-3 py-1.5 text-right">{num(f.current_confirm_loss)}</td>
+            <td />
+          </tr>
+          {(f.checked ?? []).map((c, i) => (
+            <tr key={i}>
+              <td className="py-1.5">Candidate {i + 1}{f.adopted && c.confirm_loss === f.winner?.confirm_loss && <span className="ml-2"><Badge tone="accent">adopted</Badge></span>}</td>
+              <td className="tabular px-3 py-1.5 text-right">{num(c.search_loss)}</td>
+              <td className="tabular px-3 py-1.5 text-right">{num(c.confirm_loss)}</td>
+              <td className={`tabular whitespace-nowrap py-1.5 text-right ${c.gain === undefined ? '' : c.gain_interval && !c.gain_interval.clear ? 'text-zinc-400 dark:text-zinc-500' : c.gain > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}
+                  title={c.gain_interval?.clear ? 'Clear of chance' : "The interval includes zero: can't be told from chance"}>
+                {c.gain === undefined ? '' : signedGain(c.gain)}
+                {c.gain_interval?.low != null && c.gain_interval.high != null && (
+                  <span className="ml-1 text-xs">[{(-c.gain_interval.high).toFixed(4)}, {(-c.gain_interval.low).toFixed(4)}]</span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {changed.length > 0 && (
+        <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
+          Changed: {changed.map(([k, v]) => `${SETTING_LABEL[k] ?? k} ${settingValue(f.current?.[k])} → ${settingValue(v)}`).join(' · ')}
+        </p>
+      )}
+    </div>
   )
 }
 
@@ -513,6 +637,7 @@ export default function Training() {
       <div className="grid gap-6 lg:grid-cols-5">
         <div className="space-y-6 lg:col-span-2">
           <NewRun disabled={Boolean(active)} />
+          <ModelSettings />
           <Card>
             <CardHeader title="Runs" />
             {list.length === 0 ? (

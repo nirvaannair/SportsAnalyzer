@@ -166,16 +166,35 @@ held-out seasons.
 Validation is **walk-forward by season**: to predict season S, a model is trained only on seasons before S.
 Those out-of-sample predictions (about 32,000 matches) are the backtest that every model is judged on.
 
-**How the model settings were chosen** (model review, smaller notes). Most were set by hand to common, sensible
-values and were never tuned by a search. They are: XGBoost's tree depth and learning rate (`[training.xgb]`), the
-neural net's width 128 and 2 blocks, dropout and weight decay, Elo's K = 20 and home advantage, and Dixon-Coles'
-365-day half-life. Each is in `config/settings.toml`. Only two settings were chosen by a measurement, and the
-comment beside each in `config/settings.toml` records it:
-- the neural net's learning rate 0.0003 (one held-out season, 2026-12-09);
-- the walk-forward refit on every row (worth about 0.001 log loss).
+**How the model settings are chosen: automatic tuning** (`backend/models/tuning.py`, `[tuning]`, since
+2026-12-09). Until then, XGBoost's and the neural net's settings were set by hand and never searched. Now each
+training run tunes them when due: every `tuning.every_days` (28), when the input groups training chose have changed,
+or when the run's "Tune the model settings" box is ticked. It works on the chosen inputs, for each of XGBoost and the
+neural net:
+1. **Seasons.** The latest `training.auto_select_holdout_seasons` (3) stay out, as for the input selection, so the
+   seasons the app reports on are never the ones the settings were chosen on. Of the seasons before them, tries are
+   scored on the `search_seasons` (2), and the best are checked on the next `confirm_seasons` (1).
+2. **Search.** Each try is a walk-forward back-test of the global model: each search season is predicted by a model
+   trained only on earlier seasons. The score is the held-out log loss averaged over 1X2, O/U 2.5 and BTTS. Try 0 is
+   the settings in use. Half the tries are drawn at random from the ranges in `[tuning.space.*]`, and the other half
+   near the best so far: XGBoost's learning rate, tree depth, minimum leaf weight, row and input sampling, and L2
+   penalty; the neural net's learning rate, width, blocks, dropout, weight decay and batch size.
+3. **Check.** The `top_k` (3) best tries and the settings in use are scored again on the check season, which the
+   search never saw, over `confirm_seeds` (2) seeds. A try that was only lucky in the search drops out here.
+4. **Adopt.** The best checked try is adopted only if it beats the settings in use by `tuning.min_gain` (0.0003, the
+   same bar as an input group), with the interval of its per-match gain above zero. Otherwise nothing changes.
 
-A tuning search on these would have to be judged on seasons the back-test doesn't report, as the input-group
-selection is.
+Adopted values are saved in `data/tuned_settings.json`, which sits between `config/settings.toml` and your own
+Settings-page changes. A setting you change yourself is never tuned and always wins. The back-tests and the final
+fit of the same run already use what was adopted. A saved neural net keeps the shape it was trained with, so the live
+model still loads after tuning changes the width or the number of blocks. The Training page shows the settings in
+use and where each one comes from, and each run's tuning: the tries, the checks and what changed. The back-test
+seasons before the three held out include the ones tuning was scored on, so their scores are slightly flattering;
+the latest three are not.
+
+Still set by hand: Elo's K = 20 and home advantage, Dixon-Coles' 365-day half-life, and the feature settings in
+`[features]`. Two values were set by measurement, and the comment beside each in `config/settings.toml` says so: the
+neural net's starting learning rate (0.0003) and the walk-forward refit on every row (about 0.001 log loss).
 
 **Expected goals** are shown for information. XGBoost and the neural net predict them with their own outputs, so
 they can differ from the same model's Over 2.5 chance (XGBoost: by 2.9 points on average, by more than 7 points in

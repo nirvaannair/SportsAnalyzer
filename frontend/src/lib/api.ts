@@ -463,6 +463,7 @@ export type TrainingRun = {
       groups: Record<string, { logloss: number | null; gain: number | null; kept: boolean; coverage?: number; why?: string; report_only?: boolean
         gain_interval?: Interval; verdict?: boolean
         markets?: Record<string, { logloss: number; gain: number }> }> }
+    tuning?: TuningReport
   } & Record<string, {
     variants?: Record<string, TrainingScore>
     leagues?: Record<string, TrainingLeague>
@@ -471,6 +472,17 @@ export type TrainingRun = {
     seconds?: number
   } | undefined>
 }
+// Automatic tuning of the model settings (backend/models/tuning.py).
+export type TuningTry = {
+  values: Record<string, number>; search_loss: number; seconds: number; current: boolean
+  confirm_loss?: number; gain?: number; gain_interval?: Interval
+}
+export type TuningFamily = {
+  skipped?: string; search_seasons?: number[]; confirm_seasons?: number[]; current?: Record<string, number>
+  current_confirm_loss?: number; tries?: TuningTry[]; checked?: TuningTry[]; winner?: TuningTry | null
+  adopted?: boolean; why?: string; seeds?: number; seconds?: number
+}
+export type TuningReport = { ran: boolean; why: string; last?: string | null; families?: Record<string, TuningFamily> }
 export type TrainingInfo = {
   gpu: string | null
   default_first_test_season: number | null
@@ -479,6 +491,13 @@ export type TrainingInfo = {
   auto_select: boolean
   libraries: { xgboost: boolean; torch: boolean }
   models: { name: string; label: string; description: string; saved: boolean }[]
+  tuning: {
+    enabled: boolean; every_days: number; last: string | null; groups: string[] | null
+    families: Record<string, {
+      result: { adopted: boolean; gain: number | null } | null
+      settings: { key: string; value: number; default: number; source: 'tuned' | 'default' | 'yours' }[]
+    }>
+  }
 }
 
 export type LogEvent = {
@@ -781,7 +800,7 @@ export const api = {
   trainingRuns: () => request<TrainingRun[]>('/api/training/runs'),
   trainingRun: (id: number) => request<TrainingRun>(`/api/training/runs/${id}`),
   trainingLog: (id: number) => request<{ lines: string[] }>(`/api/training/runs/${id}/log`),
-  startTraining: (body: { models: string[]; first_test_season: number | null; feature_groups: Record<string, boolean>; auto_select: boolean }) => post<{ id: number }>('/api/training/runs', body),
+  startTraining: (body: { models: string[]; first_test_season: number | null; feature_groups: Record<string, boolean>; auto_select: boolean; tune: boolean }) => post<{ id: number }>('/api/training/runs', body),
   stopTraining: (id: number) => post(`/api/training/runs/${id}/stop`),
   stakeStatus: () => request<StakeStatus>('/api/stake/status'),
   stakeSettings: (body: { execution_enabled?: boolean; learn_mode?: boolean }) => post('/api/stake/settings', body),

@@ -353,7 +353,14 @@ class _Preprocessor:
         return p
 
 
-def _build_net(n_inputs: int):
+def net_shape(state: dict[str, Any]) -> dict[str, int]:
+    """Width and block count of a saved net, read from its weights. A saved model keeps the shape it was trained with
+    even after automatic tuning changes training.nn.width or blocks (backend/models/tuning.py)."""
+    blocks = {int(k.split(".")[1]) for k in state if k.startswith("body.") and ".mlp." in k}
+    return {"width": int(state["stem.0.weight"].shape[0]), "blocks": len(blocks)}
+
+
+def _build_net(n_inputs: int, shape: dict[str, int] | None = None):
     import torch
     from torch import nn
 
@@ -373,10 +380,11 @@ def _build_net(n_inputs: int):
 
         def __init__(self) -> None:
             super().__init__()
-            width, dropout = cfg("training.nn.width"), cfg("training.nn.dropout")
+            width = (shape or {}).get("width") or cfg("training.nn.width")
+            blocks = (shape or {}).get("blocks") or cfg("training.nn.blocks")
+            dropout = cfg("training.nn.dropout")
             self.stem = nn.Sequential(nn.Linear(n_inputs, width), nn.GELU(), nn.Dropout(dropout))
-            self.body = nn.Sequential(*(Block(width, dropout) for _ in range(cfg("training.nn.blocks"))),
-                                      nn.LayerNorm(width))
+            self.body = nn.Sequential(*(Block(width, dropout) for _ in range(blocks)), nn.LayerNorm(width))
             self.outcome = nn.Linear(width, 3)
             self.over25 = nn.Linear(width, 1)
             self.btts = nn.Linear(width, 1)
@@ -620,7 +628,7 @@ class NeuralMatchModel:
         states = torch.load(folder / "nets.pt", weights_only=True, map_location="cpu")
 
         def make(state):
-            net = _build_net(model.pre.width)
+            net = _build_net(model.pre.width, net_shape(state))
             net.load_state_dict(state)
             return net.eval()
 
