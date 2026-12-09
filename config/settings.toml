@@ -1770,8 +1770,9 @@ top_k = 3
 min_gain = 0.0003               # the same bar as an input group (training.auto_select_min_gain)
 refine_share = 0.5              # the last half of the tries are drawn near the best so far ...
 refine_scale = 0.15             # ... within this share of each range (of its log range for log ones)
-xgb = { trials = 60, max_minutes = 20 }   # one try (2 seasons, global model) takes about 10 s on the GPU
-nn = { trials = 30, max_minutes = 30 }
+# One try (2 seasons, global model) took 9-11 s for XGBoost and 7-11 s for the neural net on the GPU (2026-12-09).
+xgb = { trials = 60, max_minutes = 20 }
+nn = { trials = 60, max_minutes = 20 }
 search_overrides = { nn = { seeds = 1 } }  # tries use one net instead of training.nn.seeds; checks use all of them
 
 [tuning.space.xgb]

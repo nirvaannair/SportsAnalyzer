@@ -617,8 +617,8 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
   ones that lower log loss (`training.auto_select_min_gain`). The Training page shows what was kept and why.
 - **Model settings tune themselves** (2026-12-09, `backend/models/tuning.py`, `[tuning]`): XGBoost's and the neural
   net's settings used to be set by hand. A training run now searches them when due: every 28 days, when the chosen
-  input groups changed, or when "Tune the model settings" is ticked. The search scores up to 60 XGBoost tries and 30
-  neural-net tries on two seasons before the held-out three, then checks the 3 best on the next season over 2 seeds.
+  input groups changed, or when "Tune the model settings" is ticked. The search scores up to 60 tries for each model (about
+  10 s each) on two seasons before the held-out three, then checks the 3 best on the next season over 2 seeds.
   It adopts the winner only if it beats the settings in use there by 0.0003 log loss, with an interval above zero.
   Adopted values go to `data/tuned_settings.json`, under your Settings-page changes, which always win and are never
   tuned. The Training page shows the settings in use (default, tuned or yours) and each run's tries. Details:
