@@ -151,7 +151,21 @@ match, so nothing from the match itself or later can leak in. The groups are:
     stay mid-season, so from 2027/28 these groups go blank and auto-selection drops them by itself.
 
 Each group can be switched on or off. The weekly training's auto-selection keeps a group only if it improves
-held-out seasons.
+held-out seasons (`select_feature_groups` in `backend/training.py`):
+- **Tested with the live model.** Since 2026-12-10 the test uses the families the live ensemble is made of
+  (`training.auto_select_family = "live"`, now the neural net), not always XGBoost. The inputs should suit the model
+  that predicts.
+- **Alone, then together.** Each group is first tested alone against no extra groups. Then forward selection runs:
+  starting from the groups that helped alone, the group that lowers the loss most is added, one at a time, while it
+  lowers it at all (at most `auto_select_max_added`). The longest run of additions whose gain together clears the
+  same bar (`auto_select_min_gain` and its interval above zero) is kept. Several gains that each look like chance can
+  add up this way, and a group can count only next to another.
+- **Two runs must agree** before a group goes in or out of the live models (model review ML 3). The groups are always
+  chosen on seasons before the three the back-test reports.
+
+**Recent matches can count more** (`training.<family>.recency_half_life_days`, since 2026-12-10). A match that many
+days older than the newest training match counts half. The default is 0 (every match counts the same), and automatic
+tuning searches 0, 1, 2, 4 and 8 years for each model and adopts one only if it clearly predicts better.
 
 ### 4.2 Models
 | Model | What it is |

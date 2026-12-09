@@ -1611,6 +1611,16 @@ auto_select_min_coverage = 0.2  # share of the tested matches that must have the
 # (a feed that stopped, e.g. API-Football Pro ended). Skipped when there are no such matches (summer break).
 auto_select_recent_days = 28
 auto_select_min_live_ratio = 0.5
+# Groups are tested with the families the live ensemble is made of ("live"; the inputs should suit the model that
+# predicts), or with one family ("xgb" / "nn"). auto_select_overrides apply to those test fits only: each test already
+# averages auto_select_seeds seeds, so the neural net trains one net per seed instead of training.nn.seeds.
+auto_select_family = "live"
+auto_select_overrides = { nn = { seeds = 1 } }
+# After testing each group alone (forward selection): add, one at a time, the group that lowers the loss most on top
+# of those that helped alone, while it lowers it at all, at most auto_select_max_added. The longest run of additions
+# whose gain together clears the same bar (auto_select_min_gain, interval above zero) is kept.
+auto_select_stepwise = true
+auto_select_max_added = 4
 # Model review ML 8: retrain at once (not at the next weekly run) when a group the live models use stops arriving for
 # upcoming matches by the bar above; fewer upcoming matches than retrain_on_stop_min_upcoming say nothing.
 retrain_on_stopped_groups = true
@@ -1720,6 +1730,9 @@ tune_rounds = 300
 tune_patience = 40
 tune_eta = 0.01
 report_every = 10
+# Recent matches count more: a match this many days older than the newest training match counts half (0 = all
+# count the same). Automatic tuning searches it ([tuning.space.xgb]); scaled so the weights average 1.
+recency_half_life_days = 0
 params = { eta = 0.03, max_depth = 4, min_child_weight = 20, subsample = 0.8, colsample_bytree = 0.7, lambda = 5.0, tree_method = "hist", max_bin = 128 }
 
 [training.nn]
@@ -1749,6 +1762,7 @@ goals_loss_weight = 0.5
 clip_std = 6.0
 grad_clip = 5.0                 # gradient norm limit per step
 min_std = 1e-6                  # an input with no more spread than this in the fitting part is fed as 0 (code review M6)
+recency_half_life_days = 0      # as training.xgb.recency_half_life_days, for the neural net's loss
 
 # ---------------------------------------------------------------------------------------------
 # Features (all point-in-time, never odds)
@@ -1783,6 +1797,7 @@ search_overrides = { nn = { seeds = 1 } }  # tries use one net instead of traini
 "params.subsample" = { low = 0.5, high = 1.0 }
 "params.colsample_bytree" = { low = 0.3, high = 1.0 }
 "params.lambda" = { low = 0.1, high = 50.0, log = true }
+recency_half_life_days = { choices = [0, 365, 730, 1460, 2920] }   # 0 = off; 1 to 8 years
 
 [tuning.space.nn]
 learning_rate = { low = 0.0001, high = 0.003, log = true }
@@ -1791,6 +1806,7 @@ blocks = { low = 1, high = 4, int = true }
 dropout = { low = 0.0, high = 0.5 }
 weight_decay = { low = 0.000001, high = 0.01, log = true }
 batch = { choices = [256, 512, 1024] }
+recency_half_life_days = { choices = [0, 365, 730, 1460, 2920] }
 
 [features]
 form_windows = [5, 10]
