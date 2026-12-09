@@ -145,7 +145,7 @@ held-out seasons.
 | Blend | Elo and Dixon-Coles combined |
 | XGBoost (GPU) global / per league / auto | Trained on all features. "Global" learns from all leagues on one scale; "per league" is fine-tuned on one league; "auto" picks whichever did better on earlier seasons |
 | Neural net (GPU) global / per league / auto | The same three variants as XGBoost |
-| **ML ensemble** (default) | Average of XGBoost auto and neural net auto. Lowest backtest log loss on all three markets |
+| **ML ensemble** (default) | Average of the global XGBoost and neural net models (model review ML 6/7); a model that lowers the ensemble's back-test log loss by less than `training.ensemble_min_gain` is left out. Lowest backtest log loss on all three markets |
 
 Validation is **walk-forward by season**: to predict season S, a model is trained only on seasons before S.
 Those out-of-sample predictions (about 32,000 matches) are the backtest that every model is judged on.

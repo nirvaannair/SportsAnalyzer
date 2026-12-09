@@ -8,26 +8,16 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-import numpy as np
 import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.settings import cfg
 from backend.database.models import Match, ModelRun, Prediction
-from backend.models.uncertainty import interval, market_match_losses
+from backend.models.uncertainty import interval, market_match_losses, targets
 
 MARKETS = ("1x2", "ou25", "btts")
 _cache: dict[str, Any] = {"key": None, "value": None}
-
-
-def targets(results: pd.DataFrame) -> pd.DataFrame:
-    """match_id, home_goals, away_goals -> match_id and the y_* targets."""
-    hg, ag = results["home_goals"].to_numpy(dtype=float), results["away_goals"].to_numpy(dtype=float)
-    return pd.DataFrame({"match_id": results["match_id"].to_numpy(),
-                         "y_1x2": np.where(hg > ag, 0, np.where(hg == ag, 1, 2)).astype(float),
-                         "y_over25": (hg + ag > cfg("picks.goal_line")).astype(float),
-                         "y_btts": ((hg > 0) & (ag > 0)).astype(float)})
 
 
 def compare(losses: dict[str, pd.DataFrame], reference: str) -> dict[str, Any]:

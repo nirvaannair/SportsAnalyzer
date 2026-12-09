@@ -60,3 +60,12 @@ def paired(a: pd.DataFrame, b: pd.DataFrame, column: str = "loss") -> dict[str, 
     """Interval of b - a on the matches both have (positive: `a` had the lower loss, i.e. a is better)."""
     both = a[["match_id", column]].merge(b[["match_id", column]], on="match_id", suffixes=("_a", "_b"))
     return interval(both[f"{column}_b"] - both[f"{column}_a"])
+
+
+def targets(results: pd.DataFrame) -> pd.DataFrame:
+    """match_id, home_goals, away_goals -> match_id and the y_* targets."""
+    hg, ag = results["home_goals"].to_numpy(dtype=float), results["away_goals"].to_numpy(dtype=float)
+    return pd.DataFrame({"match_id": results["match_id"].to_numpy(),
+                         "y_1x2": np.where(hg > ag, 0, np.where(hg == ag, 1, 2)).astype(float),
+                         "y_over25": (hg + ag > cfg("picks.goal_line")).astype(float),
+                         "y_btts": ((hg > 0) & (ag > 0)).astype(float)})

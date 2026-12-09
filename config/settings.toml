@@ -1583,6 +1583,13 @@ league_switch_min_rows = 200    # "auto" only switches a league to its own model
 # ...and only when the interval of the paired difference (global - league, per match, mean log loss of these markets)
 # lies above zero (model review ML 7: differences of 0.0002 switched leagues; the choice applies to every market).
 league_switch_markets = ["1x2", "ou25", "btts"]
+# Model review ML 6/7: the ML ensemble averages each family's ensemble_variant model ("global": the per-league models
+# didn't help; the "auto" and per-league variants stay on the Models page for comparison). A family stays in the
+# ensemble only when leaving it out would raise the back-test's mean log loss over ensemble_markets, on the same
+# matches, by at least ensemble_min_gain (the neural net lifted it by 0.0008).
+ensemble_variant = "global"
+ensemble_min_gain = 0.001
+ensemble_markets = ["1x2", "ou25", "btts"]
 # Use every data source, but keep only what helps: before each run, each extra input group is tested
 # (quick XGBoost backtest on the latest seasons, with and without it) and kept if log loss drops.
 auto_select = true
@@ -1703,7 +1710,17 @@ min_improvement = 1e-4          # early stopping: a lower validation loss counts
 epochs = 80
 patience = 8
 batch = 512
-learning_rate = 0.001
+learning_rate = 0.0003
+# Model review ML 6: the net stopped at epoch 2 of 80. The learning rate rises from warmup_start_factor x
+# learning_rate over warmup_epochs, then follows a cosine; early stopping is judged on the markets that are bet
+# (1X2, O/U, BTTS) without the goals term when stop_on_bet_markets; the net is trained with `seeds` random seeds and
+# their predictions averaged. On the 2025/26 season (3,757 matches, trained on earlier seasons) this setup at 0.0003
+# beat the old one (0.001, no warm-up, four-loss stopping, one seed) by 0.0018 log loss [0.0007, 0.0029]; 0.001 and
+# 0.0001 gained 0.0012 and 0.0014.
+warmup_epochs = 3
+warmup_start_factor = 0.1
+stop_on_bet_markets = true
+seeds = 3
 tune_epochs = 30
 tune_patience = 5
 tune_learning_rate = 0.0002

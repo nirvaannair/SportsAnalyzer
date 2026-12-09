@@ -380,8 +380,10 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
     from backend.models.features import FEATURE_COLUMNS, apply_feature_groups, build_features
     from backend.models.ml import (
         MODEL_CLASSES,
+        choose_members,
         compose_auto,
         ensemble,
+        save_ensemble,
         save_feature_groups,
         save_league_choice,
         stored_name,
@@ -389,6 +391,7 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
         upcoming_rows,
         walk_forward,
     )
+    from backend.models.uncertainty import targets
     from backend.pipeline import _store
 
     results: dict[str, Any] = {}
@@ -444,7 +447,11 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
             await session.commit()
         return metrics
 
-    autos_backtest, autos_live = [], []
+    # Model review ML 6/7: the ensemble averages each family's training.ensemble_variant model, from the families that
+    # lift it (choose_members).
+    member = cfg("training.ensemble_variant")
+    members_backtest: dict[str, pd.DataFrame] = {}
+    members_live: dict[str, pd.DataFrame] = {}
     for family in models:
         started = time.monotonic()
         report.stage(family, "backtest",
@@ -457,7 +464,7 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
             metrics = await store(stored_name(family, variant), "backtest", frame,
                                   {"family": family, "variant": variant, "first_test_season": first_test_season})
             scores[variant] = _score(metrics)
-        autos_backtest.append(preds["auto"])
+        members_backtest[family] = preds[member]
 
         report.stage(family, "final", "Final fit on every finished match (global + per league)")
         model = MODEL_CLASSES[family]().fit(training_rows(feats), report, refit=cfg("training.refit_on_all_rows"))
@@ -470,7 +477,7 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
         live["auto"] = compose_auto(live, upcoming, choice)
         for variant, frame in live.items():
             await store(stored_name(family, variant), "live", frame, {})
-        autos_live.append(live["auto"])
+        members_live[family] = live[member]
 
         results[family] = {**results.get(family, {}), "variants": scores, "leagues": chooser.summary(),
                            "live_predictions": int(len(live["auto"])),
@@ -479,14 +486,18 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
             f"{v} {s['logloss_1x2']:.4f}" for v, s in scores.items()), flush=True)
         report.stage(family, "done", f"{family} finished")
 
-    if len(autos_backtest) > 1:
+    if len(members_backtest) > 1:
         report.stage("ml_ensemble", "ensemble", "Averaging the models into the ensemble")
-        metrics = await store("ml_ensemble", "backtest", ensemble(autos_backtest), {"members": models})
-        live_ensemble = {"ml_ensemble": ensemble(autos_live)}
-        results["ml_ensemble"] = {"variants": {"auto": _score(metrics)}}
+        kept, membership = await asyncio.to_thread(choose_members, members_backtest, targets(finished))
+        save_ensemble(MODEL_DIR, kept)
+        params = {"members": kept, "variant": member}
+        metrics = await store("ml_ensemble", "backtest", ensemble([members_backtest[f] for f in kept]), params)
+        live_ensemble = {"ml_ensemble": ensemble([members_live[f] for f in kept])}
+        results["ml_ensemble"] = {"variants": {"auto": _score(metrics)}, "members": kept, "variant": member,
+                                  "membership": membership}
         results["patterns"] = await _patterns(run_id, all_feats, live_ensemble, upcoming_rows(all_feats, pd.Timestamp(as_of)),
                                               report)
-        await store("ml_ensemble", "live", live_ensemble["ml_ensemble"], {"members": models})
+        await store("ml_ensemble", "live", live_ensemble["ml_ensemble"], params)
     results["statistical"] = await _statistical_backtests(first_test_season, report)
     return results
 
@@ -618,6 +629,7 @@ async def ml_live_predictions(matches: pd.DataFrame, as_of: date,
         MODEL_CLASSES,
         compose_auto,
         ensemble,
+        load_ensemble,
         load_feature_groups,
         load_league_choice,
         stored_name,
@@ -632,7 +644,7 @@ async def ml_live_predictions(matches: pd.DataFrame, as_of: date,
     upcoming = upcoming_rows(feats, pd.Timestamp(as_of))
     await asyncio.to_thread(save_live_features, upcoming)  # for the match analysis window
     out: dict[str, pd.DataFrame] = {}
-    autos = []
+    parts: dict[str, pd.DataFrame] = {}
     for family in saved:
         try:
             model = await asyncio.to_thread(MODEL_CLASSES[family].load, MODEL_DIR / family)
@@ -646,11 +658,15 @@ async def ml_live_predictions(matches: pd.DataFrame, as_of: date,
         preds["auto"] = compose_auto(preds, rows, load_league_choice(MODEL_DIR / family))
         for variant, frame in preds.items():
             out[stored_name(family, variant)] = frame
-        autos.append(preds["auto"])
-    if len(saved) > 1 and len(autos) < len(saved):
-        log.error("ml_ensemble made from %d of %d models: the others could not be loaded", len(autos), len(saved),
+        parts[family] = preds[cfg("training.ensemble_variant")]
+    # The families the last training run kept in the ensemble (model review ML 6); every saved one before that
+    chosen = load_ensemble(MODEL_DIR)
+    members = [f for f in chosen if f in saved] if chosen is not None else saved
+    autos = [parts[f] for f in members if f in parts]
+    if len(members) > 1 and len(autos) < len(members):
+        log.error("ml_ensemble made from %d of %d models: the others could not be loaded", len(autos), len(members),
                   extra={"component": "training"})
-    if len(autos) > 1 or (autos and len(saved) > 1):  # one member left still beats yesterday's ensemble
+    if autos and (chosen is not None or len(saved) > 1):  # one member left still beats yesterday's ensemble
         out["ml_ensemble"] = ensemble(autos)
         if cfg("patterns.apply_live"):
             from backend.patterns import apply_live

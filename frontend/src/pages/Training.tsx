@@ -239,13 +239,28 @@ function ScoreRow({ label, sub, s, best }: { label: string; sub?: string; s: Tra
   )
 }
 
+/** Which families the ensemble averages (model review ML 6: one is left out when it lifts it by too little). */
+function ensembleLabel(run: TrainingRun): string {
+  const e = run.results.ml_ensemble
+  if (!e?.members) return 'Ensemble (XGBoost + neural net)'
+  const variant = e.variant ? ` ${VARIANT[e.variant] ?? e.variant}` : ''
+  return `Ensemble (${e.members.map((m) => FAMILY[m] ?? m).join(' + ')}${variant})`
+}
+
+function ensembleNote(run: TrainingRun): string | undefined {
+  const out = Object.entries(run.results.ml_ensemble?.membership ?? {}).filter(([, v]) => !v.kept)
+  if (!out.length) return undefined
+  return out.map(([m, v]) => `${FAMILY[m] ?? m} left out: it lowered the log loss by only ${v.gain?.mean != null ? v.gain.mean.toFixed(4) : '—'}`).join('; ')
+}
+
 function Results({ run }: { run: TrainingRun }) {
   const rows: { key: string; label: string; sub?: string; s: TrainingScore }[] = []
   for (const family of [...run.models, 'ml_ensemble']) {
     const variants = run.results[family]?.variants
     if (!variants) continue
     for (const [variant, s] of Object.entries(variants)) {
-      rows.push({ key: `${family}-${variant}`, label: family === 'ml_ensemble' ? 'Ensemble (XGBoost + neural net)' : `${FAMILY[family]} · ${VARIANT[variant]}`, s })
+      rows.push({ key: `${family}-${variant}`, label: family === 'ml_ensemble' ? ensembleLabel(run) : `${FAMILY[family]} · ${VARIANT[variant]}`,
+                  sub: family === 'ml_ensemble' ? ensembleNote(run) : undefined, s })
     }
   }
   const selection = run.results.feature_selection

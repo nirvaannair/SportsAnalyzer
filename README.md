@@ -57,7 +57,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-09, API-Football Pro used fully: every useful endpoint for our 10 leagues (standings, team and player season stats, top lists, clubs and venues, rounds, head to head, trophies, predictions stored only), the whole daily quota, back to the free plan's budget by itself after 2027-01-04; model review phases 9–11 (intervals on every model comparison and used in group/league/temperature decisions; pick correction fitted on 34,000 back-test picks and used only while confirmed live; ML 8 retrain when data stops, ML 11 tests, ML 15 firewall on fitting code); code review phases 1–8 done (phase 7: settings file safety, every section 9 constant in settings, cached live counts, shared predictions, unused routes removed); phase 6: ready for API-Football Pro ending (ESPN follows moved kick-offs, groups whose data stopped are dropped, team merges can be undone, no duplicate raw copies); phase 5: the model findings (expected XI in training, groups chosen before the reported seasons, final fit on every match, honest forward correction, wider odds firewall); earlier: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-09, API-Football Pro used fully: every useful endpoint for our 10 leagues (standings, team and player season stats, top lists, clubs and venues, rounds, head to head, trophies, predictions stored only), the whole daily quota, back to the free plan's budget by itself after 2027-01-04; model review phases 9–12 (ensemble from the global models, neural net retuned with 3 seeds; intervals on every model comparison and used in group/league/temperature decisions; pick correction fitted on 34,000 back-test picks and used only while confirmed live; ML 8 retrain when data stops, ML 11 tests, ML 15 firewall on fitting code); code review phases 1–8 done (phase 7: settings file safety, every section 9 constant in settings, cached live counts, shared predictions, unused routes removed); phase 6: ready for API-Football Pro ending (ESPN follows moved kick-offs, groups whose data stopped are dropped, team merges can be undone, no duplicate raw copies); phase 5: the model findings (expected XI in training, groups chosen before the reported seasons, final fit on every match, honest forward correction, wider odds firewall); earlier: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -183,6 +183,14 @@ should read that file, take the next phase marked "To do" (Part A before Part B)
   done in phase 7 (P2).
 - Tests: `tests/test_review_phase1.py` (one group per finding, including a check that the old `IN` query really
   fails on Postgres with 40,000 ids).
+
+**Phase 12 (done 2026-12-09): the ensemble and the neural net** (details in `docs/review-phases.md`).
+- **ML 7:** the ML ensemble now averages the *global* XGBoost and neural net models. Per-league and "auto" stay on
+  the Models page for comparison.
+- **ML 6:** the neural net warms its learning rate up (now 0.0003), stops on the bet markets alone and averages 3
+  seeds. On one held-out season it gained 0.0018 log loss [0.0007, 0.0029] over the old setup. A family that lowers
+  the ensemble's log loss by less than 0.001 is left out of it automatically, and the Training page says so.
+- Takes effect at the next training run. Tests: `tests/test_review_phase12.py`.
 
 **Phase 11 (done 2026-12-09): uncertainty on every model comparison, used in decisions** (details in
 `docs/review-phases.md`).
@@ -435,7 +443,7 @@ safely, self-healing), and scraper run #164 (espn_matches) failed because the ap
   residual MLP with a head per market (Poisson goal rates; CUDA).
 - **Per league:** each family trains a *global* model on all leagues, then fine-tunes a copy per league (XGBoost: extra
   trees at a lower learning rate; NN: extra epochs at a lower learning rate). **Auto** picks global or league per league
-  using only earlier seasons' results. **ml_ensemble** averages XGBoost auto and NN auto.
+  using only earlier seasons' results. **ml_ensemble** averages the global XGBoost and NN models (since model review phase 12; a model adding under 0.001 is left out).
 - **Validation:** walk-forward by season from 2018/19 (each season predicted by models trained on earlier seasons; early
   stopping on the latest 15% of the training data). Results go into `model_runs` like Elo/Dixon-Coles, so the Models
   page compares everything and strategies can select `xgb`, `xgb_league`, `xgb_auto`, `nn`, `nn_league`, `nn_auto`,

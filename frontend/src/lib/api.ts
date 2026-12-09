@@ -452,7 +452,11 @@ export type TrainingRun = {
   }
   results: {
     data?: { matches: number; training_rows: number; features: number; upcoming: number }
-    ml_ensemble?: { variants: Record<string, TrainingScore> }
+    ml_ensemble?: {
+      variants: Record<string, TrainingScore>
+      // model review ML 6: the families kept, and how much each lifts the ensemble (log loss, on the same matches)
+      members?: string[]; variant?: string; membership?: Record<string, { gain: Interval | null; kept: boolean }>
+    }
     feature_selection?: { baseline: number; first_season: number; holdout_from?: number | null; min_coverage?: number; markets?: string[]; baseline_markets?: Record<string, number>
       groups: Record<string, { logloss: number | null; gain: number | null; kept: boolean; coverage?: number; why?: string; report_only?: boolean
         gain_interval?: Interval; verdict?: boolean

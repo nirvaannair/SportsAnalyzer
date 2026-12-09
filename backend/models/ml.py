@@ -34,7 +34,7 @@ import pandas as pd
 
 from backend.core.settings import cfg
 from backend.models.features import FEATURE_COLUMNS, LEAGUE_CODES, assert_features_odds_free
-from backend.models.uncertainty import interval, market_match_losses
+from backend.models.uncertainty import interval, market_match_losses, paired
 
 # Added to training.seed by `seed_offset` (model review ML 3: input groups are judged over several seeds, since the
 # seed alone moved the score by as much as the bar for keeping a group).
@@ -395,9 +395,11 @@ class NeuralMatchModel:
     def __init__(self, device: str | None = None) -> None:
         self.device = device or ("cuda" if cuda_available() else "cpu")
         self.pre = _Preprocessor()
-        self.net = None
-        self.league_nets: dict[str, Any] = {}
-        self.epochs: dict[str, int] = {}
+        # One net per random seed (training.nn.seeds), predictions averaged (model review ML 6)
+        self.nets: list[Any] = []
+        self.league_nets: dict[str, list[Any]] = {}
+        self.epochs: dict[str, int] = {}  # the first seed's best epochs, shown on the Training page
+        self.member_epochs: list[dict[str, int]] = []
 
     def _tensors(self, frame: pd.DataFrame):
         import torch
@@ -411,15 +413,32 @@ class NeuralMatchModel:
         return x, y
 
     @staticmethod
-    def _loss(outputs, targets):
+    def _loss(outputs, targets, bet_only: bool = False):
+        """Training loss: the three bet markets plus the goals term. `bet_only`: the three markets alone, the early
+        stopping signal (model review ML 6: the sum of four losses decided when to stop)."""
         import torch.nn.functional as f
 
         outcome, over, btts, log_goals = outputs
         y_outcome, y_over, y_btts, y_goals = targets
-        return (f.cross_entropy(outcome, y_outcome)
-                + f.binary_cross_entropy_with_logits(over, y_over)
-                + f.binary_cross_entropy_with_logits(btts, y_btts)
-                + cfg("training.nn.goals_loss_weight") * f.poisson_nll_loss(log_goals, y_goals, log_input=True))
+        markets = (f.cross_entropy(outcome, y_outcome)
+                   + f.binary_cross_entropy_with_logits(over, y_over)
+                   + f.binary_cross_entropy_with_logits(btts, y_btts))
+        if bet_only:
+            return markets
+        return markets + cfg("training.nn.goals_loss_weight") * f.poisson_nll_loss(log_goals, y_goals, log_input=True)
+
+    @staticmethod
+    def _schedule(optimiser, epochs: int):
+        """Linear warm-up over training.nn.warmup_epochs, then a cosine to the end (model review ML 6)."""
+        import torch
+
+        warm = min(int(cfg("training.nn.warmup_epochs")), max(epochs - 1, 0))
+        cosine = torch.optim.lr_scheduler.CosineAnnealingLR(optimiser, T_max=max(epochs - warm, 1))
+        if not warm:
+            return cosine
+        start = torch.optim.lr_scheduler.LinearLR(optimiser, start_factor=cfg("training.nn.warmup_start_factor"),
+                                                  total_iters=warm)
+        return torch.optim.lr_scheduler.SequentialLR(optimiser, [start, cosine], milestones=[warm])
 
     def _train(self, net, rows: pd.DataFrame, lr: float, epochs: int, patience: int,
                task: str, progress: Progress, fixed_epochs: int | None = None) -> int:
@@ -433,7 +452,7 @@ class NeuralMatchModel:
         x_fit, y_fit = self._tensors(fit_part)
         x_val, y_val = self._tensors(val_part)
         optimiser = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=cfg("training.nn.weight_decay"))
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimiser, T_max=epochs)
+        scheduler = self._schedule(optimiser, epochs)
         generator = torch.Generator(device="cpu").manual_seed(run_seed())
         best, best_state, best_epoch, waited = float("inf"), None, 0, 0
         for epoch in range(1, epochs + 1):
@@ -451,7 +470,7 @@ class NeuralMatchModel:
             scheduler.step()
             net.eval()
             with torch.no_grad():
-                val_loss = float(self._loss(net(x_val), y_val))
+                val_loss = float(self._loss(net(x_val), y_val, bet_only=cfg("training.nn.stop_on_bet_markets")))
             progress({"task": task, "step": epoch, "steps": epochs,
                       "train_loss": total / len(x_fit), "val_loss": val_loss})
             if val_loss < best - cfg("training.nn.min_improvement"):
@@ -472,7 +491,7 @@ class NeuralMatchModel:
 
         x_all, y_all = self._tensors(rows)
         optimiser = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=cfg("training.nn.weight_decay"))
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimiser, T_max=epochs)
+        scheduler = self._schedule(optimiser, epochs)
         generator = torch.Generator(device="cpu").manual_seed(run_seed())
         for epoch in range(1, keep + 1):
             net.train()
@@ -493,37 +512,56 @@ class NeuralMatchModel:
         net.eval()
         return keep
 
-    def fit(self, train: pd.DataFrame, progress: Progress = _noop, per_league: bool = True,
-            refit: bool = False) -> NeuralMatchModel:
-        """Early stopping on the latest training.validation_share; with `refit` (the final fit, code review M7) the
-        nets are then trained again on every row for the epochs found."""
+    def _member(self, train: pd.DataFrame, leagues: list[str], progress: Progress, tag: str,
+                epochs: dict[str, int] | None = None) -> tuple[Any, dict[str, Any], dict[str, int]]:
+        """One seed's global net and league fine-tunes. With `epochs` (the refit), trained on every row for those
+        epochs; otherwise with early stopping, returning the epochs found."""
         import torch
 
         torch.manual_seed(run_seed())
-        self.pre.fit(time_split(train)[0])
-        self.net = _build_net(self.pre.width).to(torch.device(self.device))
-        self.epochs["global"] = self._train(self.net, train, cfg("training.nn.learning_rate"),
-                                            cfg("training.nn.epochs"), cfg("training.nn.patience"),
-                                            "global · all markets", progress)
-        leagues = _tuned_leagues(train) if per_league else []
+        net = _build_net(self.pre.width).to(torch.device(self.device))
+        found = {"global": self._train(
+            net, train, cfg("training.nn.learning_rate"), cfg("training.nn.epochs"), cfg("training.nn.patience"),
+            f"global · all markets{tag}" if epochs is None else f"refit on every match (no held-out part){tag}",
+            progress, fixed_epochs=None if epochs is None else epochs["global"])}
+        tuned = {}
         for league in leagues:
-            net = copy.deepcopy(self.net)
-            self.epochs[league] = self._train(net, train[train["league"] == league],
-                                              cfg("training.nn.tune_learning_rate"), cfg("training.nn.tune_epochs"),
-                                              cfg("training.nn.tune_patience"), f"{league} · fine-tune", progress)
-            self.league_nets[league] = net
+            copied = copy.deepcopy(net)
+            found[league] = self._train(
+                copied, train[train["league"] == league], cfg("training.nn.tune_learning_rate"),
+                cfg("training.nn.tune_epochs"), cfg("training.nn.tune_patience"),
+                f"{league} · fine-tune{tag}" if epochs is None else f"{league} · refit on every match{tag}", progress,
+                fixed_epochs=None if epochs is None else epochs[league])
+            tuned[league] = copied
+        return net, tuned, found
+
+    def fit(self, train: pd.DataFrame, progress: Progress = _noop, per_league: bool = True,
+            refit: bool = False) -> NeuralMatchModel:
+        """Early stopping on the latest training.validation_share; with `refit` (the final fit, code review M7) the
+        nets are then trained again on every row for the epochs found. Repeated for training.nn.seeds random seeds
+        (model review ML 6), whose predictions are averaged."""
+        seeds = max(1, int(cfg("training.nn.seeds")))
+        self.pre.fit(time_split(train)[0])
+        leagues = _tuned_leagues(train) if per_league else []
+        self.nets, self.league_nets, self.member_epochs = [], {lg: [] for lg in leagues}, []
         if refit:
-            torch.manual_seed(run_seed())
-            self.pre = _Preprocessor(self.pre.numeric).fit(train)
-            self.net = _build_net(self.pre.width).to(torch.device(self.device))
-            self._train(self.net, train, cfg("training.nn.learning_rate"), cfg("training.nn.epochs"), 0,
-                        "refit on every match (no held-out part)", progress, fixed_epochs=self.epochs["global"])
+            fitting = _Preprocessor(self.pre.numeric).fit(train)
+        for k in range(seeds):
+            tag = f" · seed {k + 1}/{seeds}" if seeds > 1 else ""
+            with seed_offset(k):
+                net, tuned, found = self._member(train, leagues, progress, tag)
+                if refit:  # every row, with the preprocessing fitted on every row too
+                    early = self.pre
+                    self.pre = fitting
+                    net, tuned, _ = self._member(train, leagues, progress, tag, epochs=found)
+                    self.pre = early
+            self.nets.append(net)
             for league in leagues:
-                net = copy.deepcopy(self.net)
-                self._train(net, train[train["league"] == league], cfg("training.nn.tune_learning_rate"),
-                            cfg("training.nn.tune_epochs"), 0, f"{league} · refit on every match", progress,
-                            fixed_epochs=self.epochs[league])
-                self.league_nets[league] = net
+                self.league_nets[league].append(tuned[league])
+            self.member_epochs.append(found)
+        if refit:
+            self.pre = fitting
+        self.epochs = self.member_epochs[0]
         return self
 
     def _run(self, net, frame: pd.DataFrame) -> pd.DataFrame:
@@ -541,23 +579,35 @@ class NeuralMatchModel:
                 "exp_home_goals": goals[:, 0], "exp_away_goals": goals[:, 1],
             })
 
+    def _run_all(self, nets: list[Any], frame: pd.DataFrame) -> pd.DataFrame:
+        """The average of the seeds' predictions."""
+        parts = [self._run(net, frame) for net in nets]
+        if len(parts) == 1:
+            return parts[0]
+        mean = sum(p.drop(columns="match_id").astype("float64") for p in parts) / len(parts)
+        return pd.concat([parts[0][["match_id"]], mean], axis=1)
+
     def predict(self, frame: pd.DataFrame, variant: str = "global") -> pd.DataFrame:
         if frame.empty:
             return _empty_predictions()
         if variant == "global":
-            return self._run(self.net, frame)
-        parts = [self._run(self.league_nets.get(str(league), self.net), rows)
+            return self._run_all(self.nets, frame)
+        parts = [self._run_all(self.league_nets.get(str(league)) or self.nets, rows)
                  for league, rows in frame.groupby("league")]
         return pd.concat(parts, ignore_index=True)
 
     def save(self, folder: Path) -> None:
         import torch
 
+        def state(net) -> dict[str, Any]:
+            return {k: v.cpu() for k, v in net.state_dict().items()}
+
         folder.mkdir(parents=True, exist_ok=True)
-        torch.save({"global": {k: v.cpu() for k, v in self.net.state_dict().items()},
-                    **{lg: {k: v.cpu() for k, v in net.state_dict().items()} for lg, net in self.league_nets.items()}},
+        torch.save({**{f"{k}:global": state(net) for k, net in enumerate(self.nets)},
+                    **{f"{k}:{lg}": state(net) for lg, nets in self.league_nets.items() for k, net in enumerate(nets)}},
                    folder / "nets.pt")
-        _merge_meta(folder, {"pre": self.pre.state(), "epochs": self.epochs, "leagues": sorted(self.league_nets),
+        _merge_meta(folder, {"pre": self.pre.state(), "epochs": self.epochs, "member_epochs": self.member_epochs,
+                             "members": len(self.nets), "leagues": sorted(self.league_nets),
                              "features": [*self.pre.numeric, "league_code"]})
 
     @classmethod
@@ -574,9 +624,16 @@ class NeuralMatchModel:
             net.load_state_dict(state)
             return net.eval()
 
-        model.net = make(states["global"])
-        model.league_nets = {lg: make(states[lg]) for lg in meta.get("leagues", [])}
+        members = meta.get("members")
+        if members is None:  # saved before model review ML 6: one net per league
+            model.nets = [make(states["global"])]
+            model.league_nets = {lg: [make(states[lg])] for lg in meta.get("leagues", [])}
+        else:
+            model.nets = [make(states[f"{k}:global"]) for k in range(members)]
+            model.league_nets = {lg: [make(states[f"{k}:{lg}"]) for k in range(members)]
+                                 for lg in meta.get("leagues", [])}
         model.epochs = meta.get("epochs", {})
+        model.member_epochs = meta.get("member_epochs", [model.epochs])
         return model
 
 
@@ -678,6 +735,43 @@ def compose_auto(variant_preds: dict[str, pd.DataFrame], frame: pd.DataFrame,
         chosen = preds["match_id"].map(lambda m, v=variant: choice.get(str(league_of.get(m)), "global") == v)
         parts.append(preds[chosen.to_numpy()])
     return pd.concat(parts, ignore_index=True)
+
+
+def choose_members(backtests: dict[str, pd.DataFrame], data: pd.DataFrame
+                   ) -> tuple[list[str], dict[str, dict[str, Any]]]:
+    """Which families the ensemble averages (model review ML 6). Each round, the member whose removal costs least is
+    dropped when it lifts the ensemble by less than training.ensemble_min_gain (mean log loss over
+    training.ensemble_markets, on the matches both ensembles cover). `data`: match_id and the y_* targets."""
+    markets = cfg("training.ensemble_markets")
+    members, info = list(backtests), {}
+
+    def losses(names: list[str]) -> pd.DataFrame:
+        return market_match_losses(ensemble([backtests[n] for n in names]), data, markets)
+
+    while len(members) > 1:
+        full = losses(members)
+        gains = {name: paired(full, losses([m for m in members if m != name])) for name in members}
+        weakest = min(members, key=lambda n: gains[n]["mean"] if gains[n]["mean"] is not None else -np.inf)
+        for name in members:
+            info[name] = {"gain": gains[name], "kept": True}
+        mean = gains[weakest]["mean"]
+        if mean is not None and mean >= cfg("training.ensemble_min_gain"):
+            break
+        info[weakest]["kept"] = False
+        members.remove(weakest)
+    for name in members:
+        info.setdefault(name, {"gain": None, "kept": True})
+    return members, info
+
+
+def save_ensemble(folder: Path, members: list[str]) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "ensemble.json").write_text(json.dumps({"members": members}))
+
+
+def load_ensemble(folder: Path) -> list[str] | None:
+    path = folder / "ensemble.json"
+    return json.loads(path.read_text()).get("members") if path.exists() else None
 
 
 def ensemble(parts: list[pd.DataFrame]) -> pd.DataFrame:
