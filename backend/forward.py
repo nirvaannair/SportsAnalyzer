@@ -7,10 +7,11 @@
                    * value: any 1X2 / Over-Under pick where p × price − 1 ≥ forward.value_min_edge
                      (price = the pre-match price, used only as the payout).
 2. settle()    — once the real result is in: log loss, right/wrong, mock bet profit.
-3. calibrate() — learns from the misses: per model, a temperature T fitted on settled forward
+3. calibrate() — learns from the misses: per model, a temperature T fitted on the older settled forward
                  predictions (p ∝ p_raw^(1/T)). T > 1 means the model was over-confident and
                  gets softened, T < 1 means it was too timid. Applied to live predictions once a
-                 model has enough settled matches (forward.calibration_min_matches).
+                 model has enough settled matches (forward.calibration_min_matches) and T lowered the
+                 log loss on the newest ones, which it wasn't fitted on (code review M9).
 Everything here learns from real results only; prices are payouts, never inputs (README §5.0).
 """
 
@@ -70,11 +71,31 @@ async def active_temperature(session: AsyncSession, model: str) -> float:
     return float(entry["temperature"]) if entry and entry.get("active") else 1.0
 
 
+def judge_temperature(probs: np.ndarray, outcome: np.ndarray) -> dict[str, Any]:
+    """Fit T on the older settled matches, test it on the newest forward.calibration_test_share (code review M9):
+    `logloss_before`/`after` are on the test part only, never on the matches T was fitted on, and the correction is
+    switched on only with enough matches and a lower log loss on that held-out part."""
+    n = len(outcome)
+    cut = int(n * (1 - cfg("forward.calibration_test_share")))
+    if cut < 1 or cut >= n:
+        return {"temperature": 1.0, "n": n, "n_test": 0, "logloss_before": None, "logloss_after": None,
+                "active": False}
+    t = fit_temperature(probs[:cut], outcome[:cut])
+    test, truth = probs[cut:], outcome[cut:]
+    before = float(-np.mean(np.log(np.clip(test[np.arange(len(truth)), truth], 1e-12, 1))))
+    after_p = apply_temperature(test, t)
+    after = float(-np.mean(np.log(after_p[np.arange(len(truth)), truth])))
+    return {"temperature": round(t, 4), "n": n, "n_test": int(len(truth)), "logloss_before": round(before, 5),
+            "logloss_after": round(after, 5),
+            "active": n >= cfg("forward.calibration_min_matches") and after < before}
+
+
 async def calibrate(session: AsyncSession) -> dict[str, dict[str, Any]]:
-    """Fit a temperature per model on its settled forward predictions (raw probabilities)."""
+    """Fit a temperature per model on its settled forward predictions (raw probabilities), oldest first."""
     rows = (await session.execute(
         select(ForwardPrediction.model, ForwardPrediction.raw, ForwardPrediction.outcome)
         .where(ForwardPrediction.settled_at.is_not(None))
+        .order_by(ForwardPrediction.kickoff_at.asc().nulls_first(), ForwardPrediction.match_id)
     )).all()
     by_model: dict[str, list[tuple[list[float], int]]] = {}
     for model, raw, outcome in rows:
@@ -84,14 +105,7 @@ async def calibrate(session: AsyncSession) -> dict[str, dict[str, Any]]:
     for model, items in by_model.items():
         probs = np.array([p for p, _ in items])
         outcome = np.array([o for _, o in items])
-        t = fit_temperature(probs, outcome)
-        before = float(-np.mean(np.log(probs[np.arange(len(outcome)), outcome])))
-        after_p = apply_temperature(probs, t)
-        after = float(-np.mean(np.log(after_p[np.arange(len(outcome)), outcome])))
-        result[model] = {"temperature": round(t, 4), "n": len(items), "logloss_before": round(before, 5),
-                         "logloss_after": round(after, 5),
-                         "active": len(items) >= cfg("forward.calibration_min_matches"),
-                         "fitted_at": datetime.now(UTC).isoformat()}
+        result[model] = {**judge_temperature(probs, outcome), "fitted_at": datetime.now(UTC).isoformat()}
     statement = insert(AppSetting).values(key=CALIBRATION_KEY, value=result)
     await session.execute(statement.on_conflict_do_update(index_elements=["key"], set_={"value": statement.excluded.value}))
     return result

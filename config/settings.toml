@@ -292,6 +292,7 @@ max_wait_seconds = 900
 max_waits_per_page = 12
 
 [scraper.espn]
+full_time_minute = 90            # stoppage time after this minute counts on; first-half stoppage stays at 45 (code review M5)
 feed_url = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 
 # ---------------------------------------------------------------------------------------------
@@ -1486,6 +1487,9 @@ collects = "Prices only, never model inputs: 1X2 and Over/Under 2.5 for our 10 l
 first_test_seasons_after_start = 3   # default backtest start = first season with data + this many
 warmup_days = 365               # matches need this much history before they are used for training
 validation_share = 0.15         # latest share of training matches held out for early stopping
+# The final fit for live predictions is grown again on every match with the rounds / epochs early stopping found,
+# so the newest ~15% (the current season) is learned from too (code review M7).
+refit_on_all_rows = true
 min_train_rows = 500            # a season fold needs at least this many earlier matches
 min_league_rows = 1000          # leagues with fewer training matches use only the global model
 league_switch_min_rows = 200    # "auto" only switches a league to its own model after this many scored matches
@@ -1493,6 +1497,9 @@ league_switch_min_rows = 200    # "auto" only switches a league to its own model
 # (quick XGBoost backtest on the latest seasons, with and without it) and kept if log loss drops.
 auto_select = true
 auto_select_seasons = 3         # seasons used for the quick test
+# The latest seasons are left out of the choice, so results reported on them (back-test, pattern confirmation,
+# the corrector's test: patterns.eval_seasons) aren't scored on the seasons the groups were picked on (code review M4).
+auto_select_holdout_seasons = 3
 auto_select_min_gain = 0.0003   # log-loss improvement a group must bring to be kept (mean over auto_select_markets)
 auto_select_markets = ["1x2", "ou25", "btts"]  # markets whose held-out log loss decides (the strategies bet all three)
 auto_select_min_coverage = 0.2  # share of the tested matches that must have the group's data; below it
@@ -1511,7 +1518,13 @@ refresh_statistical_backtests = true
 [training.feature_groups.players]
 default = false
 label = "Player features"
-about = "Starting-XI strength and missing regulars, from lineups (only leagues with lineups so far)."
+about = "Expected starting-XI strength and missing regulars, from lineups and the news: the most-used players minus those reported out before the match, the same for played and upcoming matches (only leagues with lineups so far)."
+
+[training.feature_groups.players_lineup]
+default = false
+label = "Player features (real XI)"
+about = "The same inputs from the starting XI that actually played. Tested and reported only: the XI is announced about an hour before kickoff, after live predictions are made (code review M2)."
+report_only = true              # tested and reported by auto-selection, never kept
 
 [training.feature_groups.news]
 default = false
@@ -1597,6 +1610,8 @@ dropout = 0.2
 weight_decay = 0.0001
 goals_loss_weight = 0.5
 clip_std = 6.0
+grad_clip = 5.0                 # gradient norm limit per step
+min_std = 1e-6                  # an input with no more spread than this in the fitting part is fed as 0 (code review M6)
 
 # ---------------------------------------------------------------------------------------------
 # Features (all point-in-time, never odds)
@@ -1609,6 +1624,11 @@ rest_days_cap = 30
 season_length_matches = 40
 rating_k = 0.06                 # attack/defence rating learning rate
 rating_k_mu = 0.01              # league scoring-level learning rate
+rating_min_expected = 0.5       # the rating error is divided by at least this expected count
+injury_cover_days = 21          # injury lists count as running for a match if one was out this many days before it
+# The only raw provider answers model code may read (tests/test_odds_firewall.py, code review M11): the raw table
+# also holds The Odds API's prices and API-Football's predictions, which never feed a model.
+raw_input_endpoints = ["injuries", "coachs"]
 rating_tier_start = { 1 = 0.0, 2 = -0.25 }
 rating_start_goals = 1.3
 rating_start_shots_on_target = 4.2
@@ -2328,6 +2348,7 @@ models = []                     # empty = every model that makes live prediction
 mock_stake = 1.0                # pretend units per mock bet
 value_min_edge = 0.05           # a "value" mock bet needs p × price − 1 at least this
 calibration_min_matches = 200   # settled matches before a model's learned correction is used
+calibration_test_share = 0.3    # newest share of them the correction is tested on (fitted on the rest; used only if it helps there)
 temperature_bounds = [0.6, 1.8] # how far the correction may soften (>1) or sharpen (<1) a model
 rolling_window = 100            # matches in the rolling accuracy line on the Forward test page
 min_bets_for_roi = 200          # below this many priced mock bets the page marks an ROI as too early to trust

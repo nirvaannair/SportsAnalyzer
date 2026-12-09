@@ -106,8 +106,11 @@ async def build_all_features(session) -> pd.DataFrame:
     lineups, goal_events = await load_lineups(session)
     news, news_players = await load_news_mentions(session), await load_news_players(session)
     team_stats, injuries, europe = await load_team_stats(session), await load_injuries(session), await load_europe(session)
+    from backend.models.extra_inputs import load_extra_inputs
+
+    extra_inputs = await load_extra_inputs(session)  # as training and the live pipeline do (code review M12)
     return await asyncio.to_thread(build_features, matches, lineups, goal_events, news, team_stats, injuries,
-                                   news_players, europe)
+                                   news_players, europe, extra_inputs)
 
 
 # ----------------------------------------------------------------------------- feature search

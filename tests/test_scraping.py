@@ -16,7 +16,7 @@ from backend.scraping.spiders.espn_matches import months_between
 ENG2 = LEAGUES_BY_CODE["ENG2"]
 
 
-@pytest.mark.parametrize(("text", "minute"), [("71'", 71), ("45'+2'", 47), ("90'+5'", 95), ("", None), (None, None)])
+@pytest.mark.parametrize(("text", "minute"), [("71'", 71), ("45'+2'", 45), ("90'+5'", 95), ("46'", 46), ("", None), (None, None)])
 def test_parse_minute(text, minute) -> None:
     assert parse_minute(text) == minute
 

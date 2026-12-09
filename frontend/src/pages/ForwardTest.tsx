@@ -17,7 +17,9 @@ function correctionText(c: NonNullable<ForwardModel['correction']>, minMatches: 
   const what = c.temperature < 1
     ? `too timid: its favourites won more often than it said, so its chances will be made ${change}% bolder`
     : c.temperature > 1 ? `over-confident, so its chances will be softened by ${change}%` : 'about right'
-  return c.active ? `Was ${what.replace('will be', 'are')} (in use).` : `Looks ${what} once ${minMatches} matches are settled (${c.n} so far).`
+  if (c.active) return `Was ${what.replace('will be', 'are')} (in use).`
+  if (c.n >= minMatches) return `The correction didn't lower the log loss on the newest matches, so it is off.`
+  return `Looks ${what} once ${minMatches} matches are settled (${c.n} so far).`
 }
 
 function Calibration({ data }: { data: ForwardModel['calibration'] }) {
@@ -158,9 +160,9 @@ export default function ForwardTest() {
                   <Calibration data={current.calibration} />
                   <div className="text-xs text-zinc-500 dark:text-zinc-400">
                     {current.correction ? (
-                      <>{correctionText(current.correction, minMatches)} On these {current.correction.n} matches that would
-                        improve its log loss from {num(current.correction.logloss_before)} to {num(current.correction.logloss_after)}{' '}
-                        (dial value {current.correction.temperature.toFixed(2)}; 1 = no change).</>
+                      <>{correctionText(current.correction, minMatches)} Fitted on the older settled matches; on the newest{' '}
+                        {current.correction.n_test ?? 0}, which it never saw, its log loss goes from {num(current.correction.logloss_before)} to{' '}
+                        {num(current.correction.logloss_after)} (dial value {current.correction.temperature.toFixed(2)}; 1 = no change).</>
                     ) : 'The correction is fitted once matches are settled.'}
                   </div>
                 </div>

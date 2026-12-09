@@ -58,13 +58,17 @@ def test_lineup_features_only_use_earlier_matches() -> None:
     assert not base.loc[22:].equals(after.loc[22:])
 
 
-def test_missing_star_shows_up_as_regulars_out() -> None:
+def test_missing_star_shows_up_in_the_real_xi_inputs_only() -> None:
+    """The real XI is known only about an hour before kickoff: it shows in the report-only lu_ inputs, while the
+    inputs the live models use (expected XI) don't know who started (code review M2)."""
     matches, lineups, goals = league_with_a_star()
     feats = player_features(matches, lineups, goals).set_index("match_id")
     late = feats.loc[30:]
     with_star = late[late.index % 2 == 1]  # match ids are i+1, star plays when i is even
     without = late[late.index % 2 == 0]
-    assert without["home_xi_impact"].mean() < with_star["home_xi_impact"].mean()
+    assert without["home_lu_xi_impact"].mean() < with_star["home_lu_xi_impact"].mean()
+    # The expected XI is the same whether the star starts or not: nothing before kickoff says he's out.
+    assert (late["home_regulars_out"] == 0).all()
 
 
 def test_build_features_has_player_columns_even_without_lineups() -> None:

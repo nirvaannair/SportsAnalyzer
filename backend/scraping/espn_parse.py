@@ -25,13 +25,16 @@ def summary_url(league: League, event_id: str) -> str:
 
 
 def parse_minute(display: str | None) -> int | None:
-    """"71'" -> 71, "45'+2'" -> 47, "90'+5'" -> 95."""
+    """"71'" -> 71, "90'+5'" -> 95, "45'+2'" -> 45. Stoppage time is added only at the end of the match: first-half
+    stoppage stays at the half's last minute, so "45'+2'" never lands on the second half's 47th minute and events
+    keep their order (code review M5)."""
     if not display:
         return None
     match = _CLOCK.search(display)
     if not match:
         return None
-    return int(match.group(1)) + int(match.group(2) or 0)
+    base, extra = int(match.group(1)), int(match.group(2) or 0)
+    return base + extra if base >= cfg("scraper.espn.full_time_minute") else base
 
 
 def _int(value: Any) -> int | None:
