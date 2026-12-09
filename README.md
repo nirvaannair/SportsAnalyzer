@@ -57,7 +57,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-09, API-Football Pro used fully: every useful endpoint for our 10 leagues (standings, team and player season stats, top lists, clubs and venues, rounds, head to head, trophies, predictions stored only), the whole daily quota, back to the free plan's budget by itself after 2027-01-04; code review phases 1–8 done (phase 7: settings file safety, every section 9 constant in settings, cached live counts, shared predictions, unused routes removed); phase 6: ready for API-Football Pro ending (ESPN follows moved kick-offs, groups whose data stopped are dropped, team merges can be undone, no duplicate raw copies); phase 5: the model findings (expected XI in training, groups chosen before the reported seasons, final fit on every match, honest forward correction, wider odds firewall); earlier: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-09, API-Football Pro used fully: every useful endpoint for our 10 leagues (standings, team and player season stats, top lists, clubs and venues, rounds, head to head, trophies, predictions stored only), the whole daily quota, back to the free plan's budget by itself after 2027-01-04; model review phase 9 (ML 8 retrain when data stops, ML 11 tests, ML 15 firewall on fitting code); code review phases 1–8 done (phase 7: settings file safety, every section 9 constant in settings, cached live counts, shared predictions, unused routes removed); phase 6: ready for API-Football Pro ending (ESPN follows moved kick-offs, groups whose data stopped are dropped, team merges can be undone, no duplicate raw copies); phase 5: the model findings (expected XI in training, groups chosen before the reported seasons, final fit on every match, honest forward correction, wider odds firewall); earlier: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -183,6 +183,15 @@ should read that file, take the next phase marked "To do" (Part A before Part B)
   done in phase 7 (P2).
 - Tests: `tests/test_review_phase1.py` (one group per finding, including a check that the old `IN` query really
   fails on Postgres with 40,000 ids).
+
+**Phase 9 (done 2026-12-09): model review, what Part A fixed** (details in `docs/review-phases.md`).
+- ML 1, 4, 10 match the model review's fixes; ML 11's missing tests added (same-day leakage on busy Saturdays, and
+  a match's inputs upcoming vs played, on the whole input build).
+- **ML 8:** the app retrains at once when a group the live models use stops arriving for upcoming matches
+  (`training.retrain_on_stopped_groups`), instead of predicting on blanks until the weekly run.
+- **ML 15:** the odds firewall also scans the fitting code in `training.py`, `forward.py`, `evaluation/picks.py` and
+  `patterns.py`; prices read for the training report may only go into `evaluate()`.
+- Tests: `tests/test_review_phase9.py`.
 
 **Phase 7 (done 2026-12-09): settings, platform and the no-hard-coded-values rule** (details in `docs/review-phases.md`).
 - **Settings file:** written in one step, stale keys and default values pruned, an unreadable file set aside at

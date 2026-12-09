@@ -291,6 +291,30 @@ def live_coverage(feats: pd.DataFrame, group: str) -> dict[str, float | None]:
     return {"upcoming": share(upcoming), "recent": share(recent)}
 
 
+def stopped_groups(run_results: dict[str, Any], upcoming: pd.DataFrame | None) -> list[str]:
+    """Groups the live models were trained with whose data no longer arrives for upcoming matches (model review
+    ML 8: retrain without a group when its source stops, instead of predicting on blanks until the weekly run).
+
+    `upcoming` is the saved model input of the upcoming matches (all groups, unblanked). A kept group is stopped when
+    its share of those matches with any value is below its coverage in the tested seasons x
+    training.auto_select_min_live_ratio: the same bar auto-selection uses, so the retrain drops the group and the
+    trigger doesn't fire again. Too few upcoming matches (training.retrain_on_stop_min_upcoming) say nothing."""
+    from backend.models.features import FEATURE_GROUPS
+
+    groups = ((run_results or {}).get("feature_selection") or {}).get("groups") or {}
+    if upcoming is None or len(upcoming) < cfg("training.retrain_on_stop_min_upcoming"):
+        return []
+    stopped = []
+    for group, tested in groups.items():
+        columns = [c for c in FEATURE_GROUPS.get(group, ()) if c in upcoming.columns]
+        if not tested.get("kept") or not tested.get("coverage") or not columns:
+            continue
+        share = float(upcoming[columns].notna().any(axis=1).mean())
+        if share < tested["coverage"] * cfg("training.auto_select_min_live_ratio"):
+            stopped.append(group)
+    return sorted(stopped)
+
+
 def group_coverage(feats: pd.DataFrame, group: str, first_season: int) -> float:
     """Share of finished matches from `first_season` on that have any value in this input group."""
     from backend.models.features import FEATURE_GROUPS

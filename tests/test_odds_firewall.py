@@ -141,3 +141,55 @@ def test_build_features_returns_only_declared_columns() -> None:
 
     feats = build_features(two_leagues(2))
     assert set(feats.columns) == {*FEATURE_COLUMNS, *TARGET_COLUMNS, *ID_COLUMNS}
+
+
+# ----------------------------------------------------------------------------- model review ML 15: fitting code
+# outside backend/models. Everything that fits or applies something that changes a probability is scanned like model
+# code, and must not name a price at all.
+
+FITTING_FUNCTIONS = {
+    "backend/training.py": ("select_feature_groups", "live_coverage", "group_coverage", "save_live_features",
+                            "ml_live_predictions"),
+    "backend/forward.py": ("apply_temperature", "fit_temperature", "judge_temperature", "calibrate",
+                           "untemper_1x2", "run_temperature", "calibrate_predictions"),
+    "backend/evaluation/picks.py": ("logit", "fit_map", "fit_all", "apply_frame", "corrected", "cross_validate",
+                                    "_params"),
+    "backend/patterns.py": ("load_predictions", "build_all_features", "live_feature_groups", "with_corrected",
+                            "apply_live"),
+}
+PRICE_WORDS = re.compile(r"price|odds", re.I)
+
+
+def _functions(file: str, names: tuple[str, ...]):
+    tree = ast.parse((ROOT / file).read_text(encoding="utf-8"))
+    found = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef | ast.FunctionDef)}
+    for name in names:
+        assert name in found, f"{name} not found in {file}: update FITTING_FUNCTIONS"
+        yield f"{file}:{name}", found[name]
+
+
+@pytest.mark.parametrize("file", sorted(FITTING_FUNCTIONS))
+def test_fitting_code_outside_models_never_touches_prices(file: str) -> None:
+    for where, function in _functions(file, FITTING_FUNCTIONS[file]):
+        _check(function, where)
+        for node in ast.walk(function):
+            if isinstance(node, ast.Name | ast.Attribute | ast.arg):
+                name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) \
+                    else node.arg
+                assert not PRICE_WORDS.search(name), f"{where} uses {name}"
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                assert not PRICE_WORDS.search(node.value), f"{where} names {node.value!r}"
+
+
+def test_training_passes_prices_only_to_the_report() -> None:
+    """_train reads prices for the simulated-bets report: the loaded prices may go nowhere but evaluate()."""
+    (_, train), = _functions("backend/training.py", ("_train",))
+    holders = {t.id for node in ast.walk(train) if isinstance(node, ast.Assign)
+               and any(isinstance(c, ast.Call) and getattr(c.func, "id", None) == "load_prices"
+                       for c in ast.walk(node.value)) for t in node.targets if isinstance(t, ast.Name)}
+    assert holders == {"prices"}, holders
+    allowed = {id(arg) for node in ast.walk(train) if isinstance(node, ast.Call)
+               and getattr(node.func, "id", None) == "evaluate" for arg in node.args}
+    for node in ast.walk(train):
+        if isinstance(node, ast.Name) and node.id in holders and isinstance(node.ctx, ast.Load):
+            assert id(node) in allowed, f"_train line {node.lineno} uses prices outside evaluate()"

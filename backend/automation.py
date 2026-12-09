@@ -169,7 +169,14 @@ async def retrain_cycle() -> dict[str, Any]:
         new_results = await finished_since(since)
         enough = cfg("training.retrain_after_new_results")
         new_data = await backfill_finished_since(since)
-        if datetime.now(UTC) - since < timedelta(days=days) and not (enough and new_results >= enough)                 and not new_data:
+        if not new_data and cfg("training.retrain_on_stopped_groups"):
+            from backend.api.routes_analysis import live_features
+
+            stopped = training.stopped_groups(last.results, await asyncio.to_thread(live_features))
+            if stopped:
+                new_data = f"the data of {', '.join(stopped)} stopped arriving for upcoming matches"
+        quiet = not (enough and new_results >= enough) and not new_data
+        if datetime.now(UTC) - since < timedelta(days=days) and quiet:
             return {"retrain": f"next after {(since + timedelta(days=days)).date()}"
                                f" ({new_results} new results since the last run)"}
         reason = new_data or f"{new_results} new results since run #{last.id}"
