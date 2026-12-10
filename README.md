@@ -648,6 +648,10 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
   automated collection. StatsBomb open data is allowed but covers few of our league-seasons; it can be added later.
 
 ### Forward test, self-correction, automatic data selection and retraining (2026-11-26)
+- **Growth table: one row per daily slip** (2026-12-11). The "If every slip in a chain wins" table on each strategy
+  card shows as many rows as that strategy's "Slips per day" (`/api/strategies/growth?steps=`, capped at the same
+  `MAX_SLIPS_PER_DAY` the setting allows), in a box about eight rows tall that scrolls under a fixed header. Without a
+  daily limit it shows `strategies.compound.calculator_steps` rows.
 - **Performance report corrects for luck across many groups** (2026-12-11, `backend/evaluation/performance.py`
   `family_z`). Idea taken from the "deflated Sharpe" in an outside maths repo (nothing of it installed or copied): when a
   table checks many rows at once (leagues, edge and price bands, calibration bins, models, strategies), about one in
