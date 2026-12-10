@@ -269,7 +269,7 @@ async def test_switching_a_strategy_off_cancels_its_queued_orders(db_session, mo
 
     monkeypatch.setattr(routes_strategies, "AsyncSessionFactory", _Factory(db_session))
     s = await _setup(db_session)
-    s["strategy"].enabled = True
+    s["strategy"].enabled, s["strategy"].mode = True, "auto"
     queued, waiting, gone = _order("approved", approved_at=datetime.now(UTC)), _order("pending_approval"), _order("sent")
     db_session.add_all([queued, waiting, gone])
     await db_session.flush()
@@ -284,9 +284,31 @@ async def test_switching_a_strategy_off_cancels_its_queued_orders(db_session, mo
     assert gone.status == "sent"  # already with the helper: its fate is decided by Stake's answer
 
 
+async def test_putting_a_strategy_in_paper_cancels_its_queued_real_orders(db_session, monkeypatch) -> None:
+    # Owner's call 2026-12-11: Paper stops real money as switching off does.
+    from backend.api import routes_strategies
+    from backend.api.routes_strategies import StrategyFields, update_strategy
+
+    monkeypatch.setattr(routes_strategies, "AsyncSessionFactory", _Factory(db_session))
+    s = await _setup(db_session)
+    s["strategy"].enabled, s["strategy"].mode = True, "auto"
+    queued, gone = _order("approved", approved_at=datetime.now(UTC)), _order("sent")
+    db_session.add_all([queued, gone])
+    await db_session.flush()
+    db_session.add_all([_slip(s, o, match_key="m2", market=m) for o, m in zip((queued, gone), ("1x2", "ou25"),
+                                                                               strict=True)])
+    await db_session.flush()
+
+    await update_strategy(s["strategy"].id, StrategyFields(mode="paper"))
+    for o in (queued, gone):
+        await db_session.refresh(o)
+    assert queued.status == "rejected" and "Paper mode" in queued.status_detail
+    assert gone.status == "sent"
+
+
 async def test_every_order_is_checked_again_right_before_it_goes_out(db_session) -> None:
     s = await _setup(db_session)
-    s["strategy"].enabled = True
+    s["strategy"].enabled, s["strategy"].mode = True, "auto"
     order = _order("approved", amount=50.0, approved_at=datetime.now(UTC), status_detail=AUTO_APPROVED)
     db_session.add(order)
     await db_session.flush()
@@ -299,7 +321,9 @@ async def test_every_order_is_checked_again_right_before_it_goes_out(db_session)
     assert (await reconcile.dispatch_problem(db_session, order, lowered))[0] == "pending_approval"
     order.status_detail = "Approved by you"  # a person approved it: the threshold doesn't apply again
     assert await reconcile.dispatch_problem(db_session, order, lowered) is None
-    s["strategy"].enabled = False
+    s["strategy"].mode = "paper"  # put in Paper meanwhile: nothing real goes out
+    assert "Paper mode" in (await reconcile.dispatch_problem(db_session, order, limits))[1]
+    s["strategy"].mode, s["strategy"].enabled = "auto", False
     assert (await reconcile.dispatch_problem(db_session, order, limits))[0] == "rejected"
 
 

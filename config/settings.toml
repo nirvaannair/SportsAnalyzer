@@ -2009,6 +2009,7 @@ calibration_bins = 10
 calibration_min_count = 20
 
 [strategies]
+max_slips_per_day = 100         # the most a strategy's "Slips per day" may be set to (and rows in its growth table)
 min_stake = 1.0                 # ₹, Stake's smallest INR bet we use
 stake_increment = 0.01          # ₹: Stake takes INR stakes to the paisa (₹6.99 in your bets); chain stakes round down to it (R13)
 min_minutes_before_kickoff = 10

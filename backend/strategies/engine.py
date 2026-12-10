@@ -435,15 +435,23 @@ def _stake_result_overdue():
 async def chain_waiting(session: AsyncSession, strategy: Strategy) -> StrategyBet | None:
     """The oldest won bet of this strategy whose return is ready to roll on. A real (Stake) slip is ready only
     once Stake's own result is in, so the next slip stakes what Stake actually paid (bet_results.sync puts
-    Stake's payout into its profit), or once that result is overdue (_stake_result_overdue)."""
+    Stake's payout into its profit), or once that result is overdue (_stake_result_overdue).
+
+    In Paper mode a real slip's winnings never roll on: Paper stops real money, as switching off does. They wait,
+    and roll on with real money if the strategy is put back in Approve or Auto (owner's call, 2026-12-11)."""
     ready = (StrategyBet.mode.not_in(REAL_MODES) | StrategyBet.stake_result.is_not(None)
              | _stake_result_overdue())
+    if strategy.mode not in REAL_MODES:
+        ready = StrategyBet.mode.not_in(REAL_MODES)
     return (await session.execute(_unrolled_wins(strategy).where(ready)
                                   .order_by(StrategyBet.settled_at, StrategyBet.id).limit(1))).scalars().first()
 
 
 async def chain_awaiting_stake(session: AsyncSession, strategy: Strategy) -> StrategyBet | None:
-    """A real slip that won by the final scores but whose payout Stake hasn't reported yet."""
+    """A real slip that won by the final scores but whose payout Stake hasn't reported yet (none in Paper mode:
+    its winnings don't roll on there, see chain_waiting)."""
+    if strategy.mode not in REAL_MODES:
+        return None
     return (await session.execute(_unrolled_wins(strategy).where(
         StrategyBet.mode.in_(REAL_MODES), StrategyBet.stake_result.is_(None), ~_stake_result_overdue())
         .order_by(StrategyBet.settled_at, StrategyBet.id).limit(1))).scalars().first()
@@ -451,8 +459,8 @@ async def chain_awaiting_stake(session: AsyncSession, strategy: Strategy) -> Str
 
 def slip_mode(strategy: Strategy, funded: StrategyBet | None) -> str:
     """The mode a strategy's next slip is made in. A chain keeps the mode its slips were made in: winnings of a
-    real slip roll on with real money and a paper slip's with pretend money, whatever the strategy's mode is
-    now; the strategy's own mode applies to new chains."""
+    real slip roll on with real money and a paper slip's with pretend money; the strategy's own mode applies to new
+    chains. In Paper mode chain_waiting never offers a real slip, so nothing real is made then."""
     return funded.mode if funded is not None else strategy.mode
 
 

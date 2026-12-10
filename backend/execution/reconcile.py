@@ -263,12 +263,14 @@ async def record_placed_price(session: AsyncSession, order: StakeOrder, price: f
 
 async def dispatch_problem(session: AsyncSession, order: StakeOrder, limits: Limits) -> tuple[str, str] | None:
     """(new status, reason) when an approved order must not go out now, after everything that may have changed
-    since it was queued: its strategy switched off or archived (-> rejected), or the approval threshold lowered below
-    an order no person approved (-> back to waiting for approval)."""
+    since it was queued: its strategy switched off, archived or put in Paper mode (-> rejected), or the approval
+    threshold lowered below an order no person approved (-> back to waiting for approval)."""
     strategy = (await session.execute(select(Strategy).join(StrategyBet, StrategyBet.strategy_id == Strategy.id)
                                       .where(StrategyBet.stake_order_id == order.id).limit(1))).scalars().first()
     if strategy is not None and (strategy.archived or not strategy.enabled):
         return "rejected", f"Cancelled: strategy {strategy.name} was switched off before the bet went out"
+    if strategy is not None and strategy.mode == "paper":
+        return "rejected", f"Cancelled: strategy {strategy.name} was put in Paper mode before the bet went out"
     if order.status_detail == AUTO_APPROVED and needs_approval(order.amount, limits):
         return "pending_approval", (f"Above ₹{limits.approval_above:g} (lowered since it was queued): waiting for "
                                     "your approval even in Auto mode.")

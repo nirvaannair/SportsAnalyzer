@@ -37,7 +37,7 @@ from backend.strategies.engine import (
 
 router = APIRouter(prefix="/api/strategies")
 
-MAX_SLIPS_PER_DAY = 100  # the most a strategy may be set to make a day (and so rows in its growth table)
+MAX_SLIPS_PER_DAY = int(cfg("strategies.max_slips_per_day"))  # the most "Slips per day" may be (and growth rows)
 
 
 
@@ -228,6 +228,7 @@ async def update_strategy(strategy_id: int, fields: StrategyFields) -> dict[str,
         if fields.target_odds == 0:
             strategy.target_odds = None
         was_live = strategy.enabled and not strategy.archived
+        was_real = strategy.mode != "paper"
         for key, value in values.items():
             setattr(strategy, key, value)
         if fields.resume:  # the pot's peak starts again from here, or the next cycle pauses it again (R11)
@@ -238,6 +239,12 @@ async def update_strategy(strategy_id: int, fields: StrategyFields) -> dict[str,
 
             await cancel_queued_orders(session, strategy.id, f"Cancelled: strategy {strategy.name} was "
                                                              f"{'archived' if strategy.archived else 'switched off'}")
+        elif was_real and strategy.mode == "paper":
+            # Paper stops real money as switching off does: queued real bets are cancelled, and real chains wait
+            # (strategies.engine.chain_waiting) until the strategy is put back in Approve or Auto.
+            from backend.execution.reconcile import cancel_queued_orders
+
+            await cancel_queued_orders(session, strategy.id, f"Cancelled: strategy {strategy.name} was put in Paper mode")
         await session.commit()
         return _json(strategy)
 
