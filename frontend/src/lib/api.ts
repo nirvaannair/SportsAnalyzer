@@ -550,6 +550,9 @@ export function errorText(detail: unknown, fallback: string): string {
 
 // Performance report (backend/evaluation/performance.py): live predictions and bets only, every figure with an interval.
 export type PerfInterval = { n: number; mean: number | null; low: number | null; high: number | null; clear: boolean; sd?: number | null }
+// A set of ranges checked together: each is widened to z (from plain_z) so luck across `groups` doesn't look clear.
+export type PerfFamily = { groups: number; z: number; plain_z: number }
+export type PerfSplit = { rows: PerfBets[]; family: PerfFamily }
 export type PerfBets = {
   n: number; staked?: number; profit?: number; roi?: PerfInterval; claimed_roi?: number | null; won?: number
   hit_rate?: number; hit_low?: number | null; hit_high?: number | null; said?: number | null; hit_z?: number | null
@@ -561,18 +564,20 @@ export type PerfMarket = {
   vs_backtest: 'worse' | 'better' | 'in_line' | null; vs_market?: PerfInterval; market_logloss?: number | null; needed?: number | null
 }
 export type PerfModel = { model: string; matches: number; accuracy: number | null; markets: Record<'1x2' | 'ou25' | 'btts', PerfMarket>; rules: Record<string, PerfBets> }
-export type PerfCalibration = { n: number; error: number | null; clear_bins: number
+export type PerfCalibration = { n: number; error: number | null; clear_bins: number; family?: PerfFamily
   bins: { bucket: string; n: number; said: number; happened: number; low: number | null; high: number | null; clear: boolean }[] }
 export type PerfState = 'better' | 'worse' | 'unclear' | null
 export type PerformanceReport = {
   primary: string; backtest_run: number | null; settled_matches: number; first_match?: string; last_match?: string
   priced_matches?: Record<string, number>; detect?: { logloss: number; roi: number }
   models: PerfModel[]
+  models_family?: PerfFamily
   calibration?: Record<'1x2' | 'ou25' | 'btts', PerfCalibration>
-  value_bets?: { all: PerfBets } & Record<'market' | 'league' | 'edge_band' | 'price_band', PerfBets[]>
+  value_bets?: { all: PerfBets } & Record<'market' | 'league' | 'edge_band' | 'price_band', PerfSplit>
   weekly?: { week: string; matches: number; logloss?: number | null; market_logloss?: number | null; gap?: number | null; value_bets?: number; value_profit?: number; value_cumulative: number }[]
   leagues?: { league: string; matches: number; logloss: number | null; vs_market: PerfInterval; enough: boolean }[]
-  slips?: Partial<Record<'real' | 'paper', { all: PerfBets; strategies: PerfBets[] }>>
+  leagues_family?: PerfFamily
+  slips?: Partial<Record<'real' | 'paper', { all: PerfBets; strategies: PerfSplit }>>
   legs_clv?: Partial<Record<'real' | 'paper', PerfInterval & { beat_close: number | null; legs: number }>>
   verdict?: {
     matches: number

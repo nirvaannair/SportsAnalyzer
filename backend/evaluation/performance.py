@@ -20,6 +20,7 @@ Prices are read here only to score and to pay out, never fed to a model (README 
 from __future__ import annotations
 
 import math
+from statistics import NormalDist
 from typing import Any
 
 import numpy as np
@@ -51,11 +52,28 @@ def _round(value: float | None, digits: int = 4) -> float | None:
     return None if value is None or not math.isfinite(value) else round(float(value), digits)
 
 
-def spread(values: np.ndarray | pd.Series) -> dict[str, Any]:
+def family_z(groups: int) -> float:
+    """The z that keeps a whole set of `groups` ranges right together as often as one range with
+    evaluation.interval_z is on its own (Bonferroni). Checking 25 leagues or bands at 95% each, about one looks
+    clearly good or bad by luck alone; with this z, the chance that any of them does stays about 5%. A single
+    question chosen in advance (the headline: the model the strategies use, against the bookmakers) keeps the plain z."""
+    plain = float(cfg("evaluation.interval_z"))
+    if groups <= 1:
+        return plain
+    miss = 2 * (1 - NormalDist().cdf(plain))  # the chance one plain range misses (two-sided)
+    return round(NormalDist().inv_cdf(1 - miss / (2 * groups)), 4)
+
+
+def family(groups: int) -> dict[str, Any]:
+    """What the page says about a set of ranges checked together."""
+    return {"groups": int(groups), "z": family_z(groups), "plain_z": float(cfg("evaluation.interval_z"))}
+
+
+def spread(values: np.ndarray | pd.Series, z: float | None = None) -> dict[str, Any]:
     """Mean of `values` with its interval (interval() rounds to 6 decimals), and its standard deviation."""
     v = np.asarray(values, dtype=float)
     v = v[np.isfinite(v)]
-    out = interval(v)
+    out = interval(v, z)
     out["sd"] = _round(float(v.std(ddof=1)), 6) if len(v) > 1 else None
     return out
 
@@ -67,11 +85,11 @@ def needed(sd: float | None, effect: float) -> int | None:
     return int(math.ceil((cfg("evaluation.interval_z") * sd / effect) ** 2))
 
 
-def wilson(hits: float, n: int) -> tuple[float | None, float | None]:
+def wilson(hits: float, n: int, z: float | None = None) -> tuple[float | None, float | None]:
     """Interval of a share (hits of n) that stays inside 0-1 for small samples."""
     if n == 0:
         return None, None
-    z = cfg("evaluation.interval_z")
+    z = z or cfg("evaluation.interval_z")
     share = hits / n
     centre = (share + z * z / (2 * n)) / (1 + z * z / n)
     half = z * math.sqrt(share * (1 - share) / n + z * z / (4 * n * n)) / (1 + z * z / n)
@@ -160,10 +178,10 @@ def backtest_scores(results: dict[str, Any] | None) -> dict[str, dict[str, float
     return out
 
 
-def compare(model: pd.Series, market: pd.Series) -> dict[str, Any]:
+def compare(model: pd.Series, market: pd.Series, z: float | None = None) -> dict[str, Any]:
     """Per-match market loss minus model loss on the matches both have: above zero = the model predicted better."""
     both = model.notna() & market.notna()
-    return spread((market[both] - model[both]).to_numpy())
+    return spread((market[both] - model[both]).to_numpy(), z)
 
 
 def against_backtest(live: dict[str, Any], expected: float | None) -> str | None:
@@ -182,24 +200,27 @@ def against_backtest(live: dict[str, Any], expected: float | None) -> str | None
 
 def calibration(p: np.ndarray, y: np.ndarray) -> dict[str, Any]:
     """Chances in evaluation.calibration_bins equal-width bins: what the model said, what happened, and whether the
-    gap is clear of chance (the happened-share's interval excludes the said chance)."""
+    gap is clear of chance (the happened-share's interval excludes the said chance, widened for the number of bins
+    checked together: family_z)."""
     p, y = np.asarray(p, dtype=float), np.asarray(y, dtype=float)
     keep = np.isfinite(p)
     p, y = p[keep], y[keep]
     edges = np.linspace(0, 1, int(cfg("evaluation.calibration_bins")) + 1)
+    masks = [(p >= lo) & ((p < hi) if hi < 1 else (p <= hi)) for lo, hi in zip(edges[:-1], edges[1:], strict=True)]
+    together = family(sum(bool(m.any()) for m in masks))
     bins = []
-    for lo, hi in zip(edges[:-1], edges[1:], strict=True):
-        mask = (p >= lo) & ((p < hi) if hi < 1 else (p <= hi))
+    for lo, hi, mask in zip(edges[:-1], edges[1:], masks, strict=True):
         n = int(mask.sum())
         if not n:
             continue
         said, happened = float(p[mask].mean()), float(y[mask].mean())
-        low, high = wilson(float(y[mask].sum()), n)
+        low, high = wilson(float(y[mask].sum()), n, together["z"])
         bins.append({"bucket": f"{lo:.1f}–{hi:.1f}", "n": n, "said": round(said, 4), "happened": round(happened, 4),
                      "low": low, "high": high, "clear": bool(low is not None and (said < low or said > high))})
     n = len(p)
     gap = sum(b["n"] * abs(b["happened"] - b["said"]) for b in bins) / n if n else None
-    return {"n": n, "bins": bins, "error": _round(gap), "clear_bins": sum(b["clear"] for b in bins)}
+    return {"n": n, "bins": bins, "error": _round(gap), "clear_bins": sum(b["clear"] for b in bins),
+            "family": together}
 
 
 def model_calibration(preds: pd.DataFrame, results: pd.DataFrame) -> dict[str, Any]:
@@ -215,9 +236,9 @@ def model_calibration(preds: pd.DataFrame, results: pd.DataFrame) -> dict[str, A
 # --------------------------------------------------------------------------------------------- bets
 
 
-def bet_stats(frame: pd.DataFrame) -> dict[str, Any]:
+def bet_stats(frame: pd.DataFrame, z: float | None = None) -> dict[str, Any]:
     """Settled bets (stake, profit, p, price): count, profit, ROI with its interval, the ROI the model claimed
-    (mean of p x price - 1), and the hit rate against the chance the model gave."""
+    (mean of p x price - 1), and the hit rate against the chance the model gave. `z`: see family_z."""
     if frame.empty:
         return {"n": 0}
     returns = frame["profit"].to_numpy(dtype=float) / frame["stake"].to_numpy(dtype=float)
@@ -225,8 +246,8 @@ def bet_stats(frame: pd.DataFrame) -> dict[str, Any]:
     p = frame["p"].to_numpy(dtype=float)
     claimed = frame["p"] * frame["price"] - 1
     expected, var = float(np.nansum(p)), float(np.nansum(p * (1 - p)))
-    low, high = wilson(float(won.sum()), len(won))
-    roi = spread(returns)
+    low, high = wilson(float(won.sum()), len(won), z)
+    roi = spread(returns, z)
     if roi["low"] is not None:
         roi["low"] = max(roi["low"], -1.0)  # a bet can't lose more than its stake
     return {
@@ -239,12 +260,15 @@ def bet_stats(frame: pd.DataFrame) -> dict[str, Any]:
     }
 
 
-def breakdown(frame: pd.DataFrame, by: str) -> list[dict[str, Any]]:
-    rows = [{"key": str(key), **bet_stats(part)} for key, part in frame.groupby(by, dropna=True)]
+def breakdown(frame: pd.DataFrame, by: str) -> dict[str, Any]:
+    """Bets split by `by`, every group's ranges widened for the number of groups (family_z)."""
+    groups = list(frame.groupby(by, dropna=True))
+    together = family(len(groups))
+    rows = [{"key": str(key), **bet_stats(part, together["z"])} for key, part in groups]
     min_n = int(cfg("performance.min_group"))
     for row in rows:
         row["enough"] = row["n"] >= min_n
-    return sorted(rows, key=lambda r: -r["n"])
+    return {"rows": sorted(rows, key=lambda r: -r["n"]), "family": together}
 
 
 # --------------------------------------------------------------------------------------------- loading
@@ -341,19 +365,26 @@ async def report(session: AsyncSession) -> dict[str, Any]:
                                                                          league=None)
 
     models = []
+    # The table compares every model at once; the headline (the primary model) is one question, asked in advance.
+    together = family(preds["model"].nunique())
     for model, group in preds.groupby("model"):
         losses = model_losses(group, results).set_index("match_id")
         entry: dict[str, Any] = {"model": model, "matches": int(len(losses)),
                                  "accuracy": _round(float(losses["hit"].mean())), "markets": {}}
         for m in MARKETS:
-            live = spread(losses[m].to_numpy())
+            live = spread(losses[m].to_numpy(), together["z"])
             row: dict[str, Any] = {"logloss": live["mean"], "low": live["low"], "high": live["high"], "n": live["n"]}
             back = (expected.get(model) or {}).get(m)
             row["backtest"] = _round(back)
             row["vs_backtest"] = against_backtest(live, back)
+            if model == primary:
+                row["vs_backtest_alone"] = against_backtest(spread(losses[m].to_numpy()), back)
             if m in PRICED_MARKETS:
-                gap = compare(losses[m], market[m].reindex(losses.index))
+                gap = compare(losses[m], market[m].reindex(losses.index), together["z"])
                 row["vs_market"] = gap
+                if model == primary:  # the headline's own, plain range
+                    row["vs_market_alone"] = compare(losses[m], market[m].reindex(losses.index))
+                    gap = row["vs_market_alone"]
                 row["market_logloss"] = _round(float(market[m].reindex(losses.index).mean()))
                 row["needed"] = needed(gap["sd"], detect_loss)
             entry["markets"][m] = row
@@ -366,7 +397,7 @@ async def report(session: AsyncSession) -> dict[str, Any]:
         "primary": primary, "backtest_run": run_id, "settled_matches": int(len(results)),
         "first_match": str(preds["kickoff_at"].min())[:10], "last_match": str(preds["kickoff_at"].max())[:10],
         "priced_matches": {m: int(market[m].notna().sum()) for m in PRICED_MARKETS},
-        "detect": {"logloss": detect_loss, "roi": detect_roi}, "models": models,
+        "detect": {"logloss": detect_loss, "roi": detect_roi}, "models": models, "models_family": together,
     }
 
     # The model the strategies use, in depth.
@@ -388,9 +419,10 @@ async def report(session: AsyncSession) -> dict[str, Any]:
         out["weekly"] = _weekly(mine, results, market, value if not bets.empty else pd.DataFrame())
         losses = model_losses(mine, results).set_index("match_id")
         out["leagues"] = []
+        out["leagues_family"] = family(mine["league"].nunique())
         for league, part in mine.groupby("league"):
             ids = part["match_id"]
-            gap = compare(losses["1x2"].reindex(ids), market["1x2"].reindex(ids))
+            gap = compare(losses["1x2"].reindex(ids), market["1x2"].reindex(ids), out["leagues_family"]["z"])
             out["leagues"].append({"league": league, "matches": int(len(part)),
                                    "logloss": _round(float(losses["1x2"].reindex(ids).mean())), "vs_market": gap,
                                    "enough": len(part) >= int(cfg("performance.min_group"))})
@@ -452,9 +484,11 @@ def verdict(report: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {"matches": model["matches"]}
     for m in PRICED_MARKETS:
         row = model["markets"][m]
-        out[f"vs_market_{m}"] = {"state": state(row.get("vs_market")), "gap": (row.get("vs_market") or {}).get("mean"),
-                                 "needed": row.get("needed"), "n": (row.get("vs_market") or {}).get("n")}
-    out["vs_backtest"] = {m: model["markets"][m]["vs_backtest"] for m in MARKETS}
+        alone = row.get("vs_market_alone") or row.get("vs_market") or {}
+        out[f"vs_market_{m}"] = {"state": state(alone), "gap": alone.get("mean"), "needed": row.get("needed"),
+                                 "n": alone.get("n")}
+    out["vs_backtest"] = {m: model["markets"][m].get("vs_backtest_alone", model["markets"][m]["vs_backtest"])
+                          for m in MARKETS}
     value = (report.get("value_bets") or {}).get("all")
     if value and value.get("n"):
         out["value_roi"] = {"state": state(value["roi"]), "roi": value["roi"]["mean"], "low": value["roi"]["low"],
