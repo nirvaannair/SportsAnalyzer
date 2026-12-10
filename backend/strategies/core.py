@@ -324,22 +324,32 @@ def chain_next_stake(won_stake: float, won_profit: float, reinvest_pct: float) -
     return round(won_stake + share * max(won_profit, 0.0), 2)
 
 
-def ladder_next_stake(starting_bet: float, reinvest_pct: float,
-                      settled: Iterable[tuple[str, float, float]]) -> float:
-    """Next stake of a compounding ladder, replaying settled bets (status, stake, profit) oldest first.
+def ladder_position(starting_bet: float, reinvest_pct: float, settled: Iterable[tuple[str, float, float]],
+                    max_steps: int | None = None) -> tuple[float, int]:
+    """Next stake of a compounding ladder and which step of its flow it is, replaying settled bets (status, stake,
+    profit) oldest first.
 
-    Start at `starting_bet`. After a win the next stake is the last stake plus `reinvest_pct` of that
-    win's profit (the rest is banked); after a loss it goes back to the starting bet; a void bet
-    changes nothing. With 100% reinvested at 5x odds: 1 -> 5 -> 25 -> 125.
+    Start at `starting_bet` (step 1). After a win the next stake is the last stake plus `reinvest_pct` of that
+    win's profit (the rest is banked) and the step goes up; after a loss it goes back to the starting bet and step 1;
+    a void bet changes nothing. After `max_steps` wins in a row the flow is over: everything is banked and the next
+    bet starts a new flow at the starting bet. With 100% reinvested at 5x odds: 1 -> 5 -> 25 -> 125.
     """
     share = min(max(reinvest_pct, 0.0), 100.0) / 100.0
-    stake = starting_bet
+    stake, step = starting_bet, 1
     for status, bet_stake, profit in settled:
         if status == "won":
-            stake = bet_stake + share * profit
+            stake, step = bet_stake + share * profit, step + 1
+            if max_steps is not None and step > max_steps:
+                stake, step = starting_bet, 1
         elif status == "lost":
-            stake = starting_bet
-    return round(stake, 2)
+            stake, step = starting_bet, 1
+    return round(stake, 2), step
+
+
+def ladder_next_stake(starting_bet: float, reinvest_pct: float,
+                      settled: Iterable[tuple[str, float, float]], max_steps: int | None = None) -> float:
+    """Next stake of a compounding ladder (ladder_position without the step)."""
+    return ladder_position(starting_bet, reinvest_pct, settled, max_steps)[0]
 
 
 def ladder_table(starting_bet: float, odds: float, reinvest_pct: float, chance: float,
@@ -361,9 +371,10 @@ def ladder_table(starting_bet: float, odds: float, reinvest_pct: float, chance: 
 
 
 def ladder_simulation(starting_bet: float, odds: float, reinvest_pct: float, chance: float, bets: int,
-                      runs: int, wallet: float, seed: int) -> dict[str, Any]:
+                      runs: int, wallet: float, seed: int, max_steps: int | None = None) -> dict[str, Any]:
     """Many simulated runs of `bets` ladder bets at `chance` per bet, starting from `wallet`.
-    A run stops when the wallet can't cover the next stake. Returns the spread of final money."""
+    A run stops when the wallet can't cover the next stake. After `max_steps` wins in a row the flow is over: its
+    winnings are banked and the next bet starts again at the starting bet. Returns the spread of final money."""
     import numpy as np
 
     share = min(max(reinvest_pct, 0.0), 100.0) / 100.0
@@ -382,6 +393,8 @@ def ladder_simulation(starting_bet: float, odds: float, reinvest_pct: float, cha
                 stake += stake * (odds - 1) * share
                 streak += 1
                 top = max(top, streak)
+                if max_steps is not None and streak >= max_steps:  # the flow is over: bank it, start again
+                    stake, streak = starting_bet, 0
             else:
                 stake, streak = starting_bet, 0
             best = max(best, money)

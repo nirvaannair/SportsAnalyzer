@@ -224,11 +224,11 @@ if ((Listening $apiPort) -and -not $Unattended -and -not $NoMenu) {
     if ($active) {
         Write-Host "  Training run #$($active[0].id) is in progress: restarting or stopping now ends it (it is started again later by itself)." -ForegroundColor Yellow
     }
-    Write-Host "  [Enter] open the dashboard   [R] restart with the newest version   [S] stop everything"
+    Write-Host "  [Enter] open the dashboard   [R] restart with the newest version   [S] stop everything (with Docker)"
     Write-Host "  (opens the dashboard by itself after $($s.menu_seconds) seconds)" -ForegroundColor DarkGray
     $key = ReadKey $s.menu_seconds
     if ($key -eq 'S') {
-        & (Join-Path $root 'stop.ps1')
+        & (Join-Path $root 'stop.ps1') -Everything  # the app, the database and Docker Desktop
         exit 0
     }
     if ($key -ne 'R') {

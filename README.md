@@ -27,9 +27,10 @@ A personal, locally run football analytics and betting system. It pulls in data 
    builds the log tool (about a minute). Closing it changes nothing; the **Logs** page shows the same events.
 
 **Clicked while the app is running**, the same shortcut asks: **Enter** = open the dashboard (also after 15 s
-without a key), **R** = restart with the newest version, **S** = stop everything. If a training run is going it
-says so first (stopping ends it; the app starts it again by itself later). The database keeps running in Docker
-after a stop; that's fine. `Stop SportsAnalyzer.cmd` in this folder still works too. Switches and waits:
+without a key), **R** = restart with the newest version, **S** = stop everything (since 2026-12-11 also the
+database and Docker Desktop, like the dashboard's **Stop everything** button). If a training run is going it
+says so first (stopping ends it; the app starts it again by itself later). `Stop SportsAnalyzer.cmd` in this folder
+stops only the API and dashboard (the database keeps running in Docker). Switches and waits:
 `[startup]` in `config/settings.toml` (`update_on_start`, `open_stake`, `menu_seconds`, `helper_wait_seconds`).
 
 **What each piece is**
@@ -57,7 +58,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-11, performance report: ranges widened when many rows are checked at once; fix: the ESPN scraper erased API-Football's match stats when it read a match again (97 matches of 2026/27, ~540 older; all rebuilt, the loop now repairs any by itself daily), Live analysis reasons shown home-left like the fixture; Performance report page: live predictions and bets judged against the bookmakers, the back-test and their own claims, every figure with a range; Bzzoiro Sports Data added: free match stats for all ten leagues from 2015/16 that keep the match-stats inputs going after API-Football Pro ends (raw data only, no predictions); input selection with the live model plus forward selection (groups that help only together are kept), recency weighting searched by tuning; 2026-12-09: automatic tuning of the model settings (searched on earlier seasons, checked on a season the search never saw, adopted only when clearly better); database watchdog: Docker Desktop and the database are started again by the API if they stop while the app runs; new input groups known days before kick-off: squad strength, squad changes, last season's quality; API-Football Pro used fully: every useful endpoint for our 10 leagues (standings, team and player season stats, top lists, clubs and venues, rounds, head to head, trophies, predictions stored only), the whole daily quota, back to the free plan's budget by itself after 2027-01-04; model review phases 9–13, all done (row-count check on every store, O/U market comparison; ensemble from the global models, neural net retuned with 3 seeds; intervals on every model comparison and used in group/league/temperature decisions; pick correction fitted on 34,000 back-test picks and used only while confirmed live; ML 8 retrain when data stops, ML 11 tests, ML 15 firewall on fitting code); code review phases 1–8 done (phase 7: settings file safety, every section 9 constant in settings, cached live counts, shared predictions, unused routes removed); phase 6: ready for API-Football Pro ending (ESPN follows moved kick-offs, groups whose data stopped are dropped, team merges can be undone, no duplicate raw copies); phase 5: the model findings (expected XI in training, groups chosen before the reported seasons, final fit on every match, honest forward correction, wider odds firewall); earlier: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-11, flows: "slips per day" is now slips per flow (a compounding run of slips that stops and banks its winnings) plus a new "Flows per day"; a Stop everything button on the dashboard that also stops the database and Docker Desktop; performance report: ranges widened when many rows are checked at once; fix: the ESPN scraper erased API-Football's match stats when it read a match again (97 matches of 2026/27, ~540 older; all rebuilt, the loop now repairs any by itself daily), Live analysis reasons shown home-left like the fixture; Performance report page: live predictions and bets judged against the bookmakers, the back-test and their own claims, every figure with a range; Bzzoiro Sports Data added: free match stats for all ten leagues from 2015/16 that keep the match-stats inputs going after API-Football Pro ends (raw data only, no predictions); input selection with the live model plus forward selection (groups that help only together are kept), recency weighting searched by tuning; 2026-12-09: automatic tuning of the model settings (searched on earlier seasons, checked on a season the search never saw, adopted only when clearly better); database watchdog: Docker Desktop and the database are started again by the API if they stop while the app runs; new input groups known days before kick-off: squad strength, squad changes, last season's quality; API-Football Pro used fully: every useful endpoint for our 10 leagues (standings, team and player season stats, top lists, clubs and venues, rounds, head to head, trophies, predictions stored only), the whole daily quota, back to the free plan's budget by itself after 2027-01-04; model review phases 9–13, all done (row-count check on every store, O/U market comparison; ensemble from the global models, neural net retuned with 3 seeds; intervals on every model comparison and used in group/league/temperature decisions; pick correction fitted on 34,000 back-test picks and used only while confirmed live; ML 8 retrain when data stops, ML 11 tests, ML 15 firewall on fitting code); code review phases 1–8 done (phase 7: settings file safety, every section 9 constant in settings, cached live counts, shared predictions, unused routes removed); phase 6: ready for API-Football Pro ending (ESPN follows moved kick-offs, groups whose data stopped are dropped, team merges can be undone, no duplicate raw copies); phase 5: the model findings (expected XI in training, groups chosen before the reported seasons, final fit on every match, honest forward correction, wider odds firewall); earlier: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -140,7 +141,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **The Odds API** (prices only): O/U 2.5 and BTTS market prices, Pinnacle sharp price on Live analysis, closing prices and CLV on Results; quota-aware, refreshed towards kickoff | ✅ (2026-12-04) | `backend/collector/odds_api.py`, `backend/evaluation/reference_prices.py` |
 | **Edge reality check**: what bets at each claimed edge did in the backtest (closing prices), shown on Live analysis next to every price | ✅ (2026-12-04): **no edge band made money** (ml_ensemble 0–5% −4.7% … 30–50% −13%) | `backend/evaluation/edge_reality.py`, `[edge_reality]` |
 | **Simple slip setup** on every strategy: total odds wanted (or number of matches), stake per slip, slips per day; the app builds the slip with the best chance by the model that reaches the odds (any market, one pick per match, no value rule) (the old "Advanced settings" were removed from the dashboard; every strategy is re-set to this setup each cycle) | ✅ (2026-12-04, owner's request) | `best_chance_multi`, `likeliest_multi` in `backend/strategies/core.py`, `strategies.pick_by`, `[strategies.simple]`, `StrategyControls.tsx` |
-| **Strategies made easy** (owner, 2026-12-04): every strategy shows only total odds (or matches), stake per slip and slips per day; the system sets the rest (`apply_simple_setup`). Every pick is checked by 5 models (`strategies.simple.check_models`, at most 10 points apart). **Compounding chains**: new slips at the stake; a won slip's stake + winnings go on the next slip (`chain_from`), several chains at once. Testing tracker on each card. Stake prices now also fetched for the Total and Both Teams to Score groups | ✅ | `backend/strategies/engine.py`, `StrategyControls.tsx`, `[strategies.simple]`, `stake.price_refresh_groups` |
+| **Strategies made easy** (owner, 2026-12-04): every strategy shows only total odds (or matches), stake per slip and slips per day (since 2026-12-11: slips per flow and flows per day, see "Flows" below); the system sets the rest (`apply_simple_setup`). Every pick is checked by 5 models (`strategies.simple.check_models`, at most 10 points apart). **Compounding chains**: new slips at the stake; a won slip's stake + winnings go on the next slip (`chain_from`), several chains at once. Testing tracker on each card. Stake prices now also fetched for the Total and Both Teams to Score groups | ✅ | `backend/strategies/engine.py`, `StrategyControls.tsx`, `[strategies.simple]`, `stake.price_refresh_groups` |
 | **Matches and total odds together** (owner, 2026-12-04): each strategy asks for matches per slip AND total odds at most (a ceiling since 2026-12-09: "Total odds at max"); the slip is the likeliest of exactly that many matches whose total odds stay at or under it; 0 odds = the likeliest picks | ✅ | `best_chance_multi` in `backend/strategies/core.py`, `choose_multi` in `engine.py`, `SimpleSetup` in `StrategyControls.tsx` |
 | **Self-healing training and pattern runs** (owner, 2026-12-04: "everything should be happening automatically"): a run whose process is gone (app restart, crash) no longer stays "running" and blocks retraining; the automation loop marks it failed and starts it again after `training.retry_after_failed_minutes` (30), doubling per failure in a row, capped at `retrain_every_days`. Pattern runs check their process too | ✅ | `fail_dead_training_runs`, `retry_wait` in `backend/automation.py`, `backend/patterns.py`, `tests/test_self_healing.py` |
 | **App stays up by itself** (2026-12-05, "nothing is loading"): about 40 s after start-up the dashboard server died, and a client connection dropped mid-accept (WinError 64). Python 3.12's Windows event loop then closes the API's listening socket for good: the API kept running but nobody could reach it. Now (1) the API retries the accept instead (`keep_listening.install()` in `backend/api/main.py`); (2) the API and dashboard windows start their server again `startup.restart_after_seconds` (5) after it stops by itself; `stop.ps1` closes those windows first, so a stop on purpose stays stopped | ✅ | `backend/api/keep_listening.py`, `KeepRunning` in `start.ps1`, `stop.ps1`, `tests/test_keep_listening.py` |
@@ -149,7 +150,64 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **Settings re-read safely**: a running process keeps its last good settings when `config/settings.toml` is missing or half-written for a moment (git pull, editor save); training run #8 crashed on that on 2026-12-04 | ✅ | `settings()` in `backend/core/settings.py`, `tests/test_self_healing.py` |
 | **Stake helper updates itself** (v0.1.8, 2026-12-05): every heartbeat answer carries the version in `extension/manifest.json`; an older helper reloads the extension (Chrome re-reads the unpacked folder, which is `SportsAnalyzer\extension`) and then its Stake tab, once per version per `stake.helper_update_retry_minutes`. The Stake page says when a newer helper is waiting. **v0.1.8 never actually called it (code review R8, fixed in v0.1.9, 2026-12-08): reload once by hand to reach v0.1.9**; helpers before that can't update themselves either: **reload once by hand** (`chrome://extensions` → SportsAnalyzer Stake Helper → reload, or restart Chrome) | ✅ | `selfUpdate` in `extension/content.js`, `helper_latest_version` in `backend/api/routes_stake.py`, `[stake]` helper_* settings, `tests/test_helper_self_update.py` |
 | **Bzzoiro Sports Data** (2026-12-10): a free provider (7,500 requests a day, key `BZZOIRO_API_KEY`) collected for every league we bet on: seasons, finished matches, each match's team stats (shots, shots inside the box, big chances, possession, passes, final-third entries, measured xG). Two new input groups, **Match stats form (Bzzoiro)** and **xG form (Bzzoiro)**, off by default; auto-selection decides. They keep going after API-Football Pro ends | ✅ built, collecting by itself (see "Bzzoiro Sports Data" below) | `backend/collector/bzzoiro.py`, `[collector.providers.bzzoiro]`, `[features] bz_stats` / `bz_xg`, `tests/test_bzzoiro.py` |
+| **Flows** (owner, 2026-12-11): "Slips per day" became **Slips per flow**, the most slips one compounding flow makes before it stops and banks its winnings, plus **Flows per day**, how many new flows may start a day. Every slip knows its step (`strategy_bets.flow_step`) | ✅ (see "Flows" below) | `flows_started_today`, `_unrolled_wins`, `plan` in `backend/strategies/engine.py`, `ladder_position` in `core.py`, `[strategies.flows]`, `tests/test_flows.py` |
+| **Stop everything** button (owner, 2026-12-11) at the bottom of the dashboard's sidebar: after a confirmation it stops the API, dashboard, automation, training, the Stake helper's work, the log window, the database and Docker Desktop. Start again with the desktop shortcut | ✅ (see "Stop everything" below) | `backend/api/routes_system.py`, `backend/core/shutdown.py`, `stop.ps1 -Everything`, `StopButton.tsx`, `[stop_button]` |
 | **Inputs known days before kick-off** (2026-12-09, model review §3.2/§8): three new input groups from the API-Football Pro data, **squad strength** (the match-day squad rated on last season's player stats), **squad changes** (signed / gone since last season) and **last season's quality** (final table, xG, promoted / relegated). Off by default; auto-selection decides | ✅ built (see "Pre-kickoff inputs" below) | `backend/models/prekickoff.py`, `[features] squad` / `team_quality`, `tests/test_prekickoff.py` |
+
+### Flows: slips per flow and flows per day (2026-12-11)
+The owner: "When I switch on a strategy with say 15 slips per day, it will keep making 15 separate bet slips in Stake
+with different matches, using up more of the money. [...] Compounder with 15 slips per day should compound the winnings
+up to 15 times over until it finally stops and cashes in everything. [...] Add another field for all of them which is
+the number of individual bet slip flows it can make in a day."
+
+- **A flow** starts with one slip at the **stake per slip**. When a slip wins, its stake plus reinvest % of its winnings
+  go on the next slip of the same flow (`chain_from`, as before). A loss ends the flow. After **Slips per flow** slips
+  (`strategies.max_slips_per_flow`, the old `max_bets_per_day` column renamed) the flow stops: its last win is never
+  staked again, the money stays in the pot / Stake wallet (`_unrolled_wins` leaves out a win with
+  `flow_step >= max_slips_per_flow`). Lowering the field ends running flows at their next win; raising it lets a
+  banked win roll on again.
+- **Flows per day** (`strategies.max_flows_per_day`): how many new flows may start a day (`flows_started_today`: slips
+  made today with `flow_step = 1`, not void). A win rolling on is never a new flow, so a flow keeps going after the day's
+  flows are used up, and over midnight.
+- **Every strategy kind** (all strategies run the simple setup, a chain of multis, but the code paths stay):
+  - chains (`kind = "chain"`, singles or multis): as above; a chain of singles rolls one win onto one single.
+  - **singles and value strategies** (flat, kelly, fixed): no rolling on, so every bet is a flow of one slip. Slips per
+    flow doesn't apply; **flows per day = new bets per day**.
+  - the compounding **ladder** (`kind = "compound"`, one bet at a time): a flow is a run of wins in a row; after
+    slips per flow wins the ladder banks and starts again at the starting bet (`ladder_position`).
+- **Steps**: `strategy_bets.flow_step` (1 = a new flow), filled in for old slips by following `chain_from`. The card's
+  tracker shows flows started today, flows that won all their slips (banked), the longest flow and "slip N of its
+  flow"; the Bet slips page says "slip N of at most M in its flow (the last: if it wins, everything is banked)".
+- **Values chosen for the strategies that existed** (migration `e4b6d8f0a2c5`): flows per day = **1 for every
+  strategy** (the complaint was many separate slips using up money, and Compounder is on Auto with real money);
+  slips per flow = the old slips per day if 15 or fewer (Compounder keeps **15**, the owner's own example; Underdog
+  value and Favourites 5, Value multi 3), else **5**: Value singles and Kelly value were at 100, which meant "no daily
+  limit", not "roll the same money on 100 times". New strategies get `strategies.flows.default_*` (5 slips, 1 flow);
+  both fields are capped by `strategies.flows.max_*` (100).
+- The growth calculator's rows are the slips of one flow, and its simulated runs bank each flow after that many wins.
+
+### Stop everything (2026-12-11)
+The owner asked for "a stop button in the app to stop all the processes including Docker". **Stop everything** sits at
+the bottom of the sidebar, under the Stake execution switch. It first shows what will stop and how to start again;
+only "Yes, stop everything" goes ahead.
+1. The API stops handing the Stake helper new bets (`/api/stake/helper/next` answers "the app is stopping") and the
+   database watchdog stops restarting Docker (`backend/core/shutdown.py`, `stopping()`).
+2. It waits up to `stop_button.helper_wait_seconds` (60) for a bet the helper is placing right now, so none is cut off
+   half-way. One still unanswered is matched against the Stake bet list at the next start, never sent twice (R1).
+3. It starts `stop.ps1 -Everything` in a minimised window of its own (through a PowerShell that exits at once, so ending
+   the API's process tree doesn't end the stop window). That script:
+   - ends a start-up still running (the log-on task's retries) so it can't start things again;
+   - closes the API and dashboard windows first (their keep-running loop would start the server again), then anything
+     left on the ports, any scrape / training / pattern run and the log window;
+   - stops the database container and then Docker Desktop (`docker desktop stop`; older versions: its program is
+     closed). The API, and with it the database watchdog, is gone before Docker stops.
+4. The page shows "SportsAnalyzer is stopping" with how to start again. Nothing starts by itself until the owner does,
+   except the log-on task at the next Windows log-on (if installed).
+
+**Start again:** double-click the **SportsAnalyzer** desktop shortcut (or `Start SportsAnalyzer.cmd`). It starts
+Docker Desktop, the database, the API and the dashboard as on any fresh start. Training that was stopped is started
+again by the automation loop; open slips settle as usual. The Stake tab in Chrome can stay open: the helper simply
+gets no answer while the app is off.
 
 ### Bzzoiro Sports Data: free match stats that outlast API-Football Pro (2026-12-10)
 Asked to close the gap to the bookmakers, the first idea was longer xG history. Understat has been offline since
@@ -657,10 +715,11 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
   snaps back to the saved value with the reason under the field, so the field always shows what the next automatic
   cycle (which reads every strategy fresh from the database) will use. Messages wrap inside the field so the other
   fields never move under the mouse.
-- **Growth table: one row per daily slip** (2026-12-11). The "If every slip in a chain wins" table on each strategy
-  card shows as many rows as that strategy's "Slips per day" (`/api/strategies/growth?steps=`, capped at the same
-  `MAX_SLIPS_PER_DAY` the setting allows), in a box about eight rows tall that scrolls under a fixed header. Without a
-  daily limit it shows `strategies.compound.calculator_steps` rows.
+- **Growth table: one row per slip of a flow** (2026-12-11). The "If every slip of a flow wins" table on each
+  strategy card shows as many rows as that strategy's "Slips per flow" (`/api/strategies/growth?steps=`, capped at
+  `strategies.flows.max_slips_per_flow`), in a box about eight rows tall that scrolls under a fixed header; its
+  simulated runs bank each flow after that many wins. Without a strategy it shows
+  `strategies.compound.calculator_steps` rows.
 - **Performance report corrects for luck across many groups** (2026-12-11, `backend/evaluation/performance.py`
   `family_z`). Idea taken from the "deflated Sharpe" in an outside maths repo (nothing of it installed or copied): when a
   table checks many rows at once (leagues, edge and price bands, calibration bins, models, strategies), about one in

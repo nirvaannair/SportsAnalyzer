@@ -1101,7 +1101,10 @@ class Strategy(Base):
     leg_min_edge: Mapped[float | None] = mapped_column(Float)
     markets: Mapped[list[str]] = mapped_column(JSONB, nullable=False, server_default='["1x2"]')
     leagues: Mapped[list[str]] = mapped_column(JSONB, nullable=False, server_default="[]")  # [] = all
-    max_bets_per_day: Mapped[int] = mapped_column(Integer, nullable=False, server_default="5")
+    # A flow: one slip at the stake per slip, each win rolling onto the next slip, at most max_slips_per_flow slips,
+    # then its winnings are banked; max_flows_per_day new flows a day (owner, 2026-12-11; [strategies.flows]).
+    max_slips_per_flow: Mapped[int] = mapped_column(Integer, nullable=False, server_default="5")
+    max_flows_per_day: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     drawdown_stop_pct: Mapped[float] = mapped_column(Float, nullable=False, server_default="20")
     starting_bet: Mapped[float | None] = mapped_column(Float)  # compound ladder / fixed: the stake (ladder: first one)
     # pick_by: value (the biggest edge, the original rules) | chance (the simple setup: the slip with the best chance
@@ -1122,6 +1125,8 @@ class StrategyBet(Base):
     strategy_id: Mapped[int] = mapped_column(ForeignKey("strategies.id", ondelete="CASCADE"), nullable=False)
     # compounding chain (stake kind "chain"): the won bet whose return funded this one
     chain_from: Mapped[int | None] = mapped_column(ForeignKey("strategy_bets.id", ondelete="SET NULL"))
+    # which slip of its flow this is: 1 = a new flow, 2 = funded by one win, ... (singles: always 1)
+    flow_step: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     match_id: Mapped[int] = mapped_column(ForeignKey("matches.id"), nullable=False)
     market: Mapped[str] = mapped_column(String(16), nullable=False)  # 1x2 | ou25 | btts
     selection: Mapped[str] = mapped_column(String(16), nullable=False)

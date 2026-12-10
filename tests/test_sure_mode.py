@@ -36,7 +36,7 @@ def test_settings_are_strict() -> None:
 
 async def _strategy(session, **extra) -> Strategy:
     strategy = Strategy(name="Sure test", kind="flat", bankroll_start=1000.0, model="blend", stake_pct=2,
-                        max_stake=50, min_edge=0.05, **extra)
+                        max_stake=50, min_edge=0.05, max_flows_per_day=5, **extra)  # singles: one flow each
     session.add(strategy)
     await session.flush()
     return strategy

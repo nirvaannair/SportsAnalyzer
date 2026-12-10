@@ -94,7 +94,7 @@ async def _world(session) -> dict:
     run = ModelRun(model="slips_test", kind="live")
     strategy = Strategy(name="Slips test", kind="flat", mode="paper", enabled=True, bankroll_start=500.0,
                         model="slips_test", stake_pct=2, max_stake=10, min_edge=0.05, min_price=1.3, max_price=6,
-                        markets=["1x2", "ou25", "btts"], leagues=[])
+                        markets=["1x2", "ou25", "btts"], leagues=[], max_flows_per_day=5)  # singles: a flow each
     session.add_all([*matches, run, strategy])
     await session.flush()
     for m in matches:

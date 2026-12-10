@@ -187,6 +187,8 @@ export type StakeOrder = {
 export type StrategyTracker = {
   slips: number; open: number; won: number; lost: number; staked: number; returned: number; profit: number
   in_play: number; in_play_returns: number; waiting_to_roll: number; longest_chain: number
+  /** new flows started today; flows that reached their last slip and won (winnings banked) */
+  flows_today: number; flows_banked: number
   recent: { id: number; status: string; stake: number; price: number; step: number; at: string }[]
 }
 
@@ -201,7 +203,11 @@ export type StrategyRow = {
   paused_reason: string | null; model: string; bankroll_start: number; reinvest_pct: number; stake_pct: number
   kelly_fraction: number; max_stake: number; min_edge: number; min_price: number; max_price: number
   min_prob: number; max_prob: number; multi_legs: number; leg_min_edge: number | null
-  markets: string[]; leagues: string[]; max_bets_per_day: number; drawdown_stop_pct: number
+  markets: string[]; leagues: string[]; drawdown_stop_pct: number
+  /** a flow: one slip, each win rolling onto the next, at most this many slips, then banked */
+  max_slips_per_flow: number
+  /** new flows it may start a day */
+  max_flows_per_day: number
   bankroll: { pot: number; available: number; banked: number; open_stakes: number; profit: number;
               drawdown_pct: number; peak: number; pot_mode: 'real' | 'paper'; roi: number | null }
   bets: Record<string, number>
@@ -768,7 +774,8 @@ export type SlipStrategy = {
   paused: string | null; bet_style: 'singles' | 'multi'; kind: string; model: string; what_happens: string
   rules: {
     leg_edge: number; min_edge: number; min_prob: number; max_prob: number; min_price: number; max_price: number
-    markets: string[]; leagues: string[]; max_bets_per_day: number; multi_legs: number; target_odds: number | null
+    markets: string[]; leagues: string[]; max_slips_per_flow: number; max_flows_per_day: number
+    flow_step: number | null; multi_legs: number; target_odds: number | null
     target_window: [number, number] | null; stake_pct: number; kelly_fraction: number; starting_bet: number | null
     reinvest_pct: number; max_stake: number; pick_by: 'value' | 'chance'
   }
@@ -903,4 +910,6 @@ export const api = {
   /** A page that crashed while drawing: kept in the app's log (Logs page, component "dashboard"). */
   reportDashboardError: (body: { message: string; page: string; stack?: string }) =>
     post<{ ok: boolean }>('/api/logs/dashboard', body),
+  /** Stop everything: the app, the database and Docker Desktop (after the owner confirmed). */
+  stopEverything: () => post<{ stopping: boolean; unfinished_orders: number }>('/api/system/stop', { confirm: true }),
 }

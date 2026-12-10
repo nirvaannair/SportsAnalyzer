@@ -548,8 +548,11 @@ async def next_order() -> dict[str, Any]:
     is then checked again: its strategy and the approval threshold (R7), every leg on Stake, and its price (R3). An
     order the owner approved by hand waits through problems that can clear up before kick-off (a suspended market, a
     price that fell); everything else that fails is blocked, and its slip is voided at the next settle."""
+    from backend.core import shutdown
     from backend.execution.bettable import order_problems
 
+    if shutdown.stopping():  # Stop everything was pressed: nothing new goes out
+        return {"order": None, "reason": "the app is stopping"}
     limits = Limits.from_env()
     async with AsyncSessionFactory() as session:
         # An order "sent" but never answered becomes "unknown" (never re-sent: it may have gone through; R1).

@@ -37,16 +37,19 @@ from backend.strategies.engine import (
 
 router = APIRouter(prefix="/api/strategies")
 
-MAX_SLIPS_PER_DAY = int(cfg("strategies.max_slips_per_day"))  # the most "Slips per day" may be (and growth rows)
-
-
 
 def _json(s: Strategy) -> dict[str, Any]:
     return {c: getattr(s, c) for c in (
         "id", "name", "kind", "mode", "enabled", "paused_reason", "model", "bankroll_start", "reinvest_pct",
         "stake_pct", "kelly_fraction", "max_stake", "min_edge", "min_price", "max_price", "min_prob", "max_prob",
         "bet_style", "multi_legs", "target_odds", "leg_min_edge", "markets", "leagues",
-        "max_bets_per_day", "drawdown_stop_pct", "starting_bet", "pick_by", "archived", "created_at")}
+        "max_slips_per_flow", "max_flows_per_day", "drawdown_stop_pct", "starting_bet", "pick_by", "archived", "created_at")}
+
+
+def _flow_defaults() -> dict[str, int]:
+    """Slips per flow and flows per day of a new strategy ([strategies.flows])."""
+    flows = cfg("strategies.flows")
+    return {"max_slips_per_flow": flows["default_slips_per_flow"], "max_flows_per_day": flows["default_flows_per_day"]}
 
 
 STARTERS_MADE = "strategy_starters_made"  # app setting: starter name in settings -> the id of the strategy made from it
@@ -69,7 +72,7 @@ async def _ensure_defaults(session) -> None:
             made[d["name"]] = by_name[d["name"]]
             continue
         strategy = Strategy(**{"mode": "paper", "enabled": False, "markets": ["1x2", "ou25", "btts"], "leagues": [],
-                               **cfg("strategies.starter_defaults"), **d})
+                               **_flow_defaults(), **cfg("strategies.starter_defaults"), **d})
         session.add(strategy)
         await session.flush()
         made[d["name"]] = strategy.id
@@ -114,17 +117,13 @@ async def list_strategies(include_archived: bool = False) -> list[dict[str, Any]
 
 async def tracker(session, s: Strategy) -> dict[str, Any]:
     """The testing tracker on the strategy card: money in and out, slips by result, compounding chains."""
+    from backend.strategies.engine import flows_started_today
+
     rows = (await session.execute(select(StrategyBet.id, StrategyBet.status, StrategyBet.stake, StrategyBet.profit,
-                                         StrategyBet.chain_from, StrategyBet.price, StrategyBet.created_at)
+                                         StrategyBet.chain_from, StrategyBet.price, StrategyBet.created_at,
+                                         StrategyBet.flow_step)
                                   .where(StrategyBet.strategy_id == s.id).order_by(StrategyBet.id))).all()
     placed = [r for r in rows if r.status != "void"]
-    parent = {r.id: r.chain_from for r in placed}
-
-    def step(bet_id: int) -> int:  # 1 = a new chain, 2 = funded by one win, ...
-        n, current = 1, parent.get(bet_id)
-        while current is not None:
-            n, current = n + 1, parent.get(current)
-        return n
 
     settled = [r for r in placed if r.status in ("won", "lost")]
     staked = sum(r.stake for r in settled)
@@ -136,9 +135,13 @@ async def tracker(session, s: Strategy) -> dict[str, Any]:
             "returned": round(returned, 2), "profit": round(returned - staked, 2),
             "in_play": round(sum(r.stake for r in open_bets), 2),
             "in_play_returns": round(sum(r.stake * r.price for r in open_bets), 2),
-            "waiting_to_roll": sum(1 for r in placed if r.status == "won" and r.id not in funded_ids),
-            "longest_chain": max((step(r.id) for r in placed), default=0),
-            "recent": [{"id": r.id, "status": r.status, "stake": r.stake, "price": r.price, "step": step(r.id),
+            "waiting_to_roll": sum(1 for r in placed if r.status == "won" and r.id not in funded_ids
+                                   and r.flow_step < s.max_slips_per_flow),
+            "flows_banked": sum(1 for r in placed if r.status == "won" and r.id not in funded_ids
+                                and r.flow_step >= s.max_slips_per_flow),
+            "flows_today": await flows_started_today(session, s),
+            "longest_chain": max((r.flow_step for r in placed), default=0),
+            "recent": [{"id": r.id, "status": r.status, "stake": r.stake, "price": r.price, "step": r.flow_step,
                         "at": r.created_at.isoformat()} for r in placed[-cfg("strategies.simple.tracker_recent"):]][::-1]}
 
 
@@ -167,7 +170,8 @@ class StrategyFields(BaseModel):
     leg_min_edge: float | None = Field(None, ge=0, le=1)  # multi: value each leg needs on its own
     markets: list[str] | None = None
     leagues: list[str] | None = None
-    max_bets_per_day: int | None = Field(None, ge=1, le=MAX_SLIPS_PER_DAY)
+    max_slips_per_flow: int | None = Field(None, ge=1)  # at most strategies.flows.max_slips_per_flow (checked below)
+    max_flows_per_day: int | None = Field(None, ge=1)  # at most strategies.flows.max_flows_per_day
     drawdown_stop_pct: float | None = Field(None, gt=0, le=100)
     resume: bool | None = None  # clear an automatic drawdown pause
     confirm_real_money: bool = False  # required when switching to approve/auto
@@ -185,6 +189,11 @@ def _validate(fields: StrategyFields, current_mode: str | None) -> dict[str, Any
         values["target_odds"] = None
     if fields.multi_legs and fields.multi_legs > cfg("strategies.simple.max_legs"):
         raise HTTPException(400, f"At most {cfg('strategies.simple.max_legs')} matches per slip")
+    flows = cfg("strategies.flows")
+    if fields.max_slips_per_flow and fields.max_slips_per_flow > flows["max_slips_per_flow"]:
+        raise HTTPException(400, f"At most {flows['max_slips_per_flow']} slips per flow")
+    if fields.max_flows_per_day and fields.max_flows_per_day > flows["max_flows_per_day"]:
+        raise HTTPException(400, f"At most {flows['max_flows_per_day']} flows per day")
     if fields.leagues is not None and set(fields.leagues) - set(LEAGUES_BY_CODE):
         raise HTTPException(400, "Unknown league code")
     if fields.mode in ("approve", "auto") and fields.mode != current_mode and not fields.confirm_real_money:
@@ -211,7 +220,7 @@ async def create_strategy(fields: StrategyFields) -> dict[str, Any]:
         values.setdefault("model", cfg("strategies.default_model"))
         if (await session.execute(select(Strategy.id).where(Strategy.name == values["name"]))).first():
             raise HTTPException(409, "A strategy with that name exists")
-        strategy = Strategy(**{"mode": "paper", "enabled": False, **values})
+        strategy = Strategy(**{"mode": "paper", "enabled": False, **_flow_defaults(), **values})
         session.add(strategy)
         await session.commit()
         return _json(strategy)
@@ -270,13 +279,16 @@ async def autopilot() -> dict[str, Any]:
 @router.get("/growth")
 async def growth(starting_bet: float = 1.0, odds: float = 5.0, reinvest_pct: float = 100.0,
                  chance: float | None = None, wallet: float | None = None,
-                 steps: Annotated[int | None, Query(ge=1, le=MAX_SLIPS_PER_DAY)] = None) -> dict[str, Any]:
+                 steps: Annotated[int | None, Query(ge=1)] = None) -> dict[str, Any]:
     """Compounding calculator: how money grows step by step at these odds, and many simulated runs.
 
     chance = the chance each bet wins (default: what the odds pay for, plus the strategies' min value);
     wallet = money to start from (default: the Stake wallet, else the default strategy bankroll);
-    steps = rows of the step table (the dashboard sends the strategy's slips per day; default
-    strategies.compound.calculator_steps)."""
+    steps = the slips of one flow (the dashboard sends the strategy's slips per flow): the rows of the step table,
+    and in the simulated runs a flow is banked after that many wins in a row (default: rows
+    strategies.compound.calculator_steps, flows never banked)."""
+    if steps is not None and steps > cfg("strategies.flows.max_slips_per_flow"):
+        raise HTTPException(400, f"At most {cfg('strategies.flows.max_slips_per_flow')} slips per flow")
     if starting_bet <= 0 or odds <= 1 or not 0 <= reinvest_pct <= 100:
         raise HTTPException(400, "starting bet > 0, odds > 1 and reinvest 0-100% please")
     if chance is None:
@@ -293,7 +305,7 @@ async def growth(starting_bet: float = 1.0, odds: float = 5.0, reinvest_pct: flo
         "break_even_chance": round(1 / odds, 4),
         "steps": ladder_table(starting_bet, odds, reinvest_pct, chance, steps or c["calculator_steps"]),
         "simulation": ladder_simulation(starting_bet, odds, reinvest_pct, chance, c["simulate_bets"],
-                                        c["simulate_runs"], wallet, c["simulate_seed"]),
+                                        c["simulate_runs"], wallet, c["simulate_seed"], max_steps=steps),
         "max_bet": Limits.from_env().max_bet,
     }
 
