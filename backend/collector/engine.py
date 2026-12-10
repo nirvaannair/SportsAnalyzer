@@ -22,6 +22,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -54,8 +55,12 @@ LOOP: dict[str, Any] = {}
 
 
 def default_state() -> dict[str, Any]:
+    """Off until switched on, except providers whose settings say enabled_by_default (the app runs by itself: a new
+    provider added once its key is in .env starts without anyone switching it on; the Data sources page can still
+    turn it off, and that choice is kept)."""
     return {"enabled": False,
-            "providers": {name: {"enabled": False, "daily_budget": p.default_daily_budget}
+            "providers": {name: {"enabled": bool(p.settings.get("enabled_by_default")),
+                                 "daily_budget": p.default_daily_budget}
                           for name, p in PROVIDERS.items()}}
 
 
@@ -577,7 +582,7 @@ def _items(payload: Any) -> int | None:
     if isinstance(payload, list):
         return len(payload)
     if isinstance(payload, dict):
-        for key in ("response", "matches", "teams", "teams_list"):
+        for key in ("response", "matches", "teams", "teams_list", "results", "seasons"):
             if isinstance(payload.get(key), list):
                 return len(payload[key])
         if "teams" in payload and payload["teams"] is None:
@@ -594,8 +599,14 @@ def _header_int(headers: httpx.Headers, name: str | None) -> int | None:
 
 
 def _remaining(provider: str, headers: httpx.Headers) -> int | None:
-    name = cfg(f"collector.providers.{provider}", {}).get("remaining_header")
+    """Requests left, from the provider's remaining_header; with remaining_pattern, the number that regex captures
+    (Bzzoiro's structured RateLimit header: "football";r=7213;t=52800)."""
+    settings = cfg(f"collector.providers.{provider}", {})
+    name = settings.get("remaining_header")
     value = headers.get(name) if name else None
+    if value is not None and settings.get("remaining_pattern"):
+        found = re.search(settings["remaining_pattern"], value)
+        value = found.group(1) if found else None
     try:
         return int(value) if value is not None else None
     except ValueError:
@@ -608,6 +619,12 @@ def classify(provider: str, status_code: int, payload: Any) -> tuple[str, str | 
         from backend.collector.odds_api import classify as odds_api_classify
 
         own = odds_api_classify(status_code, payload)
+        if own is not None:
+            return own
+    if provider == "bzzoiro":
+        from backend.collector.bzzoiro import classify as bzzoiro_classify
+
+        own = bzzoiro_classify(status_code, payload)
         if own is not None:
             return own
     if provider == "api_football" and status_code == 200 and isinstance(payload, dict):
@@ -726,6 +743,11 @@ async def _after_store(session: AsyncSession, provider: Provider, task: Collecto
         await session.flush()
         await store_payload(session, task.kind, task.endpoint, payload)
         return
+    if provider.name == "bzzoiro":
+        from backend.collector.bzzoiro import after_store
+
+        await after_store(session, task.kind, task.endpoint, task.params or {}, payload)
+        return
     if provider.name == "api_football":
         from backend.collector import af_season_data
 
@@ -792,7 +814,9 @@ async def run_task(session: AsyncSession, provider: Provider, task: CollectorTas
     if key_param and provider.key():  # sent, never stored: raw request_parameters keep task.params only
         params[key_param] = provider.key()
     try:
-        response = await client.get(url, params=params, headers=provider.headers())
+        timeout = provider.settings.get("http_timeout_seconds")  # a slow provider's own limit, else the client's
+        response = await client.get(url, params=params, headers=provider.headers(),
+                                    timeout=float(timeout) if timeout else httpx.USE_CLIENT_DEFAULT)
     except httpx.HTTPError as exc:
         await _count_usage(session, provider.name, True, None)
         task.error = f"Network error: {type(exc).__name__}"

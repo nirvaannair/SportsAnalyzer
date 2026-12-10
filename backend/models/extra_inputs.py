@@ -24,6 +24,9 @@
     match, compared with the usual XI, and how many regulars are on the bench or not in the squad. Live
     predictions are made earlier than that, so the group is tested and reported but never kept
     (training.feature_groups.af_lineup.report_only) until confirmed lineups are fetched before kickoff.
+  * bz_stats, bz_xg: the same kind of form from Bzzoiro's match stats (backend/collector/bzzoiro.py; free, every
+    league from 2015/16, measured xG from 2021/22 in the top divisions), which go on after API-Football Pro ends. Its
+    own figures only, never mixed with API-Football's: a group of each, and the auto-selection keeps what helps.
   * squad_strength, squad_change, team_quality: what is known days before kick-off (squads, transfers, last
     season's table and player stats), built in backend/models/prekickoff.py and loaded here with the rest.
 
@@ -58,11 +61,15 @@ CLUBELO_MATCH_FEATURES: tuple[str, ...] = ("ce_elo_diff",)
 AF_STATS_FEATURES: tuple[str, ...] = tuple(f"afs_{name}_{side}" for name in cfg("features.af_stats.stats")
                                            for side in ("for", "against"))
 AF_XG_FEATURES: tuple[str, ...] = ("afx_xg_for", "afx_xg_against", "afx_finish", "afx_keep")
+BZ_STATS_FEATURES: tuple[str, ...] = tuple(f"bzs_{name}_{side}" for name in cfg("features.bz_stats.stats")
+                                           for side in ("for", "against"))
+BZ_XG_FEATURES: tuple[str, ...] = ("bzx_xg_for", "bzx_xg_against", "bzx_finish", "bzx_keep")
 AF_ABSENCE_FEATURES: tuple[str, ...] = ("afa_missing_n", "afa_doubtful_n", "afa_missing_quality", "afa_best_missing")
 AF_LINEUP_FEATURES: tuple[str, ...] = ("afl_xi_rating", "afl_xi_vs_usual", "afl_regulars_benched")
 EXTRA_SIDE_FEATURES: tuple[str, ...] = (*AF_PLAYER_FEATURES, *COACH_FEATURES, *CLUBELO_SIDE_FEATURES,
                                         *AF_STATS_FEATURES, *AF_XG_FEATURES, *AF_ABSENCE_FEATURES,
-                                        *AF_LINEUP_FEATURES, *PREKICKOFF_SIDE_FEATURES)
+                                        *AF_LINEUP_FEATURES, *PREKICKOFF_SIDE_FEATURES, *BZ_STATS_FEATURES,
+                                        *BZ_XG_FEATURES)
 EXTRA_MATCH_FEATURES: tuple[str, ...] = CLUBELO_MATCH_FEATURES
 
 
@@ -79,9 +86,12 @@ EXTRA_GROUPS: dict[str, tuple[str, ...]] = {
     "af_absences": _sided(AF_ABSENCE_FEATURES),
     "af_lineup": _sided(AF_LINEUP_FEATURES),
     **PREKICKOFF_GROUPS,  # squad strength, squad changes, last season's quality (backend/models/prekickoff.py)
+    "bz_stats": _sided(BZ_STATS_FEATURES),
+    "bz_xg": _sided(BZ_XG_FEATURES),
 }
 EXTRA_COLUMNS: tuple[str, ...] = tuple(c for cols in EXTRA_GROUPS.values() for c in cols)
 XG_KEY = "af_expected_goals"  # API-Football's xG in team_match_stats (a stat name, not a tunable)
+BZ_XG_KEY = "bz_xg"  # Bzzoiro's measured xG in team_match_stats (backend/collector/bzzoiro.py; a stat name)
 
 
 # ---------------------------------------------------------------------------
@@ -183,9 +193,18 @@ async def load_clubelo(session: AsyncSession) -> pd.DataFrame:
 async def load_af_team_stats(session: AsyncSession) -> pd.DataFrame:
     """API-Football team stats per (match, team) of ours: the stats named in features.af_stats.stats and
     xG (af_expected_goals). Rows without any of them are left out."""
+    return await load_team_stats(session, [*cfg("features.af_stats.stats").values(), XG_KEY])
+
+
+async def load_bz_team_stats(session: AsyncSession) -> pd.DataFrame:
+    """Bzzoiro team stats per (match, team) of ours: the stats named in features.bz_stats.stats and measured xG."""
+    return await load_team_stats(session, [*cfg("features.bz_stats.stats").values(), BZ_XG_KEY])
+
+
+async def load_team_stats(session: AsyncSession, keys: list[str]) -> pd.DataFrame:
+    """These stat keys per (match, team) from team_match_stats; rows without any of them are left out."""
     from sqlalchemy import text
 
-    keys = [*cfg("features.af_stats.stats").values(), XG_KEY]
     columns = ", ".join(f"(stats->>:k{i})::float AS c{i}" for i in range(len(keys)))
     rows = (await session.execute(text(
         f"SELECT match_id, team_id, {columns} FROM team_match_stats WHERE stats ?| :keys"),
@@ -197,7 +216,7 @@ async def load_extra_inputs(session: AsyncSession) -> dict[str, pd.DataFrame]:
     maps = await _af_maps(session)
     return {"af_players": await load_af_players(session, maps), "af_missing": await load_af_missing(session, maps),
             "af_doubtful": await load_af_missing(session, maps, list(cfg("features.af_absences.doubtful_types"))),
-            "af_team_stats": await load_af_team_stats(session),
+            "af_team_stats": await load_af_team_stats(session), "bz_team_stats": await load_bz_team_stats(session),
             "coaches": await load_coach_starts(session, maps), "clubelo": await load_clubelo(session),
             **await load_prekickoff_inputs(session, maps)}
 
@@ -403,14 +422,18 @@ def _last_seen_before(grouped: Any, dates: pd.Series, present: pd.Series) -> pd.
     return dates.where(present).groupby(grouped.ngroup()).transform(lambda s: s.ffill().shift(1))
 
 
-def _af_form_features(matches: pd.DataFrame, stats: pd.DataFrame) -> pd.DataFrame:
-    """af_stats and af_xg columns per (match, side), from strictly earlier matches of the same team."""
-    out_columns = ["match_id", "side", *AF_STATS_FEATURES, *AF_XG_FEATURES]
-    if stats is None or stats.empty:
+def form_features(matches: pd.DataFrame, stats: pd.DataFrame, *, named: dict[str, str], xg_key: str,
+                  stat_prefix: str, xg_prefix: str, form: dict[str, Any], xg_settings: dict[str, Any]) -> pd.DataFrame:
+    """Match-stats form and xG form per (match, side), from strictly earlier matches of the same team: each stat in
+    `named` (column name -> stat key in team_match_stats) for and against, and xG for, against, goals minus xG
+    scored (finishing) and conceded (goalkeeping). One provider's stats at a time (API-Football's af_ or Bzzoiro's
+    bz_ keys), so figures counted differently never mix."""
+    stats_columns = [f"{stat_prefix}_{name}_{side}" for name in named for side in ("for", "against")]
+    xg_columns = [f"{xg_prefix}_{name}" for name in ("xg_for", "xg_against", "finish", "keep")]
+    out_columns = ["match_id", "side", *stats_columns, *xg_columns]
+    keys = [*named.values(), xg_key]
+    if stats is None or stats.empty or not set(keys) <= set(stats.columns):
         return pd.DataFrame(columns=out_columns)
-    form, xg_settings = cfg("features.af_stats"), cfg("features.af_xg")
-    named = dict(cfg("features.af_stats.stats"))
-    keys = [*named.values(), XG_KEY]
     stats = stats.groupby(["match_id", "team_id"], as_index=False)[keys].mean()
     long = pd.concat([
         matches[["match_id", "date", "home_id", "away_id", "home_goals", "away_goals"]].set_axis(
@@ -423,15 +446,14 @@ def _af_form_features(matches: pd.DataFrame, stats: pd.DataFrame) -> pd.DataFram
         stats.rename(columns={"team_id": "opp_id", **{k: f"{k}__opp" for k in keys}}), on=["match_id", "opp_id"],
         how="left")
     long = long.sort_values(["team_id", "date", "match_id"], kind="mergesort").reset_index(drop=True)
-    long["finish"] = long["goals_for"] - long[XG_KEY]
-    long["keep"] = long["goals_against"] - long[f"{XG_KEY}__opp"]
+    long["finish"] = long["goals_for"] - long[xg_key]
+    long["keep"] = long["goals_against"] - long[f"{xg_key}__opp"]
     grouped = long.groupby("team_id", sort=False)
     out = long[["match_id", "side"]].copy()
     for name, key in named.items():
-        out[f"afs_{name}_for"] = _ewm_before(grouped, key, form["halflife_matches"])
-        out[f"afs_{name}_against"] = _ewm_before(grouped, f"{key}__opp", form["halflife_matches"])
-    for column, source in (("afx_xg_for", XG_KEY), ("afx_xg_against", f"{XG_KEY}__opp"),
-                           ("afx_finish", "finish"), ("afx_keep", "keep")):
+        out[f"{stat_prefix}_{name}_for"] = _ewm_before(grouped, key, form["halflife_matches"])
+        out[f"{stat_prefix}_{name}_against"] = _ewm_before(grouped, f"{key}__opp", form["halflife_matches"])
+    for column, source in zip(xg_columns, (xg_key, f"{xg_key}__opp", "finish", "keep"), strict=True):
         out[column] = _ewm_before(grouped, source, xg_settings["halflife_matches"])
     # Stale form is unknown: the team's last match with these stats long ago (back from a lower division), or more
     # than max_missed_matches of its finished matches since then came without them. The second catches a frozen
@@ -440,8 +462,8 @@ def _af_form_features(matches: pd.DataFrame, stats: pd.DataFrame) -> pd.DataFram
     finished = long["goals_for"].notna().astype(int)
     finished_before = finished.groupby(grouped.ngroup()).cumsum() - finished
     for columns, present, settings in (
-            (list(AF_STATS_FEATURES), long[list(named.values())].notna().any(axis=1), form),
-            (list(AF_XG_FEATURES), long[XG_KEY].notna(), xg_settings)):
+            (stats_columns, long[list(named.values())].notna().any(axis=1), form),
+            (xg_columns, long[xg_key].notna(), xg_settings)):
         last = _last_seen_before(grouped, long["date"], present)
         through = (finished_before + finished).where(present).astype(float)
         through_last = through.groupby(grouped.ngroup()).transform(lambda s: s.ffill().shift(1))
@@ -450,6 +472,20 @@ def _af_form_features(matches: pd.DataFrame, stats: pd.DataFrame) -> pd.DataFram
                  | (missed > settings["max_missed_matches"]))
         out.loc[stale.to_numpy(), columns] = np.nan
     return out[out_columns]
+
+
+def _af_form_features(matches: pd.DataFrame, stats: pd.DataFrame) -> pd.DataFrame:
+    """af_stats and af_xg columns per (match, side) from API-Football's stats."""
+    return form_features(matches, stats, named=dict(cfg("features.af_stats.stats")), xg_key=XG_KEY,
+                         stat_prefix="afs", xg_prefix="afx", form=cfg("features.af_stats"),
+                         xg_settings=cfg("features.af_xg"))
+
+
+def _bz_form_features(matches: pd.DataFrame, stats: pd.DataFrame) -> pd.DataFrame:
+    """bz_stats and bz_xg columns per (match, side) from Bzzoiro's stats."""
+    return form_features(matches, stats, named=dict(cfg("features.bz_stats.stats")), xg_key=BZ_XG_KEY,
+                         stat_prefix="bzs", xg_prefix="bzx", form=cfg("features.bz_stats"),
+                         xg_settings=cfg("features.bz_xg"))
 
 
 def injury_covered(matches: pd.DataFrame, *lists: pd.DataFrame) -> set[int]:
@@ -480,6 +516,7 @@ def extra_features(matches: pd.DataFrame, inputs: dict[str, pd.DataFrame]) -> pd
     for part in (_af_player_features(sides, inputs.get("af_players", empty), inputs.get("af_missing", empty),
                                      inputs.get("af_doubtful", empty), covered),
                  _af_form_features(matches, inputs.get("af_team_stats", empty)),
+                 _bz_form_features(matches, inputs.get("bz_team_stats", empty)),
                  _coach_features(sides, inputs.get("coaches", empty)),
                  _clubelo_features(sides, inputs.get("clubelo", empty)),
                  prekickoff_features(matches, inputs)):

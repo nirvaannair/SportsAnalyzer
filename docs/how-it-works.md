@@ -133,6 +133,10 @@ match, so nothing from the match itself or later can leak in. The groups are:
 - European games.
 - API-Football player ratings: squad, available XI, share of missing minutes.
 - Coach: days in the job, changes this year.
+- Match-stats form from Bzzoiro Sports Data (2026-12-10, free, every league from 2015/16): shots, shots inside the
+  box, big chances, possession, pass accuracy and final-third entries, for and against, plus measured xG form. Same
+  weighting as API-Football's match-stats form, but its own figures. Keeps going after API-Football Pro ends.
+  Raw stats only: never its odds, forecasts, ratings or estimated xG.
 - **Known days before kick-off** (`backend/models/prekickoff.py`, 2026-12-09; the model review found most of the
   gap to the bookmakers is already there days before the match):
   - **Squad strength:** who is in the club's squad on the match day, rated by those players' stats **last
