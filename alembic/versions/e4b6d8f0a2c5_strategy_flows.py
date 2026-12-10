@@ -13,7 +13,7 @@ Values for the strategies that exist (they made up to N separate slips a day, ea
   example: "should compound the winnings up to 15 times"), else SLIPS_INSTEAD_OF_HIGH: 100 meant "no daily limit",
   not "roll the same money on 100 times".
 
-Revision ID: c3e5a7b9d1f2
+Revision ID: e4b6d8f0a2c5
 Revises: b9d1f3a5c7e9
 Create Date: 2026-12-11
 """
@@ -22,7 +22,7 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = 'c3e5a7b9d1f2'
+revision: str = 'e4b6d8f0a2c5'
 down_revision: Union[str, Sequence[str], None] = 'b9d1f3a5c7e9'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None

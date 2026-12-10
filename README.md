@@ -178,7 +178,7 @@ the number of individual bet slip flows it can make in a day."
 - **Steps**: `strategy_bets.flow_step` (1 = a new flow), filled in for old slips by following `chain_from`. The card's
   tracker shows flows started today, flows that won all their slips (banked), the longest flow and "slip N of its
   flow"; the Bet slips page says "slip N of at most M in its flow (the last: if it wins, everything is banked)".
-- **Values chosen for the strategies that existed** (migration `c3e5a7b9d1f2`): flows per day = **1 for every
+- **Values chosen for the strategies that existed** (migration `e4b6d8f0a2c5`): flows per day = **1 for every
   strategy** (the complaint was many separate slips using up money, and Compounder is on Auto with real money);
   slips per flow = the old slips per day if 15 or fewer (Compounder keeps **15**, the owner's own example; Underdog
   value and Favourites 5, Value multi 3), else **5**: Value singles and Kelly value were at 100, which meant "no daily
