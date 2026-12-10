@@ -211,6 +211,7 @@ function StrategyRowView({ s, limit }: { s: StrategyRow; limit: number | null | 
       </div>
       {showGrowth && (
         <GrowthCalculator name={s.name} startingBet={s.starting_bet ?? 1} odds={s.target_odds || 5} reinvestPct={s.reinvest_pct}
+          slipsPerDay={s.max_bets_per_day}
           onApply={(v) => update.mutate(v)} />
       )}
       {preview.data && (STALE_KEYS.some((k) => JSON.stringify(preview.data.strategy[k]) !== JSON.stringify(s[k]))

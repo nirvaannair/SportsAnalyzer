@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import aliased
@@ -36,6 +36,8 @@ from backend.strategies.engine import (
 )
 
 router = APIRouter(prefix="/api/strategies")
+
+MAX_SLIPS_PER_DAY = 100  # the most a strategy may be set to make a day (and so rows in its growth table)
 
 
 
@@ -165,7 +167,7 @@ class StrategyFields(BaseModel):
     leg_min_edge: float | None = Field(None, ge=0, le=1)  # multi: value each leg needs on its own
     markets: list[str] | None = None
     leagues: list[str] | None = None
-    max_bets_per_day: int | None = Field(None, ge=1, le=100)
+    max_bets_per_day: int | None = Field(None, ge=1, le=MAX_SLIPS_PER_DAY)
     drawdown_stop_pct: float | None = Field(None, gt=0, le=100)
     resume: bool | None = None  # clear an automatic drawdown pause
     confirm_real_money: bool = False  # required when switching to approve/auto
@@ -260,11 +262,14 @@ async def autopilot() -> dict[str, Any]:
 
 @router.get("/growth")
 async def growth(starting_bet: float = 1.0, odds: float = 5.0, reinvest_pct: float = 100.0,
-                 chance: float | None = None, wallet: float | None = None) -> dict[str, Any]:
+                 chance: float | None = None, wallet: float | None = None,
+                 steps: Annotated[int | None, Query(ge=1, le=MAX_SLIPS_PER_DAY)] = None) -> dict[str, Any]:
     """Compounding calculator: how money grows step by step at these odds, and many simulated runs.
 
     chance = the chance each bet wins (default: what the odds pay for, plus the strategies' min value);
-    wallet = money to start from (default: the Stake wallet, else the default strategy bankroll)."""
+    wallet = money to start from (default: the Stake wallet, else the default strategy bankroll);
+    steps = rows of the step table (the dashboard sends the strategy's slips per day; default
+    strategies.compound.calculator_steps)."""
     if starting_bet <= 0 or odds <= 1 or not 0 <= reinvest_pct <= 100:
         raise HTTPException(400, "starting bet > 0, odds > 1 and reinvest 0-100% please")
     if chance is None:
@@ -279,7 +284,7 @@ async def growth(starting_bet: float = 1.0, odds: float = 5.0, reinvest_pct: flo
     return {
         "starting_bet": starting_bet, "odds": odds, "reinvest_pct": reinvest_pct, "chance": chance,
         "break_even_chance": round(1 / odds, 4),
-        "steps": ladder_table(starting_bet, odds, reinvest_pct, chance, c["calculator_steps"]),
+        "steps": ladder_table(starting_bet, odds, reinvest_pct, chance, steps or c["calculator_steps"]),
         "simulation": ladder_simulation(starting_bet, odds, reinvest_pct, chance, c["simulate_bets"],
                                         c["simulate_runs"], wallet, c["simulate_seed"]),
         "max_bet": Limits.from_env().max_bet,

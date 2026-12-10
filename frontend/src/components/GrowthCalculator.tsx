@@ -30,9 +30,10 @@ function Field({ label, hint, value, onChange, suffix, step = 1, placeholder }: 
 }
 
 /** Compounding chains on one strategy: stake per slip, odds per slip and reinvest %, then how the money grows slip by
- *  slip while every slip wins, the chance of getting that far, and what many simulated runs end with. */
-export default function GrowthCalculator({ name, startingBet, odds, reinvestPct, onApply }: {
-  name: string; startingBet: number; odds: number; reinvestPct: number
+ *  slip while every slip wins (one row per slip the strategy may make a day), the chance of getting that far, and what
+ *  many simulated runs end with. */
+export default function GrowthCalculator({ name, startingBet, odds, reinvestPct, slipsPerDay, onApply }: {
+  name: string; startingBet: number; odds: number; reinvestPct: number; slipsPerDay?: number | null
   onApply?: (v: { starting_bet: number; target_odds: number; reinvest_pct: number }) => void
 }) {
   const [bet, setBet] = useResettable(startingBet)
@@ -43,9 +44,9 @@ export default function GrowthCalculator({ name, startingBet, odds, reinvestPct,
 
   const valid = bet > 0 && target > 1 && reinvest >= 0 && reinvest <= 100
   const growth = useQuery({
-    queryKey: ['growth', bet, target, reinvest, chance, wallet],
+    queryKey: ['growth', bet, target, reinvest, chance, wallet, slipsPerDay],
     queryFn: () => api.growth({ starting_bet: bet, odds: target, reinvest_pct: reinvest,
-      chance: chance ?? undefined, wallet: wallet ?? undefined }),
+      chance: chance ?? undefined, wallet: wallet ?? undefined, steps: slipsPerDay ?? undefined }),
     enabled: valid,
   })
   const g = growth.data
@@ -95,10 +96,13 @@ export default function GrowthCalculator({ name, startingBet, odds, reinvestPct,
       {g && (
         <div className="mt-4 grid gap-6 2xl:grid-cols-2">
           <div className="min-w-0">
-            <h4 className="mb-2 text-[13px] font-medium text-zinc-300">If every slip in a chain wins</h4>
-            <div className="overflow-x-auto rounded-lg border border-zinc-800">
+            <h4 className="mb-2 text-[13px] font-medium text-zinc-300">
+              If every slip in a chain wins{slipsPerDay ? <span className="font-normal text-zinc-500"> · {g.steps.length} {g.steps.length === 1 ? 'slip' : 'slips'}, the most this strategy makes in a day</span> : null}
+            </h4>
+            {/* One row per slip the strategy may make a day; about eight show, the rest scroll under a fixed header. */}
+            <div className="max-h-80 overflow-auto rounded-lg border border-zinc-800">
               <table className="w-full min-w-[480px] whitespace-nowrap text-sm">
-                <thead>
+                <thead className="sticky top-0 z-10 bg-zinc-900">
                   <tr className="text-left text-xs text-zinc-500">
                     <th className="px-3 py-2 font-medium">Slip</th>
                     <th className="px-3 py-2 text-right font-medium">Stake</th>

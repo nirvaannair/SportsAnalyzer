@@ -858,7 +858,7 @@ export const api = {
   stakeApprove: (id: number) => post(`/api/stake/orders/${id}/approve`),
   stakeReject: (id: number) => post(`/api/stake/orders/${id}/reject`),
   strategies: () => request<StrategyRow[]>('/api/strategies'),
-  growth: (q: { starting_bet: number; odds: number; reinvest_pct: number; chance?: number; wallet?: number }) =>
+  growth: (q: { starting_bet: number; odds: number; reinvest_pct: number; chance?: number; wallet?: number; steps?: number }) =>
     request<Growth>(`/api/strategies/growth?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`),
   exposure: () => request<Exposure>('/api/stake/exposure'),
   stakeBets: () => request<StakeBetRow[]>('/api/stake/bets'),
