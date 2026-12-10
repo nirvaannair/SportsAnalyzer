@@ -1,13 +1,15 @@
 import { useMutation } from '@tanstack/react-query'
 import { OctagonX } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { api } from '../lib/api'
 
 const START_AGAIN = 'double-click the SportsAnalyzer shortcut on your desktop. It starts Docker Desktop, the database, the API and this dashboard again, and opens this page.'
 
 /** "Stop everything" (owner, 2026-12-11): the app, its automation, training, the Stake helper's work, the log window,
  *  the database and Docker Desktop. A confirmation says what stops and how to start again; afterwards the page says
- *  it is stopped (the dashboard server itself is gone, the page stays in the browser). */
+ *  it is stopped (the dashboard server itself is gone, the page stays in the browser). Both are drawn on the page's
+ *  body: inside the sticky sidebar they would sit under the page's own layers. */
 export default function StopButton() {
   const [asking, setAsking] = useState(false)
   const stop = useMutation({ mutationFn: api.stopEverything })
@@ -20,7 +22,7 @@ export default function StopButton() {
   }, [asking, stop.isPending])
 
   if (stop.isSuccess) {
-    return (
+    return createPortal(
       <div role="alertdialog" aria-modal="true" aria-label="SportsAnalyzer is stopping"
         className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/95 p-6">
         <div className="max-w-md space-y-3 text-sm text-zinc-300">
@@ -34,7 +36,8 @@ export default function StopButton() {
           <p><span className="font-medium text-zinc-50">To start again:</span> {START_AGAIN}</p>
           <p className="text-xs text-zinc-500">You can close this tab.</p>
         </div>
-      </div>
+      </div>,
+      document.body,
     )
   }
 
@@ -44,7 +47,7 @@ export default function StopButton() {
         className="flex w-full items-center justify-center gap-2 rounded-md border border-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-400 transition-colors hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300">
         <OctagonX className="size-3.5" /> Stop everything
       </button>
-      {asking && (
+      {asking && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6"
           onClick={() => { if (!stop.isPending) setAsking(false) }}>
           <div role="dialog" aria-modal="true" aria-labelledby="stop-title" onClick={(e) => e.stopPropagation()}
@@ -72,7 +75,8 @@ export default function StopButton() {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   )
