@@ -113,8 +113,28 @@ def test_breakdown_marks_small_groups(settings_override) -> None:
     settings_override({"performance": {"min_group": 3}})
     frame = pd.DataFrame({"league": ["A", "A", "A", "B"], "stake": 1.0, "profit": [1.0, -1.0, -1.0, 1.0],
                           "p": 0.5, "price": 2.0})
-    rows = {r["key"]: r for r in perf.breakdown(frame, "league")}
+    split = perf.breakdown(frame, "league")
+    rows = {r["key"]: r for r in split["rows"]}
     assert rows["A"]["enough"] and not rows["B"]["enough"]
+    assert split["family"]["groups"] == 2 and split["family"]["z"] > split["family"]["plain_z"]
+
+
+def test_family_z_widens_with_the_number_of_groups() -> None:
+    plain = perf.family_z(1)
+    assert plain == pytest.approx(1.96)
+    assert perf.family_z(2) == pytest.approx(2.24, abs=0.01)  # Bonferroni: 5% / 2 each
+    assert perf.family_z(25) == pytest.approx(3.09, abs=0.01)
+    assert plain < perf.family_z(5) < perf.family_z(25)
+
+
+def test_a_lucky_group_among_many_is_not_clear(settings_override) -> None:
+    # 20 groups of break-even bets; the luckiest one looks clear on its own range but not once widened for 20.
+    rng = np.random.default_rng(7)
+    frame = pd.DataFrame({"league": np.repeat([f"L{i}" for i in range(20)], 60), "stake": 1.0, "p": 0.5, "price": 2.0})
+    frame["profit"] = np.where(rng.random(len(frame)) < 0.5, 1.0, -1.0)
+    alone = [perf.bet_stats(part)["roi"]["clear"] for _, part in frame.groupby("league")]
+    together = [r["roi"]["clear"] for r in perf.breakdown(frame, "league")["rows"]]
+    assert sum(together) <= sum(alone) and sum(together) == 0
 
 
 # ----------------------------------------------------------------------------- the whole report
@@ -191,6 +211,11 @@ async def test_report_on_a_small_season(db_session, settings_override) -> None:
     assert sharp["markets"]["1x2"]["vs_market"]["clear"] and sharp["markets"]["1x2"]["vs_market"]["mean"] > 0
     assert dull["markets"]["1x2"]["vs_market"]["mean"] < sharp["markets"]["1x2"]["vs_market"]["mean"]
     assert report["verdict"]["vs_market_1x2"]["state"] == "better"
+    # the table checks both models together (wider); the headline's own range stays plain
+    together, alone = sharp["markets"]["1x2"]["vs_market"], sharp["markets"]["1x2"]["vs_market_alone"]
+    assert report["models_family"]["groups"] == 2
+    assert together["high"] - together["low"] > alone["high"] - alone["low"]
+    assert report["calibration"]["1x2"]["family"]["groups"] == len(report["calibration"]["1x2"]["bins"])
     assert report["value_bets"]["all"]["n"] == world["n"]
     assert report["verdict"]["value_roi"]["claimed"] == pytest.approx(0.1)  # 0.5 x 2.2 - 1
     assert sum(w["matches"] for w in report["weekly"]) == world["n"]

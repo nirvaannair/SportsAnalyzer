@@ -20,15 +20,16 @@ from backend.core.settings import cfg
 BINARY = {"ou25": ("p_over25", "y_over25"), "btts": ("p_btts", "y_btts")}
 
 
-def interval(diff: np.ndarray | pd.Series) -> dict[str, Any]:
-    """Mean of paired differences with its interval. `clear`: the interval excludes zero."""
+def interval(diff: np.ndarray | pd.Series, z: float | None = None) -> dict[str, Any]:
+    """Mean of paired differences with its interval. `clear`: the interval excludes zero. `z` defaults to
+    evaluation.interval_z; a wider one is passed when several groups are checked at once (performance.family_z)."""
     d = np.asarray(diff, dtype=float)
     d = d[np.isfinite(d)]
     n = len(d)
     if n < 2:
         return {"n": n, "mean": float(d.mean()) if n else None, "low": None, "high": None, "clear": False}
     mean = float(d.mean())
-    half = cfg("evaluation.interval_z") * float(d.std(ddof=1)) / np.sqrt(n)
+    half = (z or cfg("evaluation.interval_z")) * float(d.std(ddof=1)) / np.sqrt(n)
     return {"n": n, "mean": round(float(mean), 6), "low": round(float(mean - half), 6),
             "high": round(float(mean + half), 6), "clear": bool(mean - half > 0 or mean + half < 0)}
 

@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react'
 import { Guide, VerdictBadge, type Verdict } from '../components/Guide'
 import LineChart from '../components/LineChart'
 import { Badge, Card, CardHeader, EmptyState, PageHeader, Stat, Stats } from '../components/ui'
-import { api, type PerfBets, type PerfCalibration, type PerfInterval, type PerfState, type PerformanceReport } from '../lib/api'
+import { api, type PerfBets, type PerfCalibration, type PerfFamily, type PerfInterval, type PerfState, type PerformanceReport } from '../lib/api'
 import { modelLabel } from '../lib/models'
 import { leagueName, refresh } from '../lib/settings'
 
@@ -134,6 +134,17 @@ function BetRow({ label, b, roiScale, money = false }: { label: ReactNode; b: Pe
 
 const BET_HEAD = ['', 'Settled', 'Profit', 'Return per unit staked (range)', 'Model claimed', 'Won vs model said']
 
+// One line under a table whose ranges were widened for the number of groups checked together (performance.family_z).
+function LuckNote({ f }: { f?: PerfFamily }) {
+  if (!f || f.groups < 2) return null
+  return (
+    <>
+      {' '}These {f.groups} rows are checked together, so each range is widened (±{f.z.toFixed(2)} standard errors instead of ±{f.plain_z.toFixed(2)})
+      {' '}to keep a row from looking clearly good or bad by luck alone.
+    </>
+  )
+}
+
 function Headline({ r }: { r: PerformanceReport }) {
   const v = r.verdict
   if (!v) return null
@@ -195,7 +206,7 @@ export default function Performance() {
       <Guide items={[
         { title: 'Log loss', body: 'How surprised the model was by what happened: lower is better. It rewards giving the right result a high chance and punishes being confidently wrong. Gaps of a few thousandths matter.' },
         { title: 'Against the bookmakers', body: "Each match is scored twice: with the model's chances and with the bookmakers' closing prices, their margin removed. A positive gap means the model was closer to what happened. Beating the closing price over many matches is the clearest sign of an edge; the prices are only used here to score, never as model inputs." },
-        { title: 'The ranges', body: 'Each bar is the likely range of the true figure (about 95%). Green: all of it above zero. Red: all below. Grey: it crosses zero, so the result could be luck. Small samples give wide ranges; they narrow as matches settle.' },
+        { title: 'The ranges', body: 'Each bar is the likely range of the true figure (about 95%). Green: all of it above zero. Red: all below. Grey: it crosses zero, so the result could be luck. Small samples give wide ranges; they narrow as matches settle. Where a table checks many rows at once (leagues, bands, models), each range is widened for how many there are, so one lucky row out of many is not shown as a clear result.' },
         { title: 'Model claimed vs got', body: 'For every bet the model claims a return (its chance × the price − 1). If bets it claims +15% on return about 0%, its chances are too bold where it disagrees with the market.' },
         { title: 'Pretend bets', body: 'The forward test places one-unit pretend bets on every upcoming match: "value" when the model sees an edge of at least the forward-test threshold, "favourite" on its most likely result. They need no money and cover every match, so they settle far faster than real slips.' },
       ]} />
@@ -241,6 +252,7 @@ export default function Performance() {
         <p className="border-t border-zinc-800 px-5 py-3 text-xs text-zinc-500">
           The bookmakers&apos; closing prices scored {loss(primary?.markets['1x2'].market_logloss)} on 1X2 on the same matches. A ↑ marks a model whose live log loss is clearly worse than its back-test.
           Pretend bets: the return per unit of the forward test's one-unit value bets · favourite bets (hover for how many settled).
+          <LuckNote f={r.models_family} /> The headline above asks only about {modelLabel(r.primary)}, chosen in advance, so it uses the plain range.
         </p>
       </Card>
 
@@ -261,6 +273,7 @@ export default function Performance() {
                 Each dot is a group of predictions: across, the chance the model gave; up, how often it happened. Honest chances sit on the dashed line.
                 The line through a dot is its likely range; a red dot's range misses the line. Bigger dots hold more outcomes.
                 Average gap: {pct(r.calibration[market].error)} over {count(r.calibration[market].n)} outcomes; {r.calibration[market].clear_bins} of {r.calibration[market].bins.length} groups clearly off.
+                <LuckNote f={r.calibration[market].family} />
               </p>
             </div>
           </Card>
@@ -300,7 +313,7 @@ export default function Performance() {
           } />
           <Table head={BET_HEAD}>
             <BetRow label={<b className="font-medium">All value bets</b>} b={value.all} roiScale={roiScale} />
-            {value[split].map((b) => (
+            {value[split].rows.map((b) => (
               <BetRow key={b.key} b={b} roiScale={roiScale}
                       label={split === 'league' ? leagueName(b.key ?? '') : split === 'market' ? MARKET[b.key ?? ''] ?? b.key : split === 'edge_band' ? `edge ${b.key}` : `price ${b.key}`} />
             ))}
@@ -308,6 +321,7 @@ export default function Performance() {
           <p className="border-t border-zinc-800 px-5 py-3 text-xs text-zinc-500">
             One-unit pretend bets wherever the model saw an edge. If bigger claimed edges don&apos;t return more, the model&apos;s disagreements with the market are mostly its own mistakes.
             Rows with fewer than the minimum settled bets are dimmed: their range is too wide to read.
+            <LuckNote f={value[split].family} />
           </p>
         </Card>
       )}
@@ -327,13 +341,14 @@ export default function Performance() {
                 </div>
                 <Table head={BET_HEAD}>
                   <BetRow label={<b className="font-medium">All</b>} b={group.all} roiScale={roiScale} money />
-                  {group.strategies.map((b) => <BetRow key={b.key} label={b.key} b={b} roiScale={roiScale} money />)}
+                  {group.strategies.rows.map((b) => <BetRow key={b.key} label={b.key} b={b} roiScale={roiScale} money />)}
                 </Table>
               </div>
             )
           })}
           <p className="px-5 py-3 text-xs text-zinc-500">
             &ldquo;Model claimed&rdquo; is the model&apos;s own chance for the whole slip × its total odds − 1. A negative figure means the slip was placed even though the model expected it to lose on average.
+            <LuckNote f={r.slips?.real?.strategies.family ?? r.slips?.paper?.strategies.family} />
           </p>
         </Card>
         {r.leagues && (
@@ -349,6 +364,9 @@ export default function Performance() {
                 </tr>
               ))}
             </Table>
+            {r.leagues_family && r.leagues_family.groups > 1 && (
+              <p className="border-t border-zinc-800 px-5 py-3 text-xs text-zinc-500"><LuckNote f={r.leagues_family} /></p>
+            )}
           </Card>
         )}
       </div>
