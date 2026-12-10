@@ -2682,6 +2682,14 @@ compare_digits = 6              # a prediction counts as changed only when a cha
 # ---------------------------------------------------------------------------------------------
 # Closing-line value (Results page): each pick's price against the market's last price before kickoff
 # (The Odds API). The first of these bookmakers with a closing price is the line (pinnacle = the sharp book).
+[performance]
+# The Performance report page (backend/evaluation/performance.py): live predictions and bets only, every figure with
+# an interval (evaluation.interval_z). It reports strategies.default_model in depth.
+detect_logloss = 0.005          # "how long until we can tell": matches needed before a log-loss gap this big would clear
+detect_roi = 0.03               # ... and value bets needed before an ROI this far from zero would clear
+min_group = 20                  # a league / market / band row with fewer settled matches or bets is shown as too few
+edge_bands = [0.0, 0.05, 0.10, 0.20, 0.50]  # claimed edge (chance x price - 1) ranges for the value bets
+
 [clv]
 reference_bookmakers = ["pinnacle", "avg"]
 

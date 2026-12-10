@@ -548,6 +548,43 @@ export function errorText(detail: unknown, fallback: string): string {
   return detail == null ? fallback : JSON.stringify(detail)
 }
 
+// Performance report (backend/evaluation/performance.py): live predictions and bets only, every figure with an interval.
+export type PerfInterval = { n: number; mean: number | null; low: number | null; high: number | null; clear: boolean; sd?: number | null }
+export type PerfBets = {
+  n: number; staked?: number; profit?: number; roi?: PerfInterval; claimed_roi?: number | null; won?: number
+  hit_rate?: number; hit_low?: number | null; hit_high?: number | null; said?: number | null; hit_z?: number | null
+  mean_price?: number | null; needed?: number | null; key?: string; enough?: boolean
+  clv?: PerfInterval & { beat_close: number | null }
+}
+export type PerfMarket = {
+  logloss: number | null; low: number | null; high: number | null; n: number; backtest: number | null
+  vs_backtest: 'worse' | 'better' | 'in_line' | null; vs_market?: PerfInterval; market_logloss?: number | null; needed?: number | null
+}
+export type PerfModel = { model: string; matches: number; accuracy: number | null; markets: Record<'1x2' | 'ou25' | 'btts', PerfMarket>; rules: Record<string, PerfBets> }
+export type PerfCalibration = { n: number; error: number | null; clear_bins: number
+  bins: { bucket: string; n: number; said: number; happened: number; low: number | null; high: number | null; clear: boolean }[] }
+export type PerfState = 'better' | 'worse' | 'unclear' | null
+export type PerformanceReport = {
+  primary: string; backtest_run: number | null; settled_matches: number; first_match?: string; last_match?: string
+  priced_matches?: Record<string, number>; detect?: { logloss: number; roi: number }
+  models: PerfModel[]
+  calibration?: Record<'1x2' | 'ou25' | 'btts', PerfCalibration>
+  value_bets?: { all: PerfBets } & Record<'market' | 'league' | 'edge_band' | 'price_band', PerfBets[]>
+  weekly?: { week: string; matches: number; logloss?: number | null; market_logloss?: number | null; gap?: number | null; value_bets?: number; value_profit?: number; value_cumulative: number }[]
+  leagues?: { league: string; matches: number; logloss: number | null; vs_market: PerfInterval; enough: boolean }[]
+  slips?: Partial<Record<'real' | 'paper', { all: PerfBets; strategies: PerfBets[] }>>
+  legs_clv?: Partial<Record<'real' | 'paper', PerfInterval & { beat_close: number | null; legs: number }>>
+  verdict?: {
+    matches: number
+    vs_market_1x2?: { state: PerfState; gap: number | null; needed: number | null; n: number | null }
+    vs_market_ou25?: { state: PerfState; gap: number | null; needed: number | null; n: number | null }
+    vs_backtest: Record<string, 'worse' | 'better' | 'in_line' | null>
+    value_roi?: { state: PerfState; roi: number | null; low: number | null; high: number | null; claimed: number | null; n: number; needed: number | null }
+    clv?: { state: PerfState; mean: number | null; n: number | null; beat_close: number | null }
+    calibration: { error: number | null; clear_bins: number | null; bins: number }
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
   if (!response.ok) {
@@ -797,6 +834,7 @@ export const api = {
     patch<{ effective: Record<string, unknown>; defaults: Record<string, unknown>; overrides: Record<string, unknown>; restart_sections: string[]; restart_keys?: string[]; read_only: string[] }>('/api/settings', { values }),
   resetSettings: (section: string) =>
     post<{ effective: Record<string, unknown>; defaults: Record<string, unknown>; overrides: Record<string, unknown>; restart_sections: string[]; restart_keys?: string[]; read_only: string[] }>(`/api/settings/reset?section=${encodeURIComponent(section)}`),
+  performanceReport: () => request<PerformanceReport>('/api/performance/report'),
   forwardSummary: () => request<{ models: ForwardModel[]; market: { logloss: number; n: number } | null; calibration_min_matches: number; min_bets_for_roi: number; first_prediction: string | null }>('/api/forward/summary'),
   forwardPredictions: (model: string, status: 'open' | 'settled') =>
     request<ForwardPredictionRow[]>(`/api/forward/predictions?model=${encodeURIComponent(model)}&status=${status}`),

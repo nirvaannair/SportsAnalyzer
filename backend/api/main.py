@@ -28,6 +28,7 @@ from backend.api.routes_live import router as live_router
 from backend.api.routes_logs import router as logs_router
 from backend.api.routes_news import router as news_router
 from backend.api.routes_patterns import router as patterns_router
+from backend.api.routes_performance import router as performance_router
 from backend.api.routes_players import router as players_router
 from backend.api.routes_scraper import router as scraper_router
 from backend.api.routes_settings import router as settings_router
@@ -110,6 +111,7 @@ app.include_router(players_router)
 app.include_router(news_router)
 app.include_router(settings_router)
 app.include_router(forward_router)
+app.include_router(performance_router)
 app.include_router(analysis_router)
 app.include_router(value_router)
 app.include_router(bet_results_router)
