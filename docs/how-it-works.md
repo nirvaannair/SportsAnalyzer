@@ -279,6 +279,30 @@ the row shows The Odds API's market average marked "paper only": paper bets may 
 (`backend/execution/bettable.py`). Each row also shows the sharp price (Pinnacle) and its fair chance with the
 margin removed (blue line on the bar), the best price and the market average.
 
+### 5.1 The Performance report page: is any of it working?
+
+The Analysis → Performance report page (`backend/evaluation/performance.py`, `/api/performance/report`) judges the
+models and the bets on **live matches only**: predictions locked at kick-off and played afterwards, never the
+back-test. Every figure carries a range (about 95%, `evaluation.interval_z`); a range that crosses zero means the
+result can't be told from luck yet, and the page says so instead of guessing. It answers five questions:
+
+1. **Do the models predict better than the bookmakers?** Each settled match is scored twice: with the model's chances
+   and with the bookmakers' closing prices, their margin removed. The gap per match (positive = the model was closer
+   to what happened) is shown with its range, for 1X2 and Over/Under 2.5. This is the clearest test of an edge.
+2. **Do they predict as well live as in the back-test?** The live log loss's range against the latest finished
+   training run's back-test: "worse" means the back-test flattered the model.
+3. **Are the chances honest?** Calibration: predictions grouped by the chance given, against how often it happened,
+   each group with its range. A group whose range misses the line is clearly off.
+4. **Do the bets make money?** The forward test's pretend value and favourite bets (every match, one unit), and the
+   strategies' slips in paper and real money: return per unit staked with its range, the return the model *claimed*
+   (its chance × the price − 1) against what it got, the hit rate against the chance it gave, and the price taken
+   against the closing price (CLV). Split by claimed edge, price, market and league.
+5. **How long until we can tell?** The matches (or bets) needed before a real gap of `performance.detect_logloss`
+   (or a return of `performance.detect_roi`) would clear its range at the spread seen so far.
+
+Prices are used here only to score and to pay out, never as model inputs. Settings: `[performance]`.
+`strategies.default_model` is the model reported in depth.
+
 ## 6. Strategies and auto-betting
 
 `backend/automation.py` runs inside the API server. Every 15 minutes it:

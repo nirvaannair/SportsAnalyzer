@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import {
-  Activity, Bot, Brain, Bug, CalendarDays, FlaskConical, Database, GitMerge, GraduationCap, LayoutDashboard,
+  Activity, Bot, Brain, Bug, CalendarDays, FlaskConical, Database, Gauge, GitMerge, GraduationCap, LayoutDashboard,
   Newspaper, Power, Receipt, ReceiptText, ScanSearch, ScrollText, Settings, Sparkles, Target, Users, Wallet,
 } from 'lucide-react'
 import type { ComponentType } from 'react'
@@ -14,6 +14,7 @@ import Autopilot from './pages/Autopilot'
 import BetSlips from './pages/BetSlips'
 import DataSources from './pages/DataSources'
 import ForwardTest from './pages/ForwardTest'
+import Performance from './pages/Performance'
 import IdentityReview from './pages/IdentityReview'
 import Ledger from './pages/Ledger'
 import LiveAnalysis from './pages/LiveAnalysis'
@@ -56,6 +57,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
   {
     section: 'Analysis',
     items: [
+      { to: '/performance', label: 'Performance report', icon: Gauge },
       { to: '/models', label: 'Models', icon: Brain },
       { to: '/forward', label: 'Forward test', icon: FlaskConical },
       { to: '/patterns', label: 'Patterns', icon: ScanSearch },
@@ -173,6 +175,7 @@ export default function App() {
             <Route path="/value" element={<ValueBets />} />
             <Route path="/models" element={<Models />} />
             <Route path="/forward" element={<ForwardTest />} />
+            <Route path="/performance" element={<Performance />} />
             <Route path="/patterns" element={<Patterns />} />
             <Route path="/training" element={<Training />} />
             <Route path="/players" element={<Players />} />
