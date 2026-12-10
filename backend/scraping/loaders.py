@@ -199,8 +199,11 @@ async def load_match_details(session: AsyncSession, limit: int = 20000) -> dict[
                 continue
             statement = insert(TeamMatchStats).values(match_id=match_id, team_id=teams[ts["team_id"]],
                                                       stats=ts["stats"])
+            # Merge, never replace: the row also holds API-Football's af_ and Bzzoiro's bz_ stats. Replacing it
+            # wiped them whenever a match was scraped again after they were stored (2026-12-10).
             await session.execute(statement.on_conflict_do_update(
-                constraint="uq_team_match_stats", set_={"stats": statement.excluded.stats}))
+                constraint="uq_team_match_stats",
+                set_={"stats": TeamMatchStats.stats.op("||")(statement.excluded.stats)}))
 
         item.loaded_at = datetime.now(UTC)
         loaded += 1
