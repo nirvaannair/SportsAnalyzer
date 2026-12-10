@@ -29,11 +29,11 @@ function Field({ label, hint, value, onChange, suffix, step = 1, placeholder }: 
   )
 }
 
-/** Compounding chains on one strategy: stake per slip, odds per slip and reinvest %, then how the money grows slip by
- *  slip while every slip wins (one row per slip the strategy may make a day), the chance of getting that far, and what
- *  many simulated runs end with. */
-export default function GrowthCalculator({ name, startingBet, odds, reinvestPct, slipsPerDay, onApply }: {
-  name: string; startingBet: number; odds: number; reinvestPct: number; slipsPerDay?: number | null
+/** Compounding flows on one strategy: stake per slip, odds per slip and reinvest %, then how the money grows slip by
+ *  slip while every slip of one flow wins (one row per slip of a flow), the chance of getting that far, and what
+ *  many simulated runs end with (each flow banked after its last slip). */
+export default function GrowthCalculator({ name, startingBet, odds, reinvestPct, slipsPerFlow, onApply }: {
+  name: string; startingBet: number; odds: number; reinvestPct: number; slipsPerFlow?: number | null
   onApply?: (v: { starting_bet: number; target_odds: number; reinvest_pct: number }) => void
 }) {
   const [bet, setBet] = useResettable(startingBet)
@@ -44,9 +44,9 @@ export default function GrowthCalculator({ name, startingBet, odds, reinvestPct,
 
   const valid = bet > 0 && target > 1 && reinvest >= 0 && reinvest <= 100
   const growth = useQuery({
-    queryKey: ['growth', bet, target, reinvest, chance, wallet, slipsPerDay],
+    queryKey: ['growth', bet, target, reinvest, chance, wallet, slipsPerFlow],
     queryFn: () => api.growth({ starting_bet: bet, odds: target, reinvest_pct: reinvest,
-      chance: chance ?? undefined, wallet: wallet ?? undefined, steps: slipsPerDay ?? undefined }),
+      chance: chance ?? undefined, wallet: wallet ?? undefined, steps: slipsPerFlow ?? undefined }),
     enabled: valid,
   })
   const g = growth.data
@@ -58,11 +58,11 @@ export default function GrowthCalculator({ name, startingBet, odds, reinvestPct,
     <section aria-label={`Growth calculator for ${name}`} className="mt-3 rounded-lg border border-zinc-800 p-4 text-sm">
       <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
         <Field label="Stake per slip" suffix="₹" value={bet} onChange={(v) => setBet(Number(v))}
-          hint="What each new chain starts with." />
+          hint="What each new flow starts with." />
         <Field label="Odds per slip" suffix="×" step={0.5} value={target} onChange={(v) => setTarget(Number(v))}
           hint="Total odds of each slip. The strategy's total odds are a maximum, so real slips can pay less than this." />
         <Field label="Reinvest of each win" suffix="%" step={5} value={reinvest} onChange={(v) => setReinvest(Number(v))}
-          hint="Share of a winning slip's profit that rides on the next slip of its chain; the rest is banked." />
+          hint="Share of a winning slip's profit that rides on the next slip of its flow; the rest is banked." />
         <Field label="Chance each slip wins" suffix="%" step={0.5}
           value={chance === null ? '' : +(chance * 100).toFixed(1)} placeholder={g ? (g.chance * 100).toFixed(1) : ''}
           onChange={(v) => setChance(v === '' ? null : Number(v) / 100)}
@@ -89,7 +89,7 @@ export default function GrowthCalculator({ name, startingBet, odds, reinvestPct,
           <span className="tabular text-zinc-200">{pct(g.chance)}</span>,{' '}
           {g.chance > g.break_even_chance
             ? <>is <span className="text-emerald-400">{pct(g.chance * target - 1)} better</span> than that.</>
-            : <>is <span className="text-rose-400">not better</span> than that, so the chains lose money on average.</>}
+            : <>is <span className="text-rose-400">not better</span> than that, so the flows lose money on average.</>}
         </p>
       )}
 
@@ -97,9 +97,9 @@ export default function GrowthCalculator({ name, startingBet, odds, reinvestPct,
         <div className="mt-4 grid gap-6 2xl:grid-cols-2">
           <div className="min-w-0">
             <h4 className="mb-2 text-[13px] font-medium text-zinc-300">
-              If every slip in a chain wins{slipsPerDay ? <span className="font-normal text-zinc-500"> · {g.steps.length} {g.steps.length === 1 ? 'slip' : 'slips'}, the most this strategy makes in a day</span> : null}
+              If every slip of a flow wins{slipsPerFlow ? <span className="font-normal text-zinc-500"> · {g.steps.length} {g.steps.length === 1 ? 'slip' : 'slips'}, then the flow stops and keeps the last row's money</span> : null}
             </h4>
-            {/* One row per slip the strategy may make a day; about eight show, the rest scroll under a fixed header. */}
+            {/* One row per slip of a flow; about eight show, the rest scroll under a fixed header. */}
             <div className="max-h-80 overflow-auto rounded-lg border border-zinc-800">
               <table className="w-full min-w-[480px] whitespace-nowrap text-sm">
                 <thead className="sticky top-0 z-10 bg-zinc-900">
@@ -128,12 +128,12 @@ export default function GrowthCalculator({ name, startingBet, odds, reinvestPct,
             </div>
             <p className="mt-2 text-xs leading-relaxed text-zinc-500">
               Each win returns stake × odds; {reinvest}% of the profit rides on the next slip and the rest is banked. A loss
-              costs that stake and ends the chain; the next one starts again at {rupees(bet)}. Chance = every slip up to there wins.
+              costs that stake and ends the flow; the next flow starts again at {rupees(bet)}. Chance = every slip up to there wins.
             </p>
             {g.max_bet != null && maxStake > g.max_bet && (
               <p className="mt-2 rounded-md bg-amber-400/10 px-3 py-2 text-xs text-amber-200 ring-1 ring-inset ring-amber-400/25">
                 Your real-money limit is {rupees(g.max_bet)} a slip (STAKE_MAX_BET in .env): in Approve or Auto mode the stakes
-                in amber are cut to {rupees(g.max_bet)}. Raise that limit in .env to let a chain grow with real money.
+                in amber are cut to {rupees(g.max_bet)}. Raise that limit in .env to let a flow grow with real money.
               </p>
             )}
           </div>
@@ -142,6 +142,7 @@ export default function GrowthCalculator({ name, startingBet, odds, reinvestPct,
             <div className="min-w-0">
               <h4 className="mb-2 text-[13px] font-medium text-zinc-300">
                 {sim.runs.toLocaleString('en-IN')} simulated runs of {sim.bets} slips, from {rupees(sim.wallet)}
+                {slipsPerFlow ? <span className="font-normal text-zinc-500"> · each flow banked after {slipsPerFlow} {slipsPerFlow === 1 ? 'win' : 'wins'}</span> : null}
               </h4>
               <Stats className="grid-cols-2 xl:grid-cols-4">
                 <Stat label="Typical result" value={rupees(sim.median)} hint="half end above, half below" />

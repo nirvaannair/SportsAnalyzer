@@ -315,9 +315,23 @@ def leg_reasons(explained: dict[str, Any] | None, market: str, selection: str) -
             "for": [{**e, "push": round(v, 4)} for e, v in pro], "against": [{**e, "push": round(v, 4)} for e, v in con]}
 
 
-def _what_happens(s: Strategy, execution_on: bool, mode: str | None = None, chain_from: int | None = None) -> str:
+def _what_happens(s: Strategy, execution_on: bool, mode: str | None = None, chain_from: int | None = None,
+                  flow_step: int | None = None) -> str:
     """What becomes of the slip shown. `mode` is the slip's own mode: a chain keeps the mode its slips were made
-    in (engine.slip_mode), so it can differ from the strategy's current mode."""
+    in (engine.slip_mode), so it can differ from the strategy's current mode. `flow_step`: which slip of its flow
+    it is (a flow is banked after max_slips_per_flow slips)."""
+    return _flow_text(s, flow_step) + _mode_text(s, execution_on, mode, chain_from)
+
+
+def _flow_text(s: Strategy, flow_step: int | None) -> str:
+    if s.archived or not s.enabled or s.paused_reason or not flow_step or s.kind not in ("chain", "compound"):
+        return ""
+    last = flow_step >= s.max_slips_per_flow
+    return (f"slip {flow_step} of at most {s.max_slips_per_flow} in its flow"
+            + (" (the last: if it wins, everything is banked); " if last else "; "))
+
+
+def _mode_text(s: Strategy, execution_on: bool, mode: str | None, chain_from: int | None) -> str:
     if s.archived:
         return "archived: never bets"
     if not s.enabled:
@@ -392,7 +406,7 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
         {"key": "chosen", "label": "In the slip" if s.bet_style == "multi" else "Bet",
          "count": len({c.match_id for c in chosen if c.price_source == "stake"}),
          "note": ("the best combination of legs, one per match" if s.bet_style == "multi"
-                  else f"best selection per match and market, at most {s.max_bets_per_day} bets a day")},
+                  else f"best selection per match and market, at most {s.max_flows_per_day} new bets a day")},
     ]
     avg_rows = [r for r in priced_rows if r["candidate"].price_source == "market_avg"]
     market_avg = {"matches": len({r["match_id"] for r in avg_rows}),
@@ -442,10 +456,12 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
     return {
         "id": s.id, "name": s.name, "enabled": s.enabled, "mode": s.mode, "real": real, "archived": s.archived,
         "paused": s.paused_reason, "bet_style": s.bet_style, "kind": s.kind, "model": s.model,
-        "what_happens": _what_happens(s, execution_on, planned.get("mode"), planned.get("chain_from")),
+        "what_happens": _what_happens(s, execution_on, planned.get("mode"), planned.get("chain_from"),
+                                      planned.get("flow_step")),
         "rules": {"leg_edge": leg_edge, "min_edge": s.min_edge, "min_prob": s.min_prob, "max_prob": s.max_prob,
                   "min_price": s.min_price, "max_price": s.max_price, "markets": s.markets, "leagues": s.leagues,
-                  "max_bets_per_day": s.max_bets_per_day, "multi_legs": s.multi_legs, "target_odds": s.target_odds,
+                  "max_slips_per_flow": s.max_slips_per_flow, "max_flows_per_day": s.max_flows_per_day,
+                  "flow_step": planned.get("flow_step"), "multi_legs": s.multi_legs, "target_odds": s.target_odds,
                   "target_window": target_window(s), "pick_by": s.pick_by,
                   "stake_pct": s.stake_pct, "kelly_fraction": s.kelly_fraction, "starting_bet": s.starting_bet,
                   "reinvest_pct": s.reinvest_pct, "max_stake": s.max_stake},

@@ -53,7 +53,7 @@ from backend.strategies.core import (
     build_target_multi,
     chain_next_stake,
     ineligible_reasons,
-    ladder_next_stake,
+    ladder_position,
     likeliest_multi,
     round_down,
     settle_profit,
@@ -384,8 +384,9 @@ def sure_note(rule: dict[str, Any]) -> str:
 
 def apply_simple_setup(strategy: Strategy) -> bool:
     """Every strategy uses the simple setup (owner, 2026-12-04): you set the number of matches and the total odds at
-    least, the stake per slip and slips per day; everything else is set here from [strategies.simple]. Mode, on/off and those
-    four fields are never changed. Returns whether anything changed (only the first time per strategy)."""
+    most, the stake per slip, slips per flow and flows per day; everything else is set here from [strategies.simple].
+    Mode, on/off and those fields are never changed. Returns whether anything changed (only the first time per
+    strategy)."""
     if strategy.pick_by == "chance" and strategy.kind == "chain" and strategy.bet_style == "multi":
         return False
     simple = cfg("strategies.simple")
@@ -414,11 +415,13 @@ async def ensure_simple_setup(session: AsyncSession) -> int:
 def _unrolled_wins(strategy: Strategy):
     """Won bets of this strategy whose return hasn't been put on a next slip yet (a next slip that was voided,
     i.e. never placed, doesn't count). A slip the owner cashed out on Stake ends its chain: the money came off the
-    table by their choice, so it is never staked again (code review R9)."""
+    table by their choice, so it is never staked again (code review R9). A win on the last slip of its flow
+    (max_slips_per_flow) ends the flow too: its winnings are banked, never staked again (owner, 2026-12-11)."""
     child = aliased(StrategyBet)
     return select(StrategyBet).where(
         StrategyBet.strategy_id == strategy.id, StrategyBet.status == "won",
         StrategyBet.stake_result.is_distinct_from("cashout"),
+        StrategyBet.flow_step < strategy.max_slips_per_flow,
         ~select(child.id).where(child.chain_from == StrategyBet.id, child.status != "void").exists())
 
 
@@ -456,14 +459,33 @@ def slip_mode(strategy: Strategy, funded: StrategyBet | None) -> str:
     return funded.mode if funded is not None else strategy.mode
 
 
-async def ladder_stake(session: AsyncSession, strategy: Strategy) -> float:
-    """The compounding ladder's next stake, from this strategy's settled bets."""
+async def ladder_next(session: AsyncSession, strategy: Strategy) -> tuple[float, int]:
+    """The compounding ladder's next stake and which step of its flow it is, from this strategy's settled bets
+    (a flow is banked after max_slips_per_flow wins in a row)."""
     rows = (await session.execute(
         select(StrategyBet.status, StrategyBet.stake, StrategyBet.profit)
         .where(StrategyBet.strategy_id == strategy.id, StrategyBet.status.in_(["won", "lost", "void"]))
         .order_by(StrategyBet.settled_at, StrategyBet.id))).all()
-    return ladder_next_stake(strategy.starting_bet or cfg("strategies.min_stake"), strategy.reinvest_pct,
-                             [(st, stake, profit or 0.0) for st, stake, profit in rows])
+    return ladder_position(strategy.starting_bet or cfg("strategies.min_stake"), strategy.reinvest_pct,
+                           [(st, stake, profit or 0.0) for st, stake, profit in rows], strategy.max_slips_per_flow)
+
+
+async def ladder_stake(session: AsyncSession, strategy: Strategy) -> float:
+    """The compounding ladder's next stake."""
+    return (await ladder_next(session, strategy))[0]
+
+
+async def flows_started_today(session: AsyncSession, strategy: Strategy) -> int:
+    """New flows this strategy started today: slips that are the first of their flow. A voided one (never placed)
+    doesn't use up a flow (R13), and a win rolling on is never a new flow."""
+    return (await session.execute(select(func.count()).select_from(StrategyBet).where(
+        StrategyBet.strategy_id == strategy.id, StrategyBet.created_at >= day_start(),
+        StrategyBet.status != "void", StrategyBet.flow_step == 1))).scalar_one()
+
+
+def flows_note(strategy: Strategy, started: int) -> str:
+    return (f"{started} of {strategy.max_flows_per_day} flow{'s' if strategy.max_flows_per_day != 1 else ''} "
+            f"started today: a new flow starts tomorrow (running flows still roll on their wins)")
 
 
 # ----------------------------------------------------------------------------- generation
@@ -677,10 +699,7 @@ async def plan(session: AsyncSession, strategy: Strategy,
     real = mode in REAL_MODES
     limits = Limits.from_env()
     bank = await strategy_bankroll(session, strategy, real=real)  # the slip's own pot: real or paper (R11)
-    # Slips made today that count: a voided one (never placed) doesn't use up a slip of the day (R13).
-    today_count = (await session.execute(select(func.count()).select_from(StrategyBet).where(
-        StrategyBet.strategy_id == strategy.id, StrategyBet.created_at >= day_start(),
-        StrategyBet.status != "void"))).scalar_one()
+    flows_today = await flows_started_today(session, strategy)
     gathered = (await gather_candidates(session, strategy, real) if trace is None
                 else await gather_candidates(session, strategy, real, trace=trace))
     candidates = gathered["candidates"]
@@ -715,8 +734,10 @@ async def plan(session: AsyncSession, strategy: Strategy,
             out["not_sure"] = [c for c in before if c not in candidates]
     if trace is not None:
         out["pool"] = candidates
+    out["flow_step"] = 1  # which slip of its flow the next one is
     if funded is not None:
         out["chain_from"] = funded.id
+        out["flow_step"] = funded.flow_step + 1
         out["chain_stake"] = chain_next_stake(funded.stake, funded.profit or 0.0, strategy.reinvest_pct)
         if funded.mode in REAL_MODES and funded.stake_result is None:
             out["notes"].append(f"slip #{funded.id} rolls on by our own result: Stake never reported its payout "
@@ -734,7 +755,7 @@ async def plan(session: AsyncSession, strategy: Strategy,
         if bank.open_stakes > 0:
             out["notes"].append(await _waiting_note(session, strategy))
             return out
-        wanted = await ladder_stake(session, strategy)
+        wanted, out["flow_step"] = await ladder_next(session, strategy)
         out["ladder_stake"] = wanted
 
     def size(p: float, price: float, available: float) -> float:
@@ -753,9 +774,10 @@ async def plan(session: AsyncSession, strategy: Strategy,
             out["notes"].append(f"ladder stake ₹{wanted:g} trimmed to ₹{stake:g} "
                                 f"({'the Stake wallet, max stake or a per-bet limit in .env' if real else 'max stake or pot'})")
         return stake if stake >= cfg("strategies.min_stake") else 0.0
+    new_flow = out["flow_step"] == 1
     if strategy.bet_style == "multi":
-        if today_count >= strategy.max_bets_per_day:
-            out["notes"].append("daily limit reached")
+        if new_flow and flows_today >= strategy.max_flows_per_day:
+            out["notes"].append(flows_note(strategy, flows_today))
             return out
         multi = await asyncio.to_thread(choose_multi, strategy, candidates)
         if multi is None:
@@ -776,15 +798,16 @@ async def plan(session: AsyncSession, strategy: Strategy,
     if strategy.pick_by == "chance":  # simple setup: the likeliest picks first
         singles = sorted(singles, key=lambda c: c.p, reverse=True)
     for c in singles:
-        if today_count + len(out["bets"]) >= strategy.max_bets_per_day:
-            out["notes"].append("daily limit reached")
+        # Every single is a new flow of its own, except the one bet that rolls on a waiting win or ladder step.
+        if new_flow and flows_today + len(out["bets"]) >= strategy.max_flows_per_day:
+            out["notes"].append(flows_note(strategy, flows_today + len(out["bets"])))
             break
         stake = size(c.p, c.price, available)
         if stake <= 0:
             continue
         out["bets"].append({"single": c, "stake": stake})
         available -= stake
-        if ladder:  # a ladder bets one step at a time
+        if ladder or not new_flow:  # a ladder bets one step at a time; a flow rolls one win onto one slip
             break
     return out
 
@@ -816,19 +839,23 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
             bet = StrategyBet(strategy_id=strategy.id, match_id=multi.legs[0].match_id, market="multi",
                               selection=f"{len(legs)} legs", mode=mode, p_model=multi.p, price=multi.price,
                               price_source="stake" if all(c.price_source == "stake" for c in multi.legs) else "mixed",
-                              edge=round(multi.edge, 4), stake=stake, legs=legs, chain_from=planned.get("chain_from"))
+                              edge=round(multi.edge, 4), stake=stake, legs=legs, chain_from=planned.get("chain_from"),
+                              flow_step=planned["flow_step"])
             outcome_ids, first = [c.outcome_id for c in multi.legs], multi.legs[0].match_id
         else:
             c = item["single"]
             bet = StrategyBet(strategy_id=strategy.id, match_id=c.match_id, market=c.market, selection=c.selection,
                               mode=mode, p_model=c.p, price=c.price, price_source=c.price_source,
-                              edge=round(c.edge, 4), stake=stake, legs=[_leg_json(c)])
+                              edge=round(c.edge, 4), stake=stake, legs=[_leg_json(c)],
+                              chain_from=planned.get("chain_from"),
+                              flow_step=planned["flow_step"])  # one bet only when it rolls on a win
             outcome_ids, first = [c.outcome_id], c.match_id
         chosen = item["multi"] if "multi" in item else item["single"]
         decision = {"type": "multi" if "multi" in item else "single",
                     "legs": [_leg_json(c) for c in (chosen.legs if "multi" in item else [chosen])],
                     "price": round(chosen.price, 3), "p": round(chosen.p, 4), "edge": round(chosen.edge, 4),
-                    "stake": stake, "mode": mode, "chain_from": planned.get("chain_from"), "order_id": None,
+                    "stake": stake, "mode": mode, "chain_from": planned.get("chain_from"),
+                    "flow_step": planned["flow_step"], "order_id": None,
                     "result": "paper bet recorded"}
         decisions.append(decision)
         if real:

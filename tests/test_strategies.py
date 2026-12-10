@@ -147,11 +147,11 @@ def test_every_strategy_gets_the_simple_setup_once() -> None:
     s = Strategy(name="x", kind="compound", mode="auto", enabled=True, model="blend", bankroll_start=500,
                  reinvest_pct=40, max_stake=10, min_price=1.3, max_price=5, min_prob=0.2, max_prob=0.5,
                  bet_style="singles", multi_legs=3, target_odds=15, starting_bet=1, markets=["1x2"],
-                 drawdown_stop_pct=20, pick_by="value", max_bets_per_day=10)
+                 drawdown_stop_pct=20, pick_by="value", max_slips_per_flow=10)
     assert apply_simple_setup(s)
     simple = cfg("strategies.simple")
     assert (s.pick_by, s.kind, s.bet_style, s.markets) == ("chance", "chain", "multi", ["1x2", "ou25", "btts"])
-    assert (s.mode, s.enabled, s.target_odds, s.starting_bet, s.max_bets_per_day) == ("auto", True, 15, 1, 10)
+    assert (s.mode, s.enabled, s.target_odds, s.starting_bet, s.max_slips_per_flow) == ("auto", True, 15, 1, 10)
     assert s.reinvest_pct == simple["default_reinvest_pct"] and s.max_stake == 500
     assert (s.min_prob, s.max_prob) == (0.0, 1.0)
     s.target_odds = 20
