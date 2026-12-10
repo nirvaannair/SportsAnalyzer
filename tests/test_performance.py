@@ -119,6 +119,16 @@ def test_breakdown_marks_small_groups(settings_override) -> None:
     assert split["family"]["groups"] == 2 and split["family"]["z"] > split["family"]["plain_z"]
 
 
+def test_a_small_group_with_no_spread_is_never_clear(settings_override) -> None:
+    # 4 bets that all lost: no spread, so the range is a single point; too few to call it clear.
+    settings_override({"performance": {"min_group": 20}})
+    frame = pd.DataFrame({"league": ["A"] * 4 + ["B"] * 30, "stake": 1.0, "p": 0.5, "price": 2.0,
+                          "profit": [-1.0] * 4 + [-1.0] * 30})
+    rows = {r["key"]: r for r in perf.breakdown(frame, "league")["rows"]}
+    assert rows["A"]["roi"]["low"] == rows["A"]["roi"]["high"] == -1.0 and not rows["A"]["roi"]["clear"]
+    assert rows["B"]["roi"]["clear"]  # enough bets: a real loss is still shown as one
+
+
 def test_family_z_widens_with_the_number_of_groups() -> None:
     plain = perf.family_z(1)
     assert plain == pytest.approx(1.96)
