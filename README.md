@@ -648,6 +648,12 @@ table in plain words with a live Good / Medium / Needs-work verdict (e.g. "Behin
   automated collection. StatsBomb open data is allowed but covers few of our league-seasons; it can be added later.
 
 ### Forward test, self-correction, automatic data selection and retraining (2026-11-26)
+- **Strategy fields say when a change is saved** (2026-12-11, `NumberField` in
+  `frontend/src/components/StrategyControls.tsx`). A field saves on Enter or when you leave it; until then it is
+  outlined amber with "Not saved", and Escape undoes. A value outside the field's range, or one the server refuses,
+  snaps back to the saved value with the reason under the field, so the field always shows what the next automatic
+  cycle (which reads every strategy fresh from the database) will use. Messages wrap inside the field so the other
+  fields never move under the mouse.
 - **Growth table: one row per daily slip** (2026-12-11). The "If every slip in a chain wins" table on each strategy
   card shows as many rows as that strategy's "Slips per day" (`/api/strategies/growth?steps=`, capped at the same
   `MAX_SLIPS_PER_DAY` the setting allows), in a box about eight rows tall that scrolls under a fixed header. Without a
