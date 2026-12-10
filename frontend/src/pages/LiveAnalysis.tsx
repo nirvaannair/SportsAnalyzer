@@ -134,6 +134,10 @@ function DataStep({ explain }: { explain: LiveExplain | undefined }) {
 
 // --------------------------------------------------------------------------- step 2: strongest reasons
 
+/**
+ * One input's push towards a side, in the fixture's order: home on the left, away on the right (as in "home vs
+ * away" and the model bars below). Colours match the model bars below: home blue, away light grey.
+ */
 function Reason({ input, scale, i, match }: { input: LiveInput; scale: number; i: number; match: LiveMatch }) {
   const lean = input.home - input.away // > 0 favours the home side
   const width = Math.min(50, (Math.abs(lean) / scale) * 50)
@@ -145,9 +149,10 @@ function Reason({ input, scale, i, match }: { input: LiveInput; scale: number; i
         <span className="truncate">{who && <span className="text-zinc-500">{who}: </span>}{input.label}</span>
         <span className="tabular shrink-0 text-zinc-500">{value}</span>
       </div>
-      <div className="relative mt-0.5 h-2 rounded-full bg-zinc-100 dark:bg-zinc-800">
+      <div className="relative mt-0.5 h-2 rounded-full bg-zinc-100 dark:bg-zinc-800"
+           title={`${lean >= 0 ? `favours ${match.home} (home)` : `favours ${match.away} (away)`} by ${Math.abs(lean).toFixed(3)}`}>
         <div className="absolute inset-y-0 left-1/2 w-px bg-zinc-300 dark:bg-zinc-600" />
-        <motion.div className={`absolute inset-y-0 rounded-full ${lean >= 0 ? 'left-1/2 bg-sky-500' : 'right-1/2 bg-zinc-300'}`}
+        <motion.div className={`absolute inset-y-0 rounded-full ${lean >= 0 ? 'right-1/2 bg-sky-500' : 'left-1/2 bg-zinc-300'}`}
           initial={{ width: 0 }} animate={{ width: `${width}%` }} transition={{ delay: i * 0.12 + 0.1, duration: 0.6 }} />
       </div>
     </motion.div>
@@ -158,13 +163,21 @@ function ReasonsStep({ explain, match }: { explain: LiveExplain | undefined; mat
   if (!explain) return <div className="text-xs text-zinc-500">Working out the reasons…</div>
   const top = explain.top_1x2.slice(0, 7)
   const scale = Math.max(...top.map((t) => Math.abs(t.home - t.away)), 1e-6)
+  const forHome = top.filter((t) => t.home - t.away > 0)
+  const push = (list: LiveInput[]) => list.reduce((sum, t) => sum + Math.abs(t.home - t.away), 0)
+  const [home, away] = [push(forHome), push(top.filter((t) => t.home - t.away <= 0))]
+  const share = home + away > 0 ? Math.round((100 * home) / (home + away)) : 50
   return (
     <div className="space-y-2">
       <div className="flex justify-between text-[11px] font-medium">
-        <span className="text-zinc-300">← favours {match.away}</span>
-        <span className="text-sky-600 dark:text-sky-400">favours {match.home} →</span>
+        <span className="text-sky-600 dark:text-sky-400">← favours {match.home} <span className="font-normal text-zinc-500">(home)</span></span>
+        <span className="text-zinc-700 dark:text-zinc-200"><span className="font-normal text-zinc-500">(away)</span> favours {match.away} →</span>
       </div>
       {top.map((t, i) => <Reason key={t.feature} input={t} scale={scale} i={i} match={match} />)}
+      <p className="pt-1 text-[11px] leading-snug text-zinc-500">
+        {forHome.length} of {top.length} reasons favour {match.home} and {top.length - forHome.length} favour {match.away}; by weight {share}% / {100 - share}%.
+        {' '}These are the XGBoost model&apos;s reasons ({explain.variant === 'league' ? 'league-tuned' : 'global'}), shown against an average match, which already includes home advantage.
+      </p>
     </div>
   )
 }

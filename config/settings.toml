@@ -1320,6 +1320,9 @@ ignore = ["match retour", "retour en tete", "de retour en tete", "retour gagnant
 # API collector (Data sources page)
 # ---------------------------------------------------------------------------------------------
 [collector]
+# The automation loop rebuilds API-Football / Bzzoiro team stats that a later write wiped, from the stored answers
+# (backend/collector/stats_repair.py), this often. It only touches matches whose row has none of that provider's stats.
+stats_repair_every_hours = 24
 startup_delay_seconds = 25      # the loop waits this long after the API starts
 error_pause_seconds = 30        # after an unexpected error in a pass
 http_timeout_seconds = 30       # every provider request

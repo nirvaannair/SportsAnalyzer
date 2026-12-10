@@ -317,6 +317,7 @@ async def cycles() -> None:
     refresh_failed_at: datetime | None = None
     refresh_failures = 0
     last_prune: datetime | None = None
+    last_stats_repair: datetime | None = None
     await asyncio.sleep(cfg("automation.startup_delay_seconds"))  # let the server finish starting
     log.info("automation loop started", extra={"context": {"step": "loop"}})
     while True:
@@ -390,6 +391,22 @@ async def cycles() -> None:
             except Exception as exc:  # the scraper must never stop betting automation
                 failed.append("scraper")
                 state["last_cycle"]["scraper"] = f"error: {type(exc).__name__}: {exc}"
+            if last_stats_repair is None or now - last_stats_repair >= timedelta(
+                    hours=cfg("collector.stats_repair_every_hours")):
+                try:  # team stats another write wiped are rebuilt from the stored answers (collector/stats_repair.py)
+                    from backend.collector.stats_repair import restore_wiped_stats
+
+                    async def stats_repair() -> dict[str, Any]:
+                        async with AsyncSessionFactory() as session:
+                            report = await restore_wiped_stats(session)
+                            await session.commit()
+                        return report
+
+                    state["last_cycle"]["stats_repair"] = await step("stats_repair", stats_repair)
+                    last_stats_repair = now
+                except Exception as exc:
+                    failed.append("stats_repair")
+                    state["last_cycle"]["stats_repair"] = f"error: {type(exc).__name__}: {exc}"
             if last_prune is None or now - last_prune >= timedelta(hours=cfg("logs.prune_every_hours")):
                 try:  # retention of the log itself
                     state["last_cycle"]["log_retention"] = await step("log_retention", prune_logs)
