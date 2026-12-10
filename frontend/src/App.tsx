@@ -7,6 +7,7 @@ import type { ComponentType } from 'react'
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { GUIDE_RAIL_ID } from './components/Guide'
+import StopButton from './components/StopButton'
 import { StatusDot } from './components/ui'
 import { api } from './lib/api'
 import ApiFootballData from './pages/ApiFootballData'
@@ -150,6 +151,7 @@ function Sidebar() {
         >
           <Power className="size-3.5" /> {stake.data?.execution_enabled ? 'Stake execution ON' : 'Stake execution off'}
         </NavLink>
+        <StopButton />
       </div>
     </aside>
   )

@@ -35,6 +35,7 @@ from backend.api.routes_settings import router as settings_router
 from backend.api.routes_slips import router as slips_router
 from backend.api.routes_stake import router as stake_router
 from backend.api.routes_strategies import router as strategies_router
+from backend.api.routes_system import router as system_router
 from backend.api.routes_training import router as training_router
 from backend.api.routes_value import router as value_router
 from backend.core.config import ENV_FILE
@@ -119,6 +120,7 @@ app.include_router(live_router)
 app.include_router(patterns_router)
 app.include_router(slips_router)
 app.include_router(logs_router)
+app.include_router(system_router)
 
 
 # Only the dashboard and the Stake helper may drive the API: this computer's host name, no cross-site requests,

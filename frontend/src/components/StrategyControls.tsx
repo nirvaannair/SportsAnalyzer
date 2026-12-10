@@ -31,14 +31,15 @@ function summary(s: StrategyRow, limit: number | null | undefined): string {
   const slip = s.target_odds
     ? `Builds multi slips of ${matches} with total odds of at most ${s.target_odds}: the matches and bets (home/draw/away, over/under 2.5, both teams score) that give the slip the best chance of winning, checked by every model.`
     : `Builds multi slips of the ${s.multi_legs} likeliest picks (no limit on the total odds), checked by every model.`
-  const stake = `New slips ₹${s.starting_bet ?? 1}; when a slip wins, its stake${s.reinvest_pct >= 100 ? ' and all its winnings go' : ` plus ${s.reinvest_pct}% of its winnings goes`} on the next slip. Up to ${s.max_bets_per_day} slips a day.`
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+  const stake = `Each flow starts with a ₹${s.starting_bet ?? 1} slip; when a slip wins, its stake${s.reinvest_pct >= 100 ? ' and all its winnings go' : ` plus ${s.reinvest_pct}% of its winnings goes`} on the next slip of the flow, up to ${plural(s.max_slips_per_flow, 'slip')}; then the flow stops and keeps the winnings. A loss ends the flow. Up to ${plural(s.max_flows_per_day, 'new flow')} a day.`
   const money = s.mode === 'paper' ? 'Pretend money only.'
     : `Real money${s.mode === 'auto' ? ', sent automatically' : ', each slip waits for your click'}${limit != null ? `; never more than ₹${limit} a slip (your .env limit)` : ''}.`
   return `${slip} ${stake} ${money}`
 }
 
 // A preview made with any of these different from now is out of date and is hidden.
-const STALE_KEYS: (keyof StrategyRow)[] = ['mode', 'target_odds', 'multi_legs', 'starting_bet', 'max_bets_per_day', 'pick_by', 'kind']
+const STALE_KEYS: (keyof StrategyRow)[] = ['mode', 'target_odds', 'multi_legs', 'starting_bet', 'max_slips_per_flow', 'max_flows_per_day', 'pick_by', 'kind']
 
 const pctText = (v: number) => `${(v * 100).toFixed(1)}%`
 
@@ -87,12 +88,13 @@ function Preview({ data, onOpen }: { data: SlipPreview; onOpen: (matchId: number
   )
 }
 
-/** Everything you set: the number of matches and the total odds at most, stake per slip and slips per day. The system
- *  does the rest: every model checks every match, the likeliest slip of that many matches at or under the odds is
- *  bet, and each win rolls onto the next slip. */
+/** Everything you set: the number of matches and the total odds at most, stake per slip, slips per flow and flows per
+ *  day. The system does the rest: every model checks every match, the likeliest slip of that many matches at or under
+ *  the odds is bet, and each win rolls onto the next slip of its flow until the flow has made its slips. */
 function SimpleSetup({ s, onSave }: { s: StrategyRow; onSave: (body: Partial<StrategyRow>) => Promise<unknown> }) {
   const maxLegs = setting<number>('strategies.simple.max_legs')
   const minLegs = setting<number>('strategies.simple.min_legs')
+  const flows = setting<{ max_slips_per_flow: number; max_flows_per_day: number }>('strategies.flows')
   const perMatch = s.target_odds && s.multi_legs ? Math.pow(s.target_odds, 1 / s.multi_legs) : null
   return (
     <div className="mt-3 flex flex-wrap items-start gap-4 rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-3">
@@ -106,10 +108,14 @@ function SimpleSetup({ s, onSave }: { s: StrategyRow; onSave: (body: Partial<Str
         <div className="pt-7 text-xs text-zinc-500 dark:text-zinc-400">at most ≈ {perMatch.toFixed(2)} odds a match on average</div>
       )}
       <NumberField label="Stake per slip" value={s.starting_bet ?? 1} step={1} suffix="₹"
-        hint="What each new slip bets. When a slip wins, its winnings go on the next slip. Real bets are also capped by your Stake wallet (and a per-bet limit, if you set one in .env)."
+        hint="What the first slip of each flow bets. When a slip wins, its winnings go on the next slip of the flow. Real bets are also capped by your Stake wallet (and a per-bet limit, if you set one in .env)."
         onSave={(v) => onSave({ starting_bet: v })} />
-      <NumberField label="Slips per day" value={s.max_bets_per_day} step={1} min={1} hint="At most this many slips a day; each uses different matches. A new one can be made every 15 minutes."
-        onSave={(v) => onSave({ max_bets_per_day: v })} />
+      <NumberField label="Slips per flow" value={s.max_slips_per_flow} step={1} min={1} max={flows.max_slips_per_flow}
+        hint="How many times a flow rolls its winnings on. Each win goes on the next slip; after this many slips the flow stops and keeps everything it won. A loss ends the flow early. 1 = no rolling on: every slip stands alone."
+        onSave={(v) => onSave({ max_slips_per_flow: v })} />
+      <NumberField label="Flows per day" value={s.max_flows_per_day} step={1} min={1} max={flows.max_flows_per_day}
+        hint="How many separate flows may start a day, each with a new slip at the stake per slip and its own matches. A win rolling on never counts as a new flow. Fewer flows = less money out at once."
+        onSave={(v) => onSave({ max_flows_per_day: v })} />
       <NumberField label="Pause after a drop of" value={s.drawdown_stop_pct} step={5} suffix="%" min={1} max={100}
         hint={`The strategy pauses when its ${s.mode === 'paper' ? 'paper' : 'real-money'} pot falls this far below its highest point (real money and paper keep separate pots). 100 = only when the whole pot is gone. Resume starts the count again from the pot at that moment.`}
         onSave={(v) => onSave({ drawdown_stop_pct: v })} />
@@ -117,7 +123,7 @@ function SimpleSetup({ s, onSave }: { s: StrategyRow; onSave: (body: Partial<Str
   )
 }
 
-/** Testing tracker: money in and out, slips by result, and the compounding chains. */
+/** Testing tracker: money in and out, slips by result, and the flows (compounding chains). */
 function Tracker({ s }: { s: StrategyRow }) {
   const t = s.tracker
   if (!t) return null
@@ -127,13 +133,15 @@ function Tracker({ s }: { s: StrategyRow }) {
     ['Returned', rupees(t.returned), 'from winning slips'],
     ['Profit', `${t.profit >= 0 ? '+' : ''}${rupees(t.profit)}`, 'finished slips'],
     ['In play', rupees(t.in_play), `pays ${rupees(t.in_play_returns)} if all win`],
-    ['Longest chain', t.longest_chain ? `${t.longest_chain} slip${t.longest_chain > 1 ? 's' : ''}` : '—',
+    ['Flows today', `${t.flows_today} of ${s.max_flows_per_day}`,
+      t.flows_banked ? `${t.flows_banked} flow${t.flows_banked > 1 ? 's' : ''} won all ${s.max_slips_per_flow} slips and banked` : `each up to ${s.max_slips_per_flow} slip${s.max_slips_per_flow > 1 ? 's' : ''}`],
+    ['Longest flow', t.longest_chain ? `${t.longest_chain} slip${t.longest_chain > 1 ? 's' : ''}` : '—',
       t.waiting_to_roll ? `${t.waiting_to_roll} win(s) waiting to roll on` : 'wins in a row, compounding'],
   ]
   const tone: Record<string, string> = { won: 'text-emerald-600 dark:text-emerald-400', lost: 'text-rose-600', open: 'text-amber-600' }
   return (
     <div className="mt-3">
-      <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
+      <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
         {tiles.map(([k, v, hint]) => (
           <div key={k}>
             <dt className="text-xs text-zinc-500 dark:text-zinc-400">{k}</dt>
@@ -146,7 +154,7 @@ function Tracker({ s }: { s: StrategyRow }) {
         <div className="mt-2 flex flex-wrap gap-2 text-xs">
           {t.recent.map((r) => (
             <span key={r.id} title={new Date(r.at).toLocaleString()} className="rounded-md border border-zinc-200 px-2 py-0.5 dark:border-zinc-800">
-              #{r.id} · ₹{r.stake} @ {r.price.toFixed(2)}{r.step > 1 ? ` · step ${r.step}` : ''} · <span className={tone[r.status] ?? ''}>{r.status}</span>
+              #{r.id} · ₹{r.stake} @ {r.price.toFixed(2)}{r.step > 1 ? ` · slip ${r.step} of its flow` : ''} · <span className={tone[r.status] ?? ''}>{r.status}</span>
             </span>
           ))}
         </div>
@@ -216,7 +224,7 @@ function StrategyRowView({ s, limit }: { s: StrategyRow; limit: number | null | 
       </div>
       {showGrowth && (
         <GrowthCalculator name={s.name} startingBet={s.starting_bet ?? 1} odds={s.target_odds || 5} reinvestPct={s.reinvest_pct}
-          slipsPerDay={s.max_bets_per_day}
+          slipsPerFlow={s.max_slips_per_flow}
           onApply={(v) => update.mutate(v)} />
       )}
       {preview.data && (STALE_KEYS.some((k) => JSON.stringify(preview.data.strategy[k]) !== JSON.stringify(s[k]))

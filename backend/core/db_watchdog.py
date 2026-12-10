@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from backend.core import shutdown
 from backend.core.config import PROJECT_ROOT
 from backend.core.settings import cfg
 
@@ -95,7 +96,7 @@ async def watch() -> None:
     down_since: float | None = None
     while True:
         await asyncio.sleep(cfg("database_watchdog.check_seconds"))
-        if not cfg("database_watchdog.enabled"):
+        if not cfg("database_watchdog.enabled") or shutdown.stopping():  # Stop everything: Docker stays stopped
             continue
         if await database_answers():
             if down_since is not None:
