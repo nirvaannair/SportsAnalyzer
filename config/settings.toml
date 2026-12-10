@@ -35,6 +35,7 @@ data_sources = [
   { name = "football_data_org", label = "football-data.org", key_env = "FOOTBALL_DATA_API_KEY" },
   { name = "openligadb", label = "OpenLigaDB", key_env = "" },
   { name = "clubelo", label = "ClubElo", key_env = "" },
+  { name = "bzzoiro", label = "Bzzoiro Sports Data", key_env = "BZZOIRO_API_KEY" },
   { name = "thesportsdb", label = "TheSportsDB", key_env = "THESPORTSDB_API_KEY" },
   { name = "odds_api", label = "The Odds API", key_env = "THE_ODDS_API_KEY" },
   { name = "stake", label = "Stake", key_env = "" },
@@ -50,6 +51,7 @@ country = "England"
 tier = 1
 fdcuk = "E0"
 api_football = 39
+bzzoiro = 1                     # Bzzoiro Sports Data league id (match stats)
 espn = "eng.1"
 thesportsdb = 4328
 football_data_org = "PL"
@@ -65,6 +67,7 @@ country = "England"
 tier = 2
 fdcuk = "E1"
 api_football = 40
+bzzoiro = 12                     # Bzzoiro Sports Data league id (match stats)
 espn = "eng.2"
 thesportsdb = 4329
 football_data_org = "ELC"
@@ -80,6 +83,7 @@ country = "Spain"
 tier = 1
 fdcuk = "SP1"
 api_football = 140
+bzzoiro = 3                     # Bzzoiro Sports Data league id (match stats)
 espn = "esp.1"
 thesportsdb = 4335
 football_data_org = "PD"
@@ -95,6 +99,7 @@ country = "Spain"
 tier = 2
 fdcuk = "SP2"
 api_football = 141
+bzzoiro = 38                     # Bzzoiro Sports Data league id (match stats)
 espn = "esp.2"
 thesportsdb = 4400
 football_data_org = ""
@@ -110,6 +115,7 @@ country = "Italy"
 tier = 1
 fdcuk = "I1"
 api_football = 135
+bzzoiro = 4                     # Bzzoiro Sports Data league id (match stats)
 espn = "ita.1"
 thesportsdb = 4332
 football_data_org = "SA"
@@ -125,6 +131,7 @@ country = "Italy"
 tier = 2
 fdcuk = "I2"
 api_football = 136
+bzzoiro = 100                     # Bzzoiro Sports Data league id (match stats)
 espn = "ita.2"
 thesportsdb = 4394
 football_data_org = ""
@@ -140,6 +147,7 @@ country = "Germany"
 tier = 1
 fdcuk = "D1"
 api_football = 78
+bzzoiro = 5                     # Bzzoiro Sports Data league id (match stats)
 espn = "ger.1"
 thesportsdb = 4331
 football_data_org = "BL1"
@@ -155,6 +163,7 @@ country = "Germany"
 tier = 2
 fdcuk = "D2"
 api_football = 79
+bzzoiro = 94                     # Bzzoiro Sports Data league id (match stats)
 espn = "ger.2"
 thesportsdb = 4399
 football_data_org = ""
@@ -171,6 +180,7 @@ country = "France"
 tier = 1
 fdcuk = "F1"
 api_football = 61
+bzzoiro = 6                     # Bzzoiro Sports Data league id (match stats)
 espn = "fra.1"
 thesportsdb = 4334
 football_data_org = "FL1"
@@ -186,6 +196,7 @@ country = "France"
 tier = 2
 fdcuk = "F2"
 api_football = 62
+bzzoiro = 89                     # Bzzoiro Sports Data league id (match stats)
 espn = "fra.2"
 thesportsdb = 4401
 football_data_org = ""
@@ -1503,6 +1514,36 @@ min_interval_seconds = 5.0
 default_daily_budget = 400
 collects = "Elo ratings of every club in our countries (two divisions), with the full history of each, for a cross-league strength input. The model input stays off until ClubElo's method is checked to be odds-free."
 
+[collector.providers.bzzoiro]
+label = "Bzzoiro Sports Data"
+base_url = "https://sports.bzzoiro.com"
+plan = "Free: 7,500 requests/day per account, no card (sports.bzzoiro.com)"
+key_env = "BZZOIRO_API_KEY"
+key_header = "Authorization"
+key_prefix = "Token "           # the header value is "Token <key>"
+signup_url = "https://sports.bzzoiro.com"
+plan_daily_limit = 7500
+quota_headroom = 300            # left for anyone else using the same key that day
+# Requests left today: the RateLimit header ("football";r=7213;t=52800), the number after r=.
+remaining_header = "RateLimit"
+remaining_pattern = 'r=(\d+)'
+remaining_is_daily = true
+quota_codes = ["taster_exhausted"]  # a 429 with this code: the day's free allowance is used up (else a short wait)
+plan_per_minute = 600            # their per-IP limit: 10 requests a second
+min_interval_seconds = 2.0      # far under that
+default_daily_budget = 7000
+enabled_by_default = true       # starts by itself once BZZOIRO_API_KEY is in .env (fully automatic app)
+first_season = 2015             # our match history starts in 2015/16; older seasons could never be linked
+season_priority_step = 100      # newest season first, then one season older at a time
+seasons = { kind = "seasons", label = "Seasons of", priority = 10 }
+events = { kind = "events", label = "Finished matches", priority = 20, page_size = 50 }  # big pages are slow there (a 100-match page timed out)
+http_timeout_seconds = 90       # their answers sometimes take a minute
+stats = { kind = "match_stats", label = "Match stats", priority = 40 }
+stats_after_days = 1            # a match's stats are fetched once it has been over this long (late corrections settle)
+xg_stats = ["xg", "expected_goals", "expected_goals_on_target", "goals_prevented"]  # dropped when Bzzoiro estimated any xG
+refresh_days = { seasons = 7, current_events = 0.25 }
+collects = "Team match stats (shots, shots inside the box, big chances, possession, passes, measured xG) for our ten leagues from 2015/16 on, so the match-stats inputs keep going after API-Football Pro ends. Raw data only: never its odds, predictions, ratings or predicted lineups."
+
 [collector.providers.thesportsdb]
 label = "TheSportsDB"
 base_url = "https://www.thesportsdb.com/api/v1/json"
@@ -1692,6 +1733,16 @@ default = false
 label = "xG form"
 about = "Recent expected goals (xG) for and against, and goals minus xG scored and conceded (finishing and goalkeeping), from API-Football (xG since 2022/23)."
 
+[training.feature_groups.bz_stats]
+default = false
+label = "Match stats form (Bzzoiro)"
+about = "Recent shots inside the box, all shots, shots on target, big chances, possession, pass accuracy and final-third entries, for and against, from Bzzoiro's free match stats (every league since 2015/16; keeps going after API-Football Pro ends)."
+
+[training.feature_groups.bz_xg]
+default = false
+label = "xG form (Bzzoiro)"
+about = "Recent measured expected goals (xG) for and against, and goals minus xG scored and conceded, from Bzzoiro (top divisions since 2021/22, second divisions later; its own estimates are never used)."
+
 [training.feature_groups.af_absences]
 default = false
 label = "Missing key players"
@@ -1851,6 +1902,11 @@ af_stats = { halflife_matches = 6, max_age_days = 120, max_missed_matches = 2, s
 # xG form (af_xg group; API-Football has xG from 2022/23): xG for and against, goals minus xG scored and
 # conceded, weighted the same way over the team's earlier matches with xG.
 af_xg = { halflife_matches = 6, max_age_days = 120, max_missed_matches = 2 }
+# The same two kinds of form from Bzzoiro's match stats (bz_stats / bz_xg groups; backend/collector/bzzoiro.py): every
+# league from 2015/16 (fewer stats before 2017), measured xG from 2021/22 in the top divisions and later below.
+# Kept apart from API-Football's figures (counted their own way). Names: column part = stat key in team_match_stats.
+bz_stats = { halflife_matches = 6, max_age_days = 120, max_missed_matches = 2, stats = { box_shots = "bz_shots_inside_box", shots = "bz_total_shots", on_target = "bz_shots_on_target", big_chances = "bz_big_chances", possession = "bz_ball_possession", pass_acc = "bz_pass_accuracy_pct", final_third = "bz_final_third_entries" } }
+bz_xg = { halflife_matches = 6, max_age_days = 120, max_missed_matches = 2 }
 # Absences (af_absences group): regulars (as in af_players) on API-Football's injury list for the fixture,
 # ruled out (af_players.missing_types) or doubtful (doubtful_types).
 af_absences = { doubtful_types = ["Questionable"] }

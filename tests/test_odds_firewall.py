@@ -131,7 +131,8 @@ def test_raw_provider_answers_read_by_models_are_allow_listed() -> None:
 
 
 def test_stat_names_used_as_inputs_are_not_odds() -> None:
-    for name in (*cfg("features.af_stats.stats"), *cfg("features.team_stats")):
+    for name in (*cfg("features.af_stats.stats"), *cfg("features.af_stats.stats").values(), *cfg("features.team_stats"),
+                 *cfg("features.bz_stats.stats"), *cfg("features.bz_stats.stats").values()):
         assert not ODDS_WORDS.search(str(name)), name
 
 

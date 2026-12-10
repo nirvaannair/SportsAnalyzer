@@ -100,6 +100,7 @@ _KINDS: tuple[tuple[str, str], ...] = (
     (r"^(rest_days|played_|season_progress|month)", "Schedule"), (r"^(tier|league_code)", "League"),
     (r"^(promoted|relegated|league_goals_season)", "Season context"),
     (r"^sq_", "Squad strength"), (r"^sqc_", "Squad changes"), (r"^tq_", "Last season's quality"),
+    (r"^bzs_", "Match stats (Bzzoiro)"), (r"^bzx_", "xG (Bzzoiro)"),
     (r".", "Recent form"),
 )
 
@@ -126,6 +127,11 @@ def describe(feature: str) -> dict[str, Any]:
         elif m := re.fullmatch(r"ts_(\w+)_(for|against)", base):
             name = m.group(1).replace("af_expected_goals", "xG")
             label = f"{name} ({'own' if m.group(2) == 'for' else 'allowed'}, recent)"
+        elif m := re.fullmatch(r"(?:afs|bzs)_(\w+)_(for|against)", base):
+            label = f"{m.group(1).replace('_', ' ')} ({'own' if m.group(2) == 'for' else 'allowed'}, recent)"
+        elif m := re.fullmatch(r"(?:afx|bzx)_(\w+)", base):
+            label = {"xg_for": "xG, recent", "xg_against": "xG allowed, recent", "finish": "goals minus xG, recent",
+                     "keep": "goals allowed minus xG allowed, recent"}.get(m.group(1), m.group(1))
         elif m := re.fullmatch(r"injured_(\w+)", base):
             label = f"players {m.group(1)} (injury list)"
         else:
@@ -202,6 +208,8 @@ async def _count_sources(session) -> list[dict[str, Any]]:
         {"key": "squads", "label": "Squads, transfers & last season", "source": "API-Football (Pro)",
          "count": player_seasons, "unit": f"player-seasons ({transfer_lists} club transfer lists)",
          "feeds": "squad strength on the match day, squad changes, last season's table and xG"},
+        {"key": "bzzoiro", "label": "Match stats (free)", "source": "Bzzoiro Sports Data", "count": raw.get("bzzoiro", 0),
+         "unit": "API responses", "feeds": "shots, big chances, possession and measured xG as recent form (after API-Football Pro ends too)"},
         {"key": "clubelo", "label": "ClubElo ratings", "source": "ClubElo", "count": raw.get("clubelo", 0),
          "unit": "API responses", "feeds": "cross-league club strength (off until its method is checked)"},
         {"key": "europe", "label": "Champions League & squads", "source": "football-data.org",

@@ -69,8 +69,9 @@ class Provider:
         return self.key_env is None or bool((self.key() or "").strip())
 
     def headers(self) -> dict[str, str]:
+        """The key header (with the provider's key_prefix, e.g. Bzzoiro's "Token "): sent, never stored."""
         if self.key_header and self.key():
-            return {self.key_header: self.key() or ""}
+            return {self.key_header: f"{self.settings.get('key_prefix') or ''}{(self.key() or '').strip()}"}
         return {}
 
 
@@ -201,6 +202,17 @@ _PLANNERS: dict[str, Callable[[], list[TaskSpec]]] = {
     "clubelo": _clubelo_tasks,
     "odds_api": _odds_api_tasks,
 }
+def _bzzoiro_tasks() -> list[TaskSpec]:
+    """Each league's seasons (refreshed weekly). Pages of finished matches, then each match's stats, are queued from
+    the answers (backend/collector/bzzoiro.py)."""
+    from backend.collector import bzzoiro
+
+    seasons = bzzoiro.settings()["seasons"]
+    return [TaskSpec(seasons["kind"], bzzoiro.seasons_endpoint(league_id), {}, f"{seasons['label']} {lg['name']}",
+                     seasons["priority"]) for league_id, lg in bzzoiro.leagues().items()]
+
+
+_PLANNERS["bzzoiro"] = _bzzoiro_tasks
 # Only providers that are configured in settings are used.
 PROVIDERS: dict[str, Provider] = {name: Provider(name, planner) for name, planner in _PLANNERS.items()
                                   if name in cfg("collector.providers")}
