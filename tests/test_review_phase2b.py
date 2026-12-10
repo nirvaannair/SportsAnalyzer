@@ -198,6 +198,7 @@ async def test_only_the_pinned_mutation_is_the_bet_request(db_session) -> None:
 
 async def test_a_cashout_ends_its_chain(db_session) -> None:
     s = await _setup(db_session)
+    s["strategy"].mode = "auto"  # real slips roll on only while the strategy bets real money
     cashed = _slip(s, None, status="won", profit=20.0, stake_result="cashout", settled_at=datetime.now(UTC))
     db_session.add(cashed)
     await db_session.flush()
@@ -209,6 +210,7 @@ async def test_a_cashout_ends_its_chain(db_session) -> None:
 
 async def test_a_won_slip_rolls_on_by_our_result_when_stakes_never_comes(db_session) -> None:
     s = await _setup(db_session)
+    s["strategy"].mode = "auto"  # real slips roll on only while the strategy bets real money
     days = cfg("strategies.real.stake_result_fallback_days")
     slip = _slip(s, None, status="won", profit=2.0, settled_at=datetime.now(UTC) - timedelta(days=days - 1))
     db_session.add(slip)

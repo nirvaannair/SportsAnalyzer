@@ -502,8 +502,11 @@ should read that file, take the next phase marked "To do" (Part A before Part B)
   `chrome.storage` until the app has it. The Logs health strip lists unknown orders.
 - **R6:** order status changes lock the row or are conditional, so a cancel, an expiry and the helper can't
   overwrite each other. **R7:** switching a strategy off cancels its queued real orders; each order is re-checked
-  (strategy on, approval threshold) right before it goes out. A mode change cancels nothing (slips follow through in
-  their own mode, owner's rule of 2026-12-05).
+  (strategy on, approval threshold) right before it goes out. A chain keeps its own mode when the strategy moves
+  between Approve and Auto, or from Paper to real money (owner's rule of 2026-12-05). **Paper stops real money**
+  (owner's call 2026-12-11): putting a strategy in Paper cancels its queued real orders like switching off does,
+  rejects any still queued at send time, and a real slip's winnings wait instead of rolling on; they roll on, still
+  real, if the strategy goes back to Approve or Auto.
 - **R8:** helper **v0.1.9** really updates itself. **Owner, once:** reload the extension in `chrome://extensions`
   (v0.1.8 can't do it by itself); later versions load on their own.
 - Tests: `tests/test_review_phase2a.py`.

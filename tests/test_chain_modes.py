@@ -1,5 +1,7 @@
 """A compounding chain keeps the mode its slips were made in: a real (Stake) slip's winnings roll on with real
-money and a paper slip's with pretend money, whatever the strategy's mode was switched to since."""
+money and a paper slip's with pretend money. Except: in Paper mode a real slip's winnings wait, because Paper stops
+real money as switching off does (owner's call 2026-12-11); they roll on, still real, once the strategy is put back
+in Approve or Auto."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -34,8 +36,21 @@ def _slip(s: dict, mode: str, status: str, match: str = "match", **extra) -> Str
                        settled_at=datetime.now(UTC) if status != "open" else None, **extra)
 
 
-async def test_real_win_rolls_on_as_real_after_the_strategy_went_paper(db_session) -> None:
+async def test_a_real_win_waits_while_the_strategy_is_in_paper(db_session) -> None:
     s = await _setup(db_session, "paper")  # the owner switched the strategy to paper after the slip was placed
+    slip = _slip(s, "auto", "won", profit=9.06, stake_result="won", stake_payout=10.06)
+    db_session.add(slip)
+    await db_session.flush()
+    assert await chain_waiting(db_session, s["strategy"]) is None  # nothing real is made in Paper
+    assert await chain_awaiting_stake(db_session, s["strategy"]) is None
+    assert slip_mode(s["strategy"], None) == "paper"  # new chains are pretend
+    s["strategy"].mode = "auto"  # back to real money: the waiting win rolls on, real
+    funded = await chain_waiting(db_session, s["strategy"])
+    assert funded.id == slip.id and slip_mode(s["strategy"], funded) == "auto"
+
+
+async def test_a_real_win_rolls_on_once_stake_reports_it(db_session) -> None:
+    s = await _setup(db_session, "approve")  # the owner switched Auto to Approve after the slip was placed
     slip = _slip(s, "auto", "won", profit=9.06)  # won by the final scores; Stake hasn't reported yet
     db_session.add(slip)
     await db_session.flush()
@@ -51,7 +66,7 @@ async def test_real_win_rolls_on_as_real_after_the_strategy_went_paper(db_sessio
     db_session.add(_slip(s, "auto", "open", "later", chain_from=slip.id))
     await db_session.flush()
     assert await chain_waiting(db_session, s["strategy"]) is None
-    assert slip_mode(s["strategy"], None) == "paper"
+    assert slip_mode(s["strategy"], None) == "approve"
 
 
 async def test_paper_win_stays_paper_after_the_strategy_went_real(db_session) -> None:
@@ -64,7 +79,7 @@ async def test_paper_win_stays_paper_after_the_strategy_went_real(db_session) ->
 
 
 async def test_a_voided_next_slip_leaves_the_win_waiting(db_session) -> None:
-    s = await _setup(db_session, "paper")
+    s = await _setup(db_session, "auto")
     slip = _slip(s, "approve", "won", profit=9.06, stake_result="won")
     db_session.add(slip)
     await db_session.flush()
@@ -75,8 +90,9 @@ async def test_a_voided_next_slip_leaves_the_win_waiting(db_session) -> None:
 
 
 def test_bet_slips_page_says_the_slip_keeps_its_own_mode() -> None:
-    s = Strategy(name="x", mode="paper", enabled=True, archived=False)
+    s = Strategy(name="x", mode="approve", enabled=True, archived=False)
     text = _what_happens(s, True, "auto", 23)
     assert text.startswith("rolls on the winnings of slip #23") and "auto: real money" in text
-    assert _what_happens(s, True, "paper", None).startswith("paper")
+    assert _what_happens(s, True, "paper", 7).startswith("rolls on the winnings of slip #7")
+    s.mode = "paper"
     assert _what_happens(s, True).startswith("paper")
