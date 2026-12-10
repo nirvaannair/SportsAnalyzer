@@ -268,6 +268,10 @@ def breakdown(frame: pd.DataFrame, by: str) -> dict[str, Any]:
     min_n = int(cfg("performance.min_group"))
     for row in rows:
         row["enough"] = row["n"] >= min_n
+        if not row["enough"] and row.get("roi"):
+            # Too few to read: 4 bets that all lost have no spread, so their range shrinks to a point and would
+            # look certain. Such a row is shown (dimmed) but never called clear.
+            row["roi"]["clear"] = False
     return {"rows": sorted(rows, key=lambda r: -r["n"]), "family": together}
 
 
@@ -423,9 +427,12 @@ async def report(session: AsyncSession) -> dict[str, Any]:
         for league, part in mine.groupby("league"):
             ids = part["match_id"]
             gap = compare(losses["1x2"].reindex(ids), market["1x2"].reindex(ids), out["leagues_family"]["z"])
+            enough = len(part) >= int(cfg("performance.min_group"))
+            if not enough:
+                gap["clear"] = False  # too few matches to read (see breakdown)
             out["leagues"].append({"league": league, "matches": int(len(part)),
                                    "logloss": _round(float(losses["1x2"].reindex(ids).mean())), "vs_market": gap,
-                                   "enough": len(part) >= int(cfg("performance.min_group"))})
+                                   "enough": enough})
         out["leagues"].sort(key=lambda r: -r["matches"])
 
     # The strategies' slips, in paper and real money, and the legs' closing-line value.
