@@ -90,29 +90,29 @@ function Preview({ data, onOpen }: { data: SlipPreview; onOpen: (matchId: number
 /** Everything you set: the number of matches and the total odds at most, stake per slip and slips per day. The system
  *  does the rest: every model checks every match, the likeliest slip of that many matches at or under the odds is
  *  bet, and each win rolls onto the next slip. */
-function SimpleSetup({ s, onSave }: { s: StrategyRow; onSave: (body: Partial<StrategyRow>) => void }) {
+function SimpleSetup({ s, onSave }: { s: StrategyRow; onSave: (body: Partial<StrategyRow>) => Promise<unknown> }) {
   const maxLegs = setting<number>('strategies.simple.max_legs')
   const minLegs = setting<number>('strategies.simple.min_legs')
   const perMatch = s.target_odds && s.multi_legs ? Math.pow(s.target_odds, 1 / s.multi_legs) : null
   return (
-    <div className="mt-3 flex flex-wrap items-end gap-4 rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-3">
-      <NumberField label="Matches per slip" value={s.multi_legs ?? minLegs} step={1}
+    <div className="mt-3 flex flex-wrap items-start gap-4 rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-3">
+      <NumberField label="Matches per slip" value={s.multi_legs ?? minLegs} step={1} min={minLegs} max={maxLegs}
         hint={`${minLegs} to ${maxLegs} matches on every slip, one bet per match (home/draw/away, over/under 2.5 or both teams score: whichever the models rate likeliest).`}
         onSave={(v) => onSave({ multi_legs: v })} />
       <NumberField label="Total odds at max" value={s.target_odds ?? 0} step={0.5} suffix="×"
         hint="All the matches' odds multiplied together. The slip with the best chance of winning whose total odds are at or under this is picked. 0 = no limit: just the likeliest picks."
         onSave={(v) => onSave({ target_odds: v })} />
       {perMatch !== null && (
-        <div className="pb-1 text-xs text-zinc-500 dark:text-zinc-400">at most ≈ {perMatch.toFixed(2)} odds a match on average</div>
+        <div className="pt-7 text-xs text-zinc-500 dark:text-zinc-400">at most ≈ {perMatch.toFixed(2)} odds a match on average</div>
       )}
       <NumberField label="Stake per slip" value={s.starting_bet ?? 1} step={1} suffix="₹"
         hint="What each new slip bets. When a slip wins, its winnings go on the next slip. Real bets are also capped by your Stake wallet (and a per-bet limit, if you set one in .env)."
         onSave={(v) => onSave({ starting_bet: v })} />
-      <NumberField label="Slips per day" value={s.max_bets_per_day} step={1} hint="At most this many slips a day; each uses different matches. A new one can be made every 15 minutes."
+      <NumberField label="Slips per day" value={s.max_bets_per_day} step={1} min={1} hint="At most this many slips a day; each uses different matches. A new one can be made every 15 minutes."
         onSave={(v) => onSave({ max_bets_per_day: v })} />
-      <NumberField label="Pause after a drop of" value={s.drawdown_stop_pct} step={5} suffix="%"
+      <NumberField label="Pause after a drop of" value={s.drawdown_stop_pct} step={5} suffix="%" min={1} max={100}
         hint={`The strategy pauses when its ${s.mode === 'paper' ? 'paper' : 'real-money'} pot falls this far below its highest point (real money and paper keep separate pots). 100 = only when the whole pot is gone. Resume starts the count again from the pot at that moment.`}
-        onSave={(v) => { if (v > 0 && v <= 100) onSave({ drawdown_stop_pct: v }) }} />
+        onSave={(v) => onSave({ drawdown_stop_pct: v })} />
     </div>
   )
 }
@@ -164,6 +164,11 @@ function StrategyRowView({ s, limit }: { s: StrategyRow; limit: number | null | 
     mutationFn: (body: Parameters<typeof api.updateStrategy>[1]) => api.updateStrategy(s.id, body),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['strategies'] }),
   })
+  // The setup fields save through their own mutation and show a refusal under the field itself (NumberField).
+  const save = useMutation({
+    mutationFn: (body: Parameters<typeof api.updateStrategy>[1]) => api.updateStrategy(s.id, body),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['strategies'] }),
+  })
   const setMode = (mode: StrategyRow['mode']) => {
     if (mode !== 'paper' && mode !== s.mode) {
       const ok = window.confirm(
@@ -196,7 +201,7 @@ function StrategyRowView({ s, limit }: { s: StrategyRow; limit: number | null | 
         </div>
       </div>
 
-      <SimpleSetup s={s} onSave={(body) => update.mutate(body)} />
+      <SimpleSetup s={s} onSave={(body) => save.mutateAsync(body)} />
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button onClick={() => preview.mutate()} disabled={preview.isPending}
           className="flex items-center gap-1 rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-800 dark:hover:bg-zinc-800">
@@ -244,19 +249,64 @@ function Label({ text, hint }: { text: string; hint?: string }) {
   )
 }
 
-function NumberField({ label, value, step, onSave, suffix, hint }: {
-  label: string; value: number; step: number; onSave: (v: number) => void; suffix?: string; hint?: string
+/** A number that saves when you press Enter or leave the field. Until then it is outlined (not saved yet); Escape
+ *  puts the saved value back. A value outside min-max, or one the server refuses, snaps back to the saved value with
+ *  the reason under the field, so what the field shows is always what the strategy uses. */
+function NumberField({ label, value, step, onSave, suffix, hint, min, max }: {
+  label: string; value: number; step: number; onSave: (v: number) => Promise<unknown>; suffix?: string; hint?: string
+  min?: number; max?: number
 }) {
-  const [local, setLocal] = useResettable(String(value))
+  const [local, setLocal] = useResettable(String(value), value)
+  const [error, setError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const unsaved = !saving && local !== String(value)
+
+  const commit = async () => {
+    const v = Number(local)
+    if (local === String(value)) return
+    const reason = local.trim() === '' || Number.isNaN(v) ? 'Enter a number'
+      : min !== undefined && v < min ? `At least ${min}` : max !== undefined && v > max ? `At most ${max}` : null
+    if (!reason && v === value) {  // "5.0" for 5: nothing to save
+      setLocal(String(value))
+      return
+    }
+    if (reason) {
+      setLocal(String(value))
+      setError(`${reason}; kept ${value}.`)
+      return
+    }
+    setSaving(true)
+    try {
+      await onSave(v)
+      setError(null)
+    } catch (e) {
+      setLocal(String(value))
+      setError(`${(e as Error).message}; kept ${value}.`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
   return (
     <label className="block">
       <Label text={label} hint={hint} />
       <div className="flex items-center gap-1">
-        <input type="number" step={step} value={local} onChange={(e) => setLocal(e.target.value)}
-          onBlur={() => { const v = Number(local); if (!Number.isNaN(v) && v !== value) onSave(v) }}
-          className="tabular w-20 rounded-md border border-zinc-200 bg-transparent px-2 py-1 text-sm dark:border-zinc-800" />
+        <input type="number" step={step} min={min} max={max} value={local} disabled={saving}
+          aria-invalid={error ? true : undefined}
+          title={unsaved ? 'Not saved yet: press Enter or click elsewhere to save, Escape to undo' : undefined}
+          onChange={(e) => { setLocal(e.target.value); setError(null) }}
+          onBlur={() => { void commit() }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') e.currentTarget.blur()
+            if (e.key === 'Escape') { setLocal(String(value)); setError(null) }
+          }}
+          className={`tabular w-20 rounded-md border bg-transparent px-2 py-1 text-sm disabled:opacity-60 ${unsaved
+            ? 'border-amber-400 ring-1 ring-amber-400/40' : error ? 'border-rose-500' : 'border-zinc-200 dark:border-zinc-800'}`} />
         {suffix && <span className="text-xs text-zinc-500">{suffix}</span>}
       </div>
+      {/* w-0 min-w-full: the note wraps inside the field's width, so it never widens the field and moves the others */}
+      {unsaved && <span className="mt-1 block w-0 min-w-full text-[11px] leading-snug text-amber-500">Not saved · Enter to save</span>}
+      {error && <span role="alert" className="mt-1 block w-0 min-w-full text-[11px] leading-snug text-rose-500">{error}</span>}
     </label>
   )
 }
