@@ -12,7 +12,7 @@ def test_sources_cover_every_league_and_language_without_relying_on_espn() -> No
     assert names[0] == "espn" and len(names) == len(set(names))
     assert {s["language"] for s in sources} >= {"en", "es", "it", "de", "fr"}
     leagues = {s["league"] for s in sources if s.get("league")}
-    assert leagues == {lg["code"] for lg in cfg("leagues")}  # a dedicated feed for each of the 10 leagues
+    assert leagues == {lg["code"] for lg in cfg("leagues")}  # a dedicated feed for every league
     for s in sources:
         assert s["label"] and s["url"].startswith("https://")
         if s["language"] != "en":  # every non-English feed has its own word lists

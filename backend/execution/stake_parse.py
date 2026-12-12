@@ -22,7 +22,7 @@ from backend.core.settings import cfg
 # (country, tournament name, lowercase) -> our league code
 def _stake_names() -> dict[tuple[str, str], str]:
     """(country, Stake's tournament name) -> league code, from the leagues' stake_names in settings."""
-    return {(lg["country"].lower(), name.lower()): lg["code"]
+    return {(lg.get("stake_country", lg["country"]).lower(), name.lower()): lg["code"]
             for lg in cfg("leagues") for name in lg.get("stake_names", [])}
 
 MARKET_1X2, MARKET_TOTAL, MARKET_BTTS = "1", "18", "29"

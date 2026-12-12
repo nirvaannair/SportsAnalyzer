@@ -547,7 +547,20 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
             trace.append({"match_id": pred["match_id"], "league": pred["league"], "market": market,
                           "selection": selection, "p_raw": float(p), "stage": stage, **extra})
 
+    # New leagues stay paper only until the model has shown results there (strategies/new_leagues.py).
+    if real:
+        from backend.strategies.new_leagues import held_back
+
+        paper_only = await held_back(session, strategy.model)
+    else:
+        paper_only = {}
+
     for pred in preds:
+        if pred["league"] in paper_only:
+            for (market, selection), p in pred["p"].items():
+                if p is not None:
+                    note(pred, market, selection, p, "paper_league", why=paper_only[pred["league"]])
+            continue
         if multi and (pred["match_id"] in in_multis or any(m == pred["match_id"] for m, _ in used)):
             for (market, selection), p in pred["p"].items():
                 if p is not None:
