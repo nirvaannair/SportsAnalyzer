@@ -17,6 +17,7 @@ const VARIANT: Record<string, string> = {
 const LEAGUE_NAME: Record<string, string> = {
   ENG1: 'Premier League', ENG2: 'Championship', ESP1: 'La Liga', ESP2: 'Segunda', ITA1: 'Serie A',
   ITA2: 'Serie B', GER1: 'Bundesliga', GER2: '2. Bundesliga', FRA1: 'Ligue 1', FRA2: 'Ligue 2',
+  NED1: 'Eredivisie', POR1: 'Primeira Liga', BEL1: 'Belgian Pro League', SCO1: 'Scottish Premiership', TUR1: 'Süper Lig',
 }
 // Markets the auto-selection scores (labels only; which ones decide comes from the run's results).
 const MARKETS: [string, string][] = [['1x2', '1X2'], ['ou25', 'O/U 2.5'], ['btts', 'BTTS']]

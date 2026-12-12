@@ -6,7 +6,7 @@ usable price, or the strategy rules it failed). This module only counts and expl
 
   1. the Stake funnel: the fixtures the helper captured -> simulated (SRL / virtual) games, other sports,
      leagues we don't model and fixtures not linked to one of our matches are taken out, with how many and
-     examples -> real matches in our 10 leagues, linked to ours (backend/execution/stake_link.py);
+     examples -> real matches in our leagues, linked to ours (backend/execution/stake_link.py);
   2. per strategy, matches: linked -> predicted by the strategy's model inside its window -> with a fresh,
      open Stake price (backend/execution/bettable.py) -> with value after the selected-pick correction
      (backend/evaluation/picks.py) -> passing every rule of the strategy -> in the slip; and the same per
@@ -57,7 +57,7 @@ STAKE_GROUPS = (
     ("simulated", "Simulated (SRL / virtual) games",
      "computer-generated games such as \"Ligue 1 SRL\": not real matches, never analysed or bet"),
     ("other_sport", "Other sports", "not football"),
-    ("untracked", "Leagues we don't model", "not one of our 10 leagues, so the models have nothing to say"),
+    ("untracked", "Leagues we don't model", "not one of our leagues, so the models have nothing to say"),
     ("unlinked", "Not linked to one of our matches",
      "in our leagues, but no match of ours fits it by date and team names, so it is never bet"),
 )
@@ -162,6 +162,7 @@ def _rule_text(code: str, c: Candidate, s: Strategy, leg_edge: float) -> str:
 RULE_ORDER = ("market", "no_value", "correction", "band", "price", "agree", "outcome")
 RULE_LABELS = {"used": "Already bet by this strategy",
                "taken": "Real money already on it from another strategy", "unpriced": "No usable price",
+               "paper_league": "New league, paper only until it shows results",
                "market": "Market not used by this strategy", "no_value": "No value by the model's chance",
                "correction": "Value removed by the pick correction", "band": "Chance outside the strategy's band",
                "price": "Odds outside the strategy's range", "agree": "The other models disagree",
@@ -366,7 +367,7 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
     for row in trace:
         fate[row["stage"] if row["stage"] != "priced" else (first_rule(row, leg_edge) or "candidate")] += 1
     selections = [{"key": "total", "label": "Selections with a model chance", "count": len(trace)}]
-    selections += [{"key": k, "label": RULE_LABELS[k], "count": -fate[k]} for k in ("used", "taken", "unpriced", *RULE_ORDER)]
+    selections += [{"key": k, "label": RULE_LABELS[k], "count": -fate[k]} for k in ("used", "paper_league", "taken", "unpriced", *RULE_ORDER)]
     selections.append({"key": "candidates", "label": "Pass every rule", "count": fate["candidate"]})
     if sure and not sure["blocked"]:
         selections.append({"key": "not_sure", "label": RULE_LABELS["not_sure"], "count": -len(not_sure)})

@@ -205,6 +205,96 @@ stake_slug = "france/ligue-2"          # Stake category/tournament (price refres
 odds_api = "soccer_france_ligue_two"          # The Odds API sport key (prices only)
 timezone = "Europe/London"
 
+# Added 2026-12-12 (owner): leagues every source covers in full (API-Football events/lineups/player stats,
+# Bzzoiro, ESPN, football-data.co.uk shots and closing odds). paper_until_proven: real-money slips leave them out
+# until the model has shown results there (strategies.new_leagues; backend/strategies/new_leagues.py).
+# stake_country: Stake's own name for the country, where it differs from ours.
+[[leagues]]
+code = "NED1"
+name = "Eredivisie"
+country = "Netherlands"
+tier = 1
+fdcuk = "N1"
+api_football = 88
+bzzoiro = 10                     # Bzzoiro Sports Data league id (match stats)
+espn = "ned.1"
+thesportsdb = 4337
+football_data_org = "DED"
+stake_names = ["eredivisie"]
+stake_slug = "netherlands/eredivisie"          # Stake category/tournament (price refresh)
+odds_api = "soccer_netherlands_eredivisie"          # The Odds API sport key (prices only)
+timezone = "Europe/London"
+paper_until_proven = true
+
+[[leagues]]
+code = "POR1"
+name = "Primeira Liga"
+country = "Portugal"
+tier = 1
+fdcuk = "P1"
+api_football = 94
+bzzoiro = 2                     # Bzzoiro Sports Data league id (match stats)
+espn = "por.1"
+thesportsdb = 4344
+football_data_org = "PPL"
+stake_names = ["primeira liga", "liga portugal"]
+stake_slug = "portugal/primeira-liga"          # Stake category/tournament (price refresh)
+odds_api = "soccer_portugal_primeira_liga"          # The Odds API sport key (prices only)
+timezone = "Europe/London"
+paper_until_proven = true
+
+[[leagues]]
+code = "BEL1"
+name = "Belgian Pro League"
+country = "Belgium"
+tier = 1
+fdcuk = "B1"
+api_football = 144
+bzzoiro = 14                     # Bzzoiro Sports Data league id (match stats)
+espn = "bel.1"
+thesportsdb = 4338
+football_data_org = ""
+stake_names = ["first division a", "pro league", "jupiler pro league"]
+stake_slug = "belgium/first-division-a"          # Stake category/tournament (price refresh)
+odds_api = "soccer_belgium_first_div"          # The Odds API sport key (prices only)
+timezone = "Europe/London"
+paper_until_proven = true
+
+[[leagues]]
+code = "SCO1"
+name = "Scottish Premiership"
+country = "Scotland"
+tier = 1
+fdcuk = "SC0"
+api_football = 179
+bzzoiro = 13                     # Bzzoiro Sports Data league id (match stats)
+espn = "sco.1"
+thesportsdb = 4330
+football_data_org = ""
+stake_names = ["premiership"]
+stake_slug = "scotland/premiership"          # Stake category/tournament (price refresh)
+odds_api = "soccer_spl"          # The Odds API sport key (prices only)
+timezone = "Europe/London"
+paper_until_proven = true
+
+[[leagues]]
+code = "TUR1"
+name = "Süper Lig"
+country = "Turkey"
+stake_country = "Turkiye"
+tier = 1
+fdcuk = "T1"
+api_football = 203
+bzzoiro = 11                     # Bzzoiro Sports Data league id (match stats)
+espn = "tur.1"
+thesportsdb = 4339
+football_data_org = ""
+stake_names = ["super lig"]
+stake_slug = "turkiye/super-lig"          # Stake category/tournament (price refresh)
+odds_api = "soccer_turkey_super_league"          # The Odds API sport key (prices only)
+timezone = "Europe/London"
+paper_until_proven = true
+
 # ---------------------------------------------------------------------------------------------
 # The background loops (automation, collector): one copy across processes, restarted if they stop
 # (backend/core/supervisor.py; code review D5 and L6).
@@ -245,6 +335,7 @@ step_timeout_minutes = { default = 30, refresh = 90, results = 45, retrain = 10,
 days_back = 14                  # look for missing results this far back
 espn_final_statuses = ["STATUS_FULL_TIME", "STATUS_FINAL"]
 fdcuk_every_hours = 6           # re-import the current season's results file this often
+fdcuk_first_season = 2015       # a league's past seasons from here on are filled in by themselves (new leagues)
 stake_operation = "FixturePage_SlugFixture"   # Stake's own fixture-page request (learned in Learn mode)
 stake_after_minutes = 130       # ask Stake for a score this long after kickoff
 stake_every_minutes = 10        # how often the helper is handed a batch of score requests
@@ -732,6 +823,71 @@ url = "https://www.footmercato.net/flux-rss"
 language = "fr"
 country = "France"
 league = ""
+kind = "news"
+
+# The five leagues added 2026-12-12: English-language feeds (robots.txt checked). Belgium has no English
+# football feed, so VRT's general English news stands in.
+[[news.rss]]
+name = "bbc_scottish_premiership"
+label = "BBC Sport · Scottish Premiership"
+url = "https://feeds.bbci.co.uk/sport/football/scottish-premiership/rss.xml"
+language = "en"
+country = "Scotland"
+league = "SCO1"
+kind = "news"
+
+[[news.rss]]
+name = "guardian_scottish_premiership"
+label = "The Guardian · Scottish Premiership"
+url = "https://www.theguardian.com/football/scottish-premiership/rss"
+language = "en"
+country = "Scotland"
+league = "SCO1"
+kind = "news"
+
+[[news.rss]]
+name = "guardian_eredivisie"
+label = "The Guardian · Eredivisie"
+url = "https://www.theguardian.com/football/eredivisie/rss"
+language = "en"
+country = "Netherlands"
+league = "NED1"
+kind = "news"
+
+[[news.rss]]
+name = "nltimes_sport"
+label = "NL Times · Sport"
+url = "https://nltimes.nl/rss/sports"
+language = "en"
+country = "Netherlands"
+league = "NED1"
+kind = "news"
+
+[[news.rss]]
+name = "portugal_resident_sport"
+label = "Portugal Resident · Sport"
+url = "https://www.portugalresident.com/category/sport/feed/"
+language = "en"
+country = "Portugal"
+league = "POR1"
+kind = "news"
+
+[[news.rss]]
+name = "daily_sabah_football"
+label = "Daily Sabah · Football"
+url = "https://www.dailysabah.com/rssFeed/football"
+language = "en"
+country = "Turkey"
+league = "TUR1"
+kind = "news"
+
+[[news.rss]]
+name = "vrt_news_en"
+label = "VRT NWS (English, all news)"
+url = "https://www.vrt.be/vrtnws/en.rss.articles.xml"
+language = "en"
+country = "Belgium"
+league = "BEL1"
 kind = "news"
 
 # Fan sites, club blogs, local papers, general football blogs and fantasy/team-news sites (added 2026-12-02):
@@ -1507,7 +1663,7 @@ snapshot = { kind = "snapshot", label = "Ratings of every club on", priority = 1
 history = { kind = "club_history", label = "Rating history", priority = 20 }
 refresh_days = { club_history = 7 }
 # ClubElo country codes for our leagues' countries; clubs up to this division get their history fetched.
-countries = { England = "ENG", Spain = "ESP", Italy = "ITA", Germany = "GER", France = "FRA" }
+countries = { England = "ENG", Spain = "ESP", Italy = "ITA", Germany = "GER", France = "FRA", Netherlands = "NED", Portugal = "POR", Belgium = "BEL", Scotland = "SCO", Turkey = "TUR" }
 max_level = 2
 aliases = {}                    # ClubElo club name -> one of our names for it, where the name matcher can't place it
 # The clubelo feature group stays blank until ClubElo's method has been checked to use match results only
@@ -2108,6 +2264,11 @@ tracker_recent = 8               # slips listed in the testing tracker on each s
 # strategy may start a day (a win rolling on is never a new flow). Singles and value strategies: every bet is a flow
 # of one slip (no rolling on), so flows per day is how many bets a day; a compounding ladder: one flow = one run of
 # wins in a row, banked after slips per flow wins.
+[strategies.new_leagues]
+# A league with paper_until_proven bets paper only until the strategy's model has this many settled 1X2 predictions
+# there with a closing price to compare, and isn't clearly behind those prices (backend/strategies/new_leagues.py).
+min_settled = 200
+
 [strategies.flows]
 default_slips_per_flow = 5      # a new strategy (or a starter without its own value)
 default_flows_per_day = 1

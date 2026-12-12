@@ -109,7 +109,7 @@ def test_clubelo_is_off_until_its_method_is_checked() -> None:
 
 def test_clubelo_csv_and_wanted_clubs() -> None:
     text = ("Rank,Club,Country,Level,Elo,From,To\n1,Man City,ENG,1,2050.5,2026-12-01,2026-12-04\n"
-            "2,Real Madrid,ESP,1,2000,2026-12-01,2026-12-04\n3,Benfica,POR,1,1850,2026-12-01,2026-12-04\n"
+            "2,Real Madrid,ESP,1,2000,2026-12-01,2026-12-04\n3,Salzburg,AUT,1,1850,2026-12-01,2026-12-04\n"
             "4,Exeter,ENG,3,1300,2026-12-01,2026-12-04\n")
     snapshot = clubelo_csv(text)
     assert wanted_clubs(snapshot) == ["Man City", "Real Madrid"]  # our countries, top two divisions only

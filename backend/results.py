@@ -280,6 +280,13 @@ async def cycle(session_factory) -> dict[str, Any]:
         try:
             results = await import_all(session_factory, seasons=[season_start_for(earliest_league_today())])
             summary = {r.league: r.status for r in results}
+            # A league added to settings gets its history by itself: past seasons with no matches yet.
+            async with session_factory() as session:
+                gaps = await fdcuk_history_gaps(session, season_start_for(earliest_league_today()))
+            for league, years in gaps.items():
+                older = await import_all(session_factory, leagues=[league], seasons=years)
+                summary[f"{league.code} history"] = {
+                    status: sum(r.status == status for r in older) for status in sorted({r.status for r in older})}
             async with session_factory() as session:
                 await _save_state(session, {"fdcuk_at": datetime.now(UTC).isoformat(), "fdcuk_last": summary,
                                             "fdcuk_error": None})
@@ -293,6 +300,21 @@ async def cycle(session_factory) -> dict[str, Any]:
                                                             "error": f"{type(exc).__name__}: {exc}"[:500]}})
                 await session.commit()
     return report
+
+
+async def fdcuk_history_gaps(session: AsyncSession, current: int) -> dict[Any, list[int]]:
+    """League -> past seasons (results.fdcuk_first_season up to the one before `current`) with no match stored yet:
+    what a newly added league still needs from football-data.co.uk. A season the site never published comes back
+    "missing" and is asked for again next time (one small request every results.fdcuk_every_hours)."""
+    from backend.core.leagues import LEAGUES
+    from backend.database.models import Competition, Season
+
+    have = set((await session.execute(
+        select(Competition.code, Season.start_year).join(Season, Season.competition_id == Competition.id)
+        .join(Match, Match.season_id == Season.id).distinct())).all())
+    wanted = range(int(cfg("results.fdcuk_first_season")), current)
+    gaps = {league: [y for y in wanted if (league.code, y) not in have] for league in LEAGUES}
+    return {league: years for league, years in gaps.items() if years}
 
 
 async def status(session: AsyncSession) -> dict[str, Any]:
