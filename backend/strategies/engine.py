@@ -108,7 +108,9 @@ async def _load_upcoming_predictions(session: AsyncSession, model: str) -> list[
         .join(Match, Match.id == Prediction.match_id)
         .join(Competition, Competition.id == Match.competition_id)
         .where(ModelRun.model == model, ModelRun.kind == "live", Match.status == "scheduled",
-               Match.match_date.between(first_day, first_day + timedelta(days=cfg("strategies.lookahead_days"))))
+               Match.match_date.between(first_day, first_day + timedelta(days=cfg("strategies.lookahead_days"))),
+               # Only leagues in settings: one taken out is never bet, whatever is still stored for it.
+               Competition.code.in_([lg["code"] for lg in cfg("leagues")]))
     )).all()
     before_patterns = await _before_patterns(session, model)
     out = []

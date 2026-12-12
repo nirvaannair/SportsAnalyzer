@@ -1,34 +1,58 @@
-"""The five leagues added 2026-12-12: in settings with every provider's id, paper only until they show results, and
-their history filled in by itself."""
+"""Adding a league: paper only until it shows results, its history filled in by itself, and a league taken out of
+settings is never bet. (Five leagues were added and taken out again on 2026-12-12: none passed the owner's rule of no
+news or history of match-fixing or betting manipulation.)"""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from backend.core.settings import cfg
 from tests.test_bet_results import _async, _fake_predictions, _setup
 from tests.test_performance import _world
 
-NEW = {"NED1", "POR1", "BEL1", "SCO1", "TUR1"}
 
-
-def test_the_five_leagues_are_set_up_and_on_trial() -> None:
-    leagues = {lg["code"]: lg for lg in cfg("leagues")}
-    assert NEW <= set(leagues)
+def test_no_league_is_on_trial_and_the_owners_ten_are_tracked() -> None:
     from backend.strategies.new_leagues import trial_leagues
 
-    assert set(trial_leagues()) == NEW  # the original ten bet real money as before
-    for code in NEW:
-        lg = leagues[code]
-        for key in ("fdcuk", "api_football", "bzzoiro", "espn", "thesportsdb", "stake_slug", "odds_api", "timezone"):
-            assert lg[key], (code, key)
-    assert len({lg["api_football"] for lg in leagues.values()}) == len(leagues)
+    # The five added 2026-12-12 were taken out the same day: each had news or history of match-fixing or
+    # betting manipulation, and the owner's rule is that only leagues without any are added.
+    assert {lg["code"] for lg in cfg("leagues")} == {"ENG1", "ENG2", "ESP1", "ESP2", "ITA1", "ITA2", "GER1", "GER2",
+                                                    "FRA1", "FRA2"}
+    assert trial_leagues() == []
 
 
-def test_stake_country_names_match_stakes_own() -> None:
+def test_stake_country_overrides_ours_for_stake_names(settings_override) -> None:
     from backend.execution.stake_parse import league_code
 
-    assert league_code("Turkiye", "Super Lig") == "TUR1"  # Stake's spelling, not ours
-    assert league_code("Belgium", "First Division A") == "BEL1"
-    assert league_code("Netherlands", "Eredivisie") == "NED1"
+    settings_override({"leagues": [{"code": "TST1", "country": "Testland", "stake_country": "Testlandia",
+                                    "stake_names": ["test league"]}]})
+    assert league_code("Testlandia", "Test League") == "TST1"  # Stake's spelling, not ours
+    assert league_code("Testland", "Test League") is None
+
+
+async def test_a_league_taken_out_of_settings_is_never_bet(db_session, monkeypatch, settings_override) -> None:
+    """Matches still stored for a league that is no longer in settings get no upcoming predictions."""
+    from backend.strategies import engine
+
+    world = await _world(db_session)  # league PRF1, all finished; one scheduled match is added below
+    from sqlalchemy import select
+
+    from backend.database.models import Match, ModelRun, Prediction
+
+    match = (await db_session.execute(select(Match).limit(1))).scalar_one()
+    when = datetime.now(UTC) + timedelta(days=1)
+    upcoming = Match(competition_id=match.competition_id, season_id=match.season_id, match_date=when.date(),
+                     kickoff_at=when, home_team_id=match.away_team_id, away_team_id=match.home_team_id,  # the return match
+                     status="scheduled")
+    run = ModelRun(model="sharp", kind="live", params={})
+    db_session.add_all([upcoming, run])
+    await db_session.flush()
+    db_session.add(Prediction(run_id=run.id, match_id=upcoming.id, p_home=0.5, p_draw=0.3, p_away=0.2))
+    await db_session.flush()
+    assert world["n"]
+    settings_override({"leagues": [{"code": "PRF1", "timezone": "Europe/London"}]})
+    assert [p["league"] for p in await engine.upcoming_predictions(db_session, "sharp")] == ["PRF1"]
+    settings_override({"leagues": [{"code": "ENG1", "timezone": "Europe/London"}]})
+    db_session.info.pop("upcoming_predictions", None)  # a new cycle (the load is shared within one)
+    assert await engine.upcoming_predictions(db_session, "sharp") == []
 
 
 async def _wrong_model(session) -> None:

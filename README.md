@@ -58,7 +58,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-12, five leagues added (Eredivisie, Primeira Liga, Belgian Pro League, Scottish Premiership, Süper Lig): paper only until the model shows results in each, history filled in by itself; Paper mode stops real money; flows: "slips per day" is now slips per flow (a compounding run of slips that stops and banks its winnings) plus a new "Flows per day"; a Stop everything button on the dashboard that also stops the database and Docker Desktop; performance report: ranges widened when many rows are checked at once; fix: the ESPN scraper erased API-Football's match stats when it read a match again (97 matches of 2026/27, ~540 older; all rebuilt, the loop now repairs any by itself daily), Live analysis reasons shown home-left like the fixture; Performance report page: live predictions and bets judged against the bookmakers, the back-test and their own claims, every figure with a range; Bzzoiro Sports Data added: free match stats for all ten leagues from 2015/16 that keep the match-stats inputs going after API-Football Pro ends (raw data only, no predictions); input selection with the live model plus forward selection (groups that help only together are kept), recency weighting searched by tuning; 2026-12-09: automatic tuning of the model settings (searched on earlier seasons, checked on a season the search never saw, adopted only when clearly better); database watchdog: Docker Desktop and the database are started again by the API if they stop while the app runs; new input groups known days before kick-off: squad strength, squad changes, last season's quality; API-Football Pro used fully: every useful endpoint for our 10 leagues (standings, team and player season stats, top lists, clubs and venues, rounds, head to head, trophies, predictions stored only), the whole daily quota, back to the free plan's budget by itself after 2027-01-04; model review phases 9–13, all done (row-count check on every store, O/U market comparison; ensemble from the global models, neural net retuned with 3 seeds; intervals on every model comparison and used in group/league/temperature decisions; pick correction fitted on 34,000 back-test picks and used only while confirmed live; ML 8 retrain when data stops, ML 11 tests, ML 15 firewall on fitting code); code review phases 1–8 done (phase 7: settings file safety, every section 9 constant in settings, cached live counts, shared predictions, unused routes removed); phase 6: ready for API-Football Pro ending (ESPN follows moved kick-offs, groups whose data stopped are dropped, team merges can be undone, no duplicate raw copies); phase 5: the model findings (expected XI in training, groups chosen before the reported seasons, final fit on every match, honest forward correction, wider odds firewall); earlier: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-12, five leagues added and taken out again the same day (owner's rule: only leagues with no news or history of match-fixing or betting manipulation; none of the five passed); kept: paper-until-proven trial for any future league, history filled in by itself, strategies bet only leagues in settings; Paper mode stops real money; flows: "slips per day" is now slips per flow (a compounding run of slips that stops and banks its winnings) plus a new "Flows per day"; a Stop everything button on the dashboard that also stops the database and Docker Desktop; performance report: ranges widened when many rows are checked at once; fix: the ESPN scraper erased API-Football's match stats when it read a match again (97 matches of 2026/27, ~540 older; all rebuilt, the loop now repairs any by itself daily), Live analysis reasons shown home-left like the fixture; Performance report page: live predictions and bets judged against the bookmakers, the back-test and their own claims, every figure with a range; Bzzoiro Sports Data added: free match stats for all ten leagues from 2015/16 that keep the match-stats inputs going after API-Football Pro ends (raw data only, no predictions); input selection with the live model plus forward selection (groups that help only together are kept), recency weighting searched by tuning; 2026-12-09: automatic tuning of the model settings (searched on earlier seasons, checked on a season the search never saw, adopted only when clearly better); database watchdog: Docker Desktop and the database are started again by the API if they stop while the app runs; new input groups known days before kick-off: squad strength, squad changes, last season's quality; API-Football Pro used fully: every useful endpoint for our 10 leagues (standings, team and player season stats, top lists, clubs and venues, rounds, head to head, trophies, predictions stored only), the whole daily quota, back to the free plan's budget by itself after 2027-01-04; model review phases 9–13, all done (row-count check on every store, O/U market comparison; ensemble from the global models, neural net retuned with 3 seeds; intervals on every model comparison and used in group/league/temperature decisions; pick correction fitted on 34,000 back-test picks and used only while confirmed live; ML 8 retrain when data stops, ML 11 tests, ML 15 firewall on fitting code); code review phases 1–8 done (phase 7: settings file safety, every section 9 constant in settings, cached live counts, shared predictions, unused routes removed); phase 6: ready for API-Football Pro ending (ESPN follows moved kick-offs, groups whose data stopped are dropped, team merges can be undone, no duplicate raw copies); phase 5: the model findings (expected XI in training, groups chosen before the reported seasons, final fit on every match, honest forward correction, wider odds firewall); earlier: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -154,29 +154,39 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **Stop everything** button (owner, 2026-12-11) at the bottom of the dashboard's sidebar: after a confirmation it stops the API, dashboard, automation, training, the Stake helper's work, the log window, the database and Docker Desktop. Start again with the desktop shortcut | ✅ (see "Stop everything" below) | `backend/api/routes_system.py`, `backend/core/shutdown.py`, `stop.ps1 -Everything`, `StopButton.tsx`, `[stop_button]` |
 | **Inputs known days before kick-off** (2026-12-09, model review §3.2/§8): three new input groups from the API-Football Pro data, **squad strength** (the match-day squad rated on last season's player stats), **squad changes** (signed / gone since last season) and **last season's quality** (final table, xG, promoted / relegated). Off by default; auto-selection decides | ✅ built (see "Pre-kickoff inputs" below) | `backend/models/prekickoff.py`, `[features] squad` / `team_quality`, `tests/test_prekickoff.py` |
 
-### Five more leagues, paper only until proven (2026-12-12)
+### More leagues: added, then taken out the same day (2026-12-12)
 
-The owner asked for more leagues with a fair betting reputation, chosen by how fully API-Football covers them.
-Checked 2026-12-11: these five are the ones every source we use covers in full, so they get the same inputs as the
-original ten. API-Football has events, lineups, fixture and player stats for 12 seasons (Netherlands, Portugal,
-Turkey) or 7 (Belgium, Scotland); Bzzoiro, ESPN, TheSportsDB and The Odds API all have them. football-data.co.uk
-has shots and closing odds for all five. Stake lists all five (tournament addresses checked on stake.com).
-- **Settings:** `[[leagues]]` NED1, POR1, BEL1, SCO1, TUR1, tier 1. `stake_country` is Stake's own country name
-  where it differs from ours (Stake says "Turkiye"). News feeds: one English feed per league at least (Belgium has
-  no English football feed; VRT's English news stands in). ClubElo country codes added.
-- **Paper only until proven** (`paper_until_proven = true`, `backend/strategies/new_leagues.py`): real-money slips
-  leave a league on trial out until the strategy's model has `strategies.new_leagues.min_settled` (200) settled 1X2
-  predictions there with a closing price, and isn't clearly behind those prices. Paper slips bet them from day one,
-  so the record builds by itself; nothing needs switching on. If a league later falls clearly behind, its real
-  bets stop again. The Bet slips page counts these as "New league, paper only until it shows results".
-- **History by itself:** the results cycle now also imports any league's past football-data.co.uk seasons that have
-  no matches yet (`results.fdcuk_first_season` = 2015; `fdcuk_history_gaps`). The API-Football and Bzzoiro
-  collectors read the league list from settings, so they back-fill the new leagues too. This must happen before
-  API-Football Pro ends on 2027-01-04.
+**Owner's rule:** a league is added only if it has no news or history of match-fixing or betting manipulation.
+Five leagues were picked on data coverage (Eredivisie, Primeira Liga, Belgian Pro League, Scottish Premiership,
+Süper Lig) and added in PR #114. Then the rule was applied, and none of them passed:
+- **Süper Lig:** the 2025 referee betting scandal (152 referees betting, players betting on their own teams, criminal
+  match-fixing probe) and the 2011 fixing scandal.
+- **Belgian Pro League:** Operation Clean Hands, 2018 (an agent with KV Mechelen board members fixing late-season
+  2017-18 matches; a referee charged).
+- **Primeira Liga:** Apito Dourado (referee bribery), and corruption charges against Benfica officials over
+  2016-19 matches.
+- **Eredivisie:** a confirmed attempted fix (2016), a spot-fixing probe (2021), and players betting on their own
+  competitions (2023).
+- **Scottish Premiership:** the 2010 Motherwell v Hearts betting case, and a 2020 police probe at a top-flight club.
+
+They were taken out of settings the same day. What the collectors had fetched for them (one season of API-Football
+lists, some Bzzoiro events, 39 upcoming fixtures) was removed or left unused; nothing was predicted or bet.
+
+Note for the owner: the original ten have old cases too (Calciopoli 2006 and the 2011-12 betting scandal in Italy,
+the Hoyzer referee case 2005 in Germany, Osasuna 2013-14 in Spain). They stay as decided on 2026-12-04.
+
+**Kept, for any league added later:**
+- `paper_until_proven = true` on a `[[leagues]]` entry (`backend/strategies/new_leagues.py`): real-money slips leave
+  it out until the strategy's model has `strategies.new_leagues.min_settled` (200) settled 1X2 predictions there
+  with a closing price and isn't clearly behind those prices. Real money starts and stops by itself.
+- `stake_country`: Stake's own country name where it differs from ours (Stake says "Turkiye").
+- **History by itself:** the results cycle imports any league's past football-data.co.uk seasons with no matches
+  yet (`results.fdcuk_first_season`, `fdcuk_history_gaps`).
+- **Only leagues in settings are bet:** `upcoming_predictions` reads only competitions listed in `[[leagues]]`, so a
+  league taken out is never bet, whatever is still stored for it.
 - **Nationality idea (checked, not added):** the share of starters from one country, or from the club's own
   country, adds nothing over the bookmakers' closing prices (log loss 1.00051 -> 1.00061 on 12,761 later matches),
-  and against plain team form it only proxies club wealth (more home-country players = weaker club). We hold no
-  national-team data (all 298 teams are clubs).
+  and against plain team form it only measures club wealth. We hold no national-team data.
 
 ### Flows: slips per flow and flows per day (2026-12-11)
 The owner: "When I switch on a strategy with say 15 slips per day, it will keep making 15 separate bet slips in Stake
