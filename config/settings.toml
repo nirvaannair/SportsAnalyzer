@@ -2282,6 +2282,10 @@ review_merges_shown = 50
 min_fixtures = 5
 auto_accept = 0.80
 max_runner_up = 0.40
+# A rejected team link is linked again when at least this many of its results are ours too and auto_accept of them
+# point at one club (backend/identity/team_resolver.py recheck_rejected_teams): rejected before its opponents were
+# linked, four clubs of our leagues had no ESPN results or kick-off times. Results only, never the name.
+recheck_rejected_min_results = 10
 # One club split into two teams of ours (football-data.co.uk renamed it between seasons, e.g. "Leonesa" ->
 # "Cultural Leonesa"): merged when at least this many of API-Football's finished fixtures prove it
 # (same day, same opponent, same score; backend/identity/team_merge.py).
