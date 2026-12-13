@@ -95,7 +95,7 @@ async def test_resolves_by_results_and_links_fixtures(db_session) -> None:
     await db_session.flush()
 
     summary = await resolve_unresolved_teams(db_session)
-    assert summary == {"resolved": 1, "review": 1}
+    assert summary == {"resolved": 1, "review": 1, "relinked": 0}
 
     mapping = (await db_session.execute(select(ProviderEntityMapping).where(
         ProviderEntityMapping.provider_entity_id == "33"))).scalar_one()
@@ -112,3 +112,56 @@ async def test_resolves_by_results_and_links_fixtures(db_session) -> None:
                                          status="unresolved", context=fixtures[0]))
     await db_session.flush()
     assert await link_fixtures_to_matches(db_session) == 1
+
+
+async def test_a_rejected_club_is_linked_again_only_on_its_results(db_session) -> None:
+    """Rejected on Identity review before its opponents were linked, a club of our leagues never got ESPN's results
+    or kick-off times (four clubs did: Celta B, Dijon, M'gladbach, Bielefeld). Its results now relink it; a club
+    whose results aren't ours, or too few, stays rejected."""
+    comp = Competition(code="TSTG", name="Test Bundesliga", country="Germany", tier=1)
+    db_session.add(comp)
+    await db_session.flush()
+    season = Season(competition_id=comp.id, start_year=1990, label="1990/91")
+    names = ("Testgladbach", "Testkoln", "Testbremen", "Testmainz")
+    teams = [Team(name=n, country="Germany") for n in names]
+    db_session.add_all([season, *teams])
+    await db_session.flush()
+    club, *others = teams
+    start = date(1990, 8, 4)
+    evidence = []
+    for i in range(12):  # twelve results, distinct scores so no other club shares them
+        opp = others[i % 3]
+        home = i % 2 == 0
+        db_session.add(Match(competition_id=comp.id, season_id=season.id, match_date=start + timedelta(days=7 * i),
+                             home_team_id=club.id if home else opp.id, away_team_id=opp.id if home else club.id,
+                             status="finished", home_goals=i % 5, away_goals=(i + 2) % 4))
+        evidence.append({"date": (start + timedelta(days=7 * i)).isoformat(), "is_home": home,
+                         "home_goals": i % 5, "away_goals": (i + 2) % 4, "fixture_id": str(i)})
+    rejected = [
+        ProviderEntityMapping(provider_name="espn", entity_type="team", provider_entity_id="268",
+                              provider_label="Borussia Testgladbach", status="rejected", method="manual_override",
+                              context={"country": "Germany", "fixtures": {"espn": evidence}}),
+        # Too few shared results: stays rejected.
+        ProviderEntityMapping(provider_name="espn", entity_type="team", provider_entity_id="269",
+                              provider_label="Few Results", status="rejected",
+                              context={"country": "Germany", "fixtures": {"espn": evidence[:3]}}),
+        # A foreign side (country not one of our leagues): never looked at.
+        ProviderEntityMapping(provider_name="espn", entity_type="team", provider_entity_id="270",
+                              provider_label="Abroad", status="rejected",
+                              context={"country": "Atlantis", "fixtures": {"espn": evidence}}),
+    ]
+    db_session.add_all(rejected)
+    await db_session.flush()
+
+    summary = await resolve_unresolved_teams(db_session)
+    assert summary["relinked"] == 1
+    main, few, abroad = rejected
+    assert (main.status, main.canonical_id, main.method) == ("active", club.id, "composite_score")
+    assert main.context["relinked_from_rejected"] == {"results": 12, "share": 1.0}
+    assert few.status == "rejected" and abroad.status == "rejected"
+
+    # A link undone on Identity review for that club ("not") stays undone.
+    main.status, main.canonical_id = "rejected", None
+    main.context = {**main.context, "not": [club.id]}
+    await db_session.flush()
+    assert (await resolve_unresolved_teams(db_session))["relinked"] == 0

@@ -170,7 +170,7 @@ async def resolve_mapping(session: AsyncSession, mapping: ProviderEntityMapping,
 
 
 async def resolve_unresolved_teams(session: AsyncSession) -> dict[str, int]:
-    """Run the resolver over every unresolved team mapping."""
+    """Run the resolver over every unresolved team mapping, then re-check rejected ones (recheck_rejected_teams)."""
     unresolved = list((await session.execute(
         select(ProviderEntityMapping).where(
             ProviderEntityMapping.entity_type == "team",
@@ -198,8 +198,48 @@ async def resolve_unresolved_teams(session: AsyncSession) -> dict[str, int]:
         country_teams = teams_by_country.get(mapping.context.get("country", ""), [])
         if await resolve_mapping(session, mapping, country_teams, taken[mapping.provider_name]):
             resolved += 1
+    relinked = await recheck_rejected_teams(session, taken)
     await session.flush()
-    return {"resolved": resolved, "review": len(unresolved) - resolved}
+    return {"resolved": resolved, "review": len(unresolved) - resolved, "relinked": relinked}
+
+
+async def recheck_rejected_teams(session: AsyncSession, taken: dict[str, set[int]]) -> int:
+    """Link a rejected provider team again when its results clearly say it is one of our clubs.
+
+    A rejection means "not one of ours" (a cup opponent from abroad). Four clubs of our leagues were rejected on
+    Identity review before their opponents were linked, when no results could vouch for them, and a rejected link
+    was never looked at again: none of their matches was linked to ESPN, so ESPN's results and kick-off times
+    (what stays after API-Football Pro, 2027-01-04) never reached them. Only results decide here, never the name:
+    at least identity.recheck_rejected_min_results shared results (same day, same score), auto_accept of them on
+    one club and at most max_runner_up on any other. A true foreign side shares no results with our leagues."""
+    rejected = list((await session.execute(select(ProviderEntityMapping).where(
+        ProviderEntityMapping.entity_type == "team",
+        ProviderEntityMapping.status == MappingStatus.REJECTED.value))).scalars())
+    countries = {lg["country"] for lg in cfg("leagues")}
+    relinked = 0
+    for mapping in rejected:
+        country = (mapping.context or {}).get("country", "")
+        evidence = [f for season in (mapping.context or {}).get("fixtures", {}).values() for f in season]
+        if country not in countries or not evidence:
+            continue
+        index = await _canonical_matches(session, country, {date.fromisoformat(f["date"]) for f in evidence})
+        votes, usable = _fixture_votes(evidence, index)
+        if usable < cfg("identity.recheck_rejected_min_results"):
+            continue
+        undone = set((mapping.context or {}).get("not", []))
+        ranked = sorted(((v / usable, t) for t, v in votes.items() if t not in undone), reverse=True)
+        if not ranked:
+            continue
+        (best, team_id), second = ranked[0], (ranked[1][0] if len(ranked) > 1 else 0.0)
+        if best < cfg("identity.auto_accept") or second > cfg("identity.max_runner_up") \
+                or team_id in taken[mapping.provider_name]:
+            continue
+        mapping.canonical_id, mapping.status = team_id, MappingStatus.ACTIVE.value
+        mapping.method, mapping.confidence = ResolutionMethod.COMPOSITE_SCORE.value, round(best, 3)
+        mapping.context = {**mapping.context, "relinked_from_rejected": {"results": usable, "share": round(best, 3)}}
+        taken[mapping.provider_name].add(team_id)
+        relinked += 1
+    return relinked
 
 
 async def link_fixtures_to_matches(session: AsyncSession, provider: str = "api_football") -> int:
