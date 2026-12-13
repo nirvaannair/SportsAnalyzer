@@ -39,6 +39,9 @@ from backend.database.models import (
 
 CALIBRATION_KEY = "forward_calibration"
 OUTCOMES = ("home", "draw", "away")
+# Model review ML 5 ("it adjusts 1X2 only"): the goal markets get a temperature of their own, judged by the same rules,
+# so a model's 1X2 and goal chances are corrected alike. Stored per model under "markets"; 1X2 stays at the top level.
+GOAL_MARKETS = {"ou25": "p_over25", "btts": "p_btts"}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -66,9 +69,23 @@ async def calibrations(session: AsyncSession) -> dict[str, dict[str, Any]]:
     return dict(row.value) if row and isinstance(row.value, dict) else {}
 
 
-async def active_temperature(session: AsyncSession, model: str) -> float:
-    entry = (await calibrations(session)).get(model)
+async def active_temperature(session: AsyncSession, model: str, market: str = "1x2") -> float:
+    entry = (await calibrations(session)).get(model) or {}
+    if market != "1x2":
+        entry = (entry.get("markets") or {}).get(market) or {}
     return float(entry["temperature"]) if entry and entry.get("active") else 1.0
+
+
+def temper_binary(p: float | None, temperature: float | None) -> float | None:
+    """A yes/no chance through `temperature` (the two-outcome case of apply_temperature)."""
+    if p is None or not temperature or temperature == 1.0:
+        return p
+    return float(apply_temperature(np.array([[p, 1 - p]], dtype=float), temperature)[0, 0])
+
+
+def untemper_binary(p: float | None, temperature: float | None) -> float | None:
+    """The model's own yes/no chance before `temperature` was applied."""
+    return temper_binary(p, 1.0 / temperature if temperature else None)
 
 
 def temperature_interval(probs: np.ndarray, outcome: np.ndarray) -> tuple[float, float]:
@@ -111,21 +128,41 @@ def judge_temperature(probs: np.ndarray, outcome: np.ndarray) -> dict[str, Any]:
 
 
 async def calibrate(session: AsyncSession) -> dict[str, dict[str, Any]]:
-    """Fit a temperature per model on its settled forward predictions (raw probabilities), oldest first."""
+    """Fit a temperature per model on its settled forward predictions (raw probabilities), oldest first: 1X2 at the
+    top level, each goal market under "markets" (model review ML 5)."""
+    from backend.database.models import Match
+
     rows = (await session.execute(
-        select(ForwardPrediction.model, ForwardPrediction.raw, ForwardPrediction.outcome)
+        select(ForwardPrediction.model, ForwardPrediction.raw, ForwardPrediction.outcome, ForwardPrediction.p_over25,
+               ForwardPrediction.p_btts, Match.home_goals, Match.away_goals)
+        .join(Match, Match.id == ForwardPrediction.match_id)
         .where(ForwardPrediction.settled_at.is_not(None))
         .order_by(ForwardPrediction.kickoff_at.asc().nulls_first(), ForwardPrediction.match_id)
     )).all()
+    line = cfg("picks.goal_line")
     by_model: dict[str, list[tuple[list[float], int]]] = {}
-    for model, raw, outcome in rows:
+    goals: dict[str, dict[str, list[tuple[list[float], int]]]] = {}
+    for model, raw, outcome, p_over25, p_btts, hg, ag in rows:
         if raw and outcome in OUTCOMES:
             by_model.setdefault(model, []).append(([raw["p_home"], raw["p_draw"], raw["p_away"]], OUTCOMES.index(outcome)))
+        if hg is None or ag is None:
+            continue
+        # The model's own goal chances: stored in raw since goal temperatures exist; before that nothing was tempered.
+        stored = {"p_over25": p_over25, "p_btts": p_btts}
+        happened = {"ou25": hg + ag > line, "btts": hg > 0 and ag > 0}
+        for market, col in GOAL_MARKETS.items():
+            p = (raw or {}).get(col, stored[col])
+            if p is not None:  # outcome index 0 = yes (over / both score), 1 = no
+                goals.setdefault(model, {}).setdefault(market, []).append(([p, 1 - p], 0 if happened[market] else 1))
     result: dict[str, dict[str, Any]] = {}
-    for model, items in by_model.items():
-        probs = np.array([p for p, _ in items])
-        outcome = np.array([o for _, o in items])
-        result[model] = {**judge_temperature(probs, outcome), "fitted_at": datetime.now(UTC).isoformat()}
+    now = datetime.now(UTC).isoformat()
+    for model in set(by_model) | set(goals):
+        items = by_model.get(model, [])
+        entry = (judge_temperature(np.array([p for p, _ in items]), np.array([o for _, o in items])) if items
+                 else judge_temperature(np.empty((0, 3)), np.empty(0, dtype=int)))
+        entry["markets"] = {m: judge_temperature(np.array([p for p, _ in g]), np.array([o for _, o in g]))
+                            for m, g in (goals.get(model) or {}).items()}
+        result[model] = {**entry, "fitted_at": now}
     statement = insert(AppSetting).values(key=CALIBRATION_KEY, value=result)
     await session.execute(statement.on_conflict_do_update(index_elements=["key"], set_={"value": statement.excluded.value}))
     return result
@@ -139,20 +176,34 @@ def untemper_1x2(p_home: float, p_draw: float, p_away: float, temperature: float
     return float(raw[0]), float(raw[1]), float(raw[2])
 
 
-def run_temperature(params: dict[str, Any] | None) -> float:
-    """The temperature a live run's 1X2 chances were stored with (1.0 for runs from before it was recorded, when
-    no temperature had ever been switched on)."""
+def run_temperature(params: dict[str, Any] | None, market: str = "1x2") -> float:
+    """The temperature a live run's chances in `market` were stored with (1.0 for runs from before it was recorded,
+    when no temperature had ever been switched on)."""
+    if market != "1x2":
+        return float(((params or {}).get("temperatures") or {}).get(market) or 1.0)
     return float((params or {}).get("temperature") or 1.0)
 
 
+def untemper_goals(pred: Any, params: dict[str, Any] | None) -> dict[str, float | None]:
+    """p_over25 / p_btts as the model gave them, before the run's goal-market temperatures."""
+    return {col: untemper_binary(getattr(pred, col), run_temperature(params, market))
+            for market, col in GOAL_MARKETS.items()}
+
+
 async def calibrate_predictions(session: AsyncSession, model: str, preds: pd.DataFrame) -> pd.DataFrame:
-    """Apply the model's learned temperature to its live 1X2 probabilities (no-op until active)."""
-    t = await active_temperature(session, model)
-    if t == 1.0 or preds.empty:
+    """Apply the model's learned temperatures to its live probabilities: 1X2, and each goal market with its own
+    (no-op until active)."""
+    if preds.empty:
         return preds
     preds = preds.copy()
-    cols = ["p_home", "p_draw", "p_away"]
-    preds[cols] = apply_temperature(preds[cols].to_numpy(dtype=float), t)
+    t = await active_temperature(session, model)
+    if t != 1.0:
+        cols = ["p_home", "p_draw", "p_away"]
+        preds[cols] = apply_temperature(preds[cols].to_numpy(dtype=float), t)
+    for market, col in GOAL_MARKETS.items():
+        tm = await active_temperature(session, model, market)
+        if tm != 1.0 and col in preds.columns:
+            preds[col] = [temper_binary(None if pd.isna(p) else float(p), tm) for p in preds[col]]
     return preds
 
 
@@ -252,7 +303,9 @@ async def snapshot(session: AsyncSession, now: datetime | None = None) -> dict[s
         raw = untemper_1x2(pred.p_home, pred.p_draw, pred.p_away, t)
         values = {"p_home": pred.p_home, "p_draw": pred.p_draw, "p_away": pred.p_away,
                   "p_over25": pred.p_over25, "p_btts": pred.p_btts, "kickoff_at": kickoff,
-                  "raw": {"p_home": raw[0], "p_draw": raw[1], "p_away": raw[2], "temperature": t}}
+                  "raw": {"p_home": raw[0], "p_draw": raw[1], "p_away": raw[2], "temperature": t,
+                          **untemper_goals(pred, params),
+                          "temperatures": {m: run_temperature(params, m) for m in GOAL_MARKETS}}}
         before = (corrected.get("matches") or {}).get(str(match.id)) if model == corrected.get("model") else None
         if before and corrected.get("adopted"):
             values["raw"]["pattern_raw"] = before["raw"]  # what the model said before the pattern corrector
@@ -335,4 +388,6 @@ async def cycle(session: AsyncSession) -> dict[str, Any]:
     if report["settled"]:
         fitted = await calibrate(session)
         report["calibrated"] = {m: v["temperature"] for m, v in fitted.items() if v["active"]}
+        report["calibrated_goals"] = {f"{m} {g}": e["temperature"] for m, v in fitted.items()
+                                      for g, e in (v.get("markets") or {}).items() if e["active"]}
     return report

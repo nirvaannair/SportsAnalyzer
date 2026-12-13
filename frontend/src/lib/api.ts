@@ -427,7 +427,8 @@ export type ForwardModel = {
   rolling: { t: string; logloss: number; accuracy: number }[]
   calibration: { bucket: string; predicted: number; observed: number; count: number }[]
   correction: { temperature: number; n: number; n_test?: number; logloss_before: number | null; logloss_after: number | null; active: boolean
-    fitted?: number; interval?: [number, number] } | null
+    fitted?: number; interval?: [number, number]
+    markets?: Partial<Record<'ou25' | 'btts', { temperature: number; n: number; active: boolean; interval?: [number, number] }>> } | null
   logloss_market_matches: number | null
 }
 export type ForwardPredictionRow = {

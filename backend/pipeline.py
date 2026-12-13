@@ -42,11 +42,12 @@ async def _store(session: AsyncSession, model: str, kind: str, preds: pd.DataFra
 
     await session.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"sportsanalyzer.model_run:{model}:{kind}"))))
     if kind == "live":  # apply what the forward test has learned about this model (no-op until enough matches)
-        from backend.forward import active_temperature, calibrate_predictions
+        from backend.forward import GOAL_MARKETS, active_temperature, calibrate_predictions
 
         # The temperature applied is kept with the run, so the forward test can undo exactly that one later
         # (code review L9: it used to undo whatever temperature was active at snapshot time).
-        params = {**params, "temperature": await active_temperature(session, model)}
+        params = {**params, "temperature": await active_temperature(session, model),
+                  "temperatures": {m: await active_temperature(session, model, m) for m in GOAL_MARKETS}}
         preds = await calibrate_predictions(session, model, preds)
     old_runs = (await session.execute(
         select(ModelRun.id).where(ModelRun.model == model, ModelRun.kind == kind)
