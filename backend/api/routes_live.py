@@ -303,10 +303,10 @@ async def overview() -> dict[str, Any]:
         fixtures = fixtures[: cfg("live.max_matches")]
         ids = [f[0].id for f in fixtures]
         preds = await _latest_live(session, ids)
-        from backend.forward import run_temperature, untemper_1x2
+        from backend.forward import untemper_1x2, untemper_goals
 
-        temperatures = {m: run_temperature(params) for m, params in (await session.execute(
-            select(ModelRun.model, ModelRun.params).where(ModelRun.kind == "live"))).all()}
+        run_params = dict((await session.execute(
+            select(ModelRun.model, ModelRun.params).where(ModelRun.kind == "live"))).all())
         prices = await stake_prices(session, ids)
         from backend.evaluation.reference_prices import reference
 
@@ -332,12 +332,18 @@ async def overview() -> dict[str, Any]:
         by_model = preds.get(match.id, {})
         main = by_model.get(default)
         # The pick correction works on the model's chance before the forward-test temperature (code review L9).
-        untempered = dict(zip(("p_home", "p_draw", "p_away"), untemper_1x2(
-            main.p_home, main.p_draw, main.p_away, temperatures.get(default)), strict=True)) if main else {}
+        params = run_params.get(default)
+        untempered = {**dict(zip(("p_home", "p_draw", "p_away"), untemper_1x2(
+            main.p_home, main.p_draw, main.p_away, (params or {}).get("temperature")), strict=True)),
+            **untemper_goals(main, params)} if main else {}
         selections = []
         for market, selection, column in SELECTIONS:
             p_raw = _p(main, column, market) if main else None
-            p_fit = untempered.get(column) if market == "1x2" else None
+            if column:
+                p_fit = untempered.get(column)
+            else:  # under / no: the other side of the goal market's own chance
+                base = untempered.get("p_over25" if market == "ou25" else "p_btts")
+                p_fit = None if base is None else 1 - base
             p = fix(default, market, league, float(p_raw), p_fit) if p_raw is not None else None
             key = (match.id, market, selection)
             price = prices.get(key, (None, None))[0]

@@ -165,7 +165,12 @@ export default function ForwardTest() {
                       <>{correctionText(current.correction, minMatches)} Fitted on the older settled matches; on the newest{' '}
                         {current.correction.n_test ?? 0}, which it never saw, its log loss goes from {num(current.correction.logloss_before)} to{' '}
                         {num(current.correction.logloss_after)} (dial value {current.correction.temperature.toFixed(2)}; 1 = no change
-                        {current.correction.interval && <>; fitted {current.correction.fitted?.toFixed(2)}, 95% range {current.correction.interval[0].toFixed(2)}–{current.correction.interval[1].toFixed(2)}, pulled towards 1 while matches are few</>}).</>
+                        {current.correction.interval && <>; fitted {current.correction.fitted?.toFixed(2)}, 95% range {current.correction.interval[0].toFixed(2)}–{current.correction.interval[1].toFixed(2)}, pulled towards 1 while matches are few</>}).
+                        {current.correction.markets && Object.keys(current.correction.markets).length > 0 && <>{' '}That is home/draw/away; the goal markets have their own dial, by the same rules:{' '}
+                          {(['ou25', 'btts'] as const).flatMap((m) => {
+                            const g = current.correction?.markets?.[m]
+                            return g ? [`${m === 'ou25' ? 'Over/under 2.5' : 'Both teams score'} ${g.temperature.toFixed(2)} (${g.active ? 'in use' : 'off'}${g.interval ? `, 95% range ${g.interval[0].toFixed(2)}–${g.interval[1].toFixed(2)}` : ''})`] : []
+                          }).join('; ')}.</>}</>
                     ) : 'The correction is fitted once matches are settled.'}
                   </div>
                 </div>

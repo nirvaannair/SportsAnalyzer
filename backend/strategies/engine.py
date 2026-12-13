@@ -98,7 +98,7 @@ async def _load_upcoming_predictions(session: AsyncSession, model: str) -> list[
     p_untempered: the model's own chances, before the pattern corrector (model review ML 12) and the forward-test
     temperature (code review L9): what the pick correction is fitted on and applied to, so the layers never stack."""
     from backend.core.matchtime import earliest_league_today, league_today
-    from backend.forward import run_temperature, untemper_1x2
+    from backend.forward import run_temperature, untemper_1x2, untemper_goals
 
     now = datetime.now(UTC)
     first_day = earliest_league_today(now)
@@ -125,7 +125,11 @@ async def _load_upcoming_predictions(session: AsyncSession, model: str) -> list[
             ("btts", "yes"): p.p_btts, ("btts", "no"): None if p.p_btts is None else 1 - p.p_btts,
         }
         home, draw, away = untemper_1x2(p.p_home, p.p_draw, p.p_away, run_temperature(params))
+        goals = untemper_goals(p, params)  # each goal market's own temperature undone too (model review ML 5)
+        over, both = goals["p_over25"], goals["p_btts"]
         own = {**chances, ("1x2", "home"): home, ("1x2", "draw"): draw, ("1x2", "away"): away,
+               ("ou25", "over"): over, ("ou25", "under"): None if over is None else 1 - over,
+               ("btts", "yes"): both, ("btts", "no"): None if both is None else 1 - both,
                **before_patterns.get(m.id, {})}
         out.append({"match_id": m.id, "league": league, "p": chances, "p_untempered": own})
     return out
