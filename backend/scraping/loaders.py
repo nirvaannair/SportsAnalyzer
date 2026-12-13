@@ -48,7 +48,9 @@ async def register_espn_teams_and_matches(session: AsyncSession) -> int:
     names: dict[str, tuple[str, str]] = {}
     match_rows = []
     for f in fixtures:
-        league = LEAGUES_BY_CODE[f["league"]]
+        league = LEAGUES_BY_CODE.get(f.get("league"))
+        if league is None:  # a league taken out of settings (its pages stay stored, unused): every load crashed on it
+            continue
         for side in ("home", "away"):
             team = f[side]
             names[team["id"]] = (team["name"] or team["id"], league.country)
@@ -231,7 +233,7 @@ async def create_scheduled_matches(session: AsyncSession, days_back: int | None 
     competition_ids = await ensure_competitions(session)
     created = 0
     for f in fixtures:
-        if f.get("completed") or not f.get("date"):
+        if f.get("completed") or not f.get("date") or f.get("league") not in competition_ids:
             continue
         day = date.fromisoformat(f["date"])
         if day < today - timedelta(days=days_back):

@@ -165,3 +165,22 @@ async def test_a_rejected_club_is_linked_again_only_on_its_results(db_session) -
     main.context = {**main.context, "not": [club.id]}
     await db_session.flush()
     assert (await resolve_unresolved_teams(db_session))["relinked"] == 0
+
+
+async def test_espn_pages_of_a_league_taken_out_of_settings_are_skipped(db_session) -> None:
+    """The five leagues added and taken out on 2026-12-12 left ESPN pages stored; every ESPN load then crashed
+    (KeyError 'TUR1'), so no ESPN result or kick-off reached any match. Those pages are now skipped."""
+    from backend.database.models import ScrapedItem
+    from backend.scraping.loaders import create_scheduled_matches, register_espn_teams_and_matches
+
+    gone = {"event_id": "990001", "league": "XXX9", "date": date.today().isoformat(), "completed": False,
+            "home": {"id": "h990001", "name": "Gone Home", "score": None},
+            "away": {"id": "a990001", "name": "Gone Away", "score": None}}
+    db_session.add(ScrapedItem(spider="espn_matches", item_type="fixture", key="990001",
+                               source_url="https://example.invalid", data=gone))
+    await db_session.flush()
+    await register_espn_teams_and_matches(db_session)  # no KeyError
+    await create_scheduled_matches(db_session)
+    assert (await db_session.execute(select(ProviderEntityMapping).where(
+        ProviderEntityMapping.provider_name == "espn", ProviderEntityMapping.provider_entity_id.in_(
+            ["990001", "h990001"])))).first() is None

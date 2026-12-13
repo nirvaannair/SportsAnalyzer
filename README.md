@@ -370,6 +370,10 @@ takes from Pro's current season, and what carries it on afterwards, measured on 
 - *Match stats* (the live models' only extra input group today, `af_stats`): stop with Pro. Training drops a group
   whose data stops arriving (`retrain_on_stopped_groups`), and Bzzoiro's free stats (`bz_stats`) keep coming for
   every league. One limit on Bzzoiro's side: for 13 of 47 recent Segunda matches it has no shot counts at all.
+- *ESPN loading had stopped altogether*: the five leagues added and taken out on 2026-12-12 left ESPN pages
+  stored, and every ESPN load since crashed on them (`KeyError: 'TUR1'`). Pro still supplied results, so it
+  went unnoticed; after Pro it would have stopped ESPN results and kick-off times everywhere. The loader now skips
+  a league that is no longer in settings.
 - *Budget*: the collector reads the plan from API-Football's /status and drops to the free plan's by itself.
 - Players, line-ups, injuries and coaches are not used by the live models today; if a later run picks them, the
   same stopped-group rule takes them out again.
