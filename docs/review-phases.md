@@ -113,9 +113,11 @@ Tests: `tests/test_review_phase9.py`, and the wider checks in `tests/test_odds_f
 | **ML 11** the tests couldn't catch ML 1 and ML 10 | Added both, on the whole input build. The point-in-time test uses two leagues with five matches each Saturday (every team once per matchday) and changes the day's first and last match: with the old per-match update put back, it fails. | `tests/test_review_phase9.py` |
 | **ML 15** the odds check covered `backend/models` only | The functions that fit or apply anything that changes a chance in `training.py`, `forward.py`, `evaluation/picks.py` and `patterns.py` are scanned like model code and may not name a price at all. `_train` reads prices for the simulated-bets report: a data-flow check requires they go only into `evaluate()`. | `tests/test_odds_firewall.py` |
 
-For the owner's judgement (ML 15, unchanged): the pick correction learns only from the model's chance and the result,
-but the picks it learns from were chosen by comparing the model with a price. It doesn't touch the models, the
-forward test or training. Phase 10 decides whether it is used at all (ML 2).
+ML 15, the owner's question, **decided 2026-12-13: the pick correction stays.** It learns only from the model's chance
+and the result, but the picks it learns from were chosen by comparing the model with a price. It doesn't touch the
+models, the forward test or training. Asked in plain words, the owner left it to Claude; it stays because odds never
+enter a model and it makes the chances on chosen picks more honest. Phase 10 still decides whether it is used at all
+(ML 2).
 
 ML 16 (numbers in model code) was done in phases 5 and 7: the seed, early-stop step, gradient clip and Dixon-Coles /
 Elo limits are settings.
