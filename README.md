@@ -360,7 +360,8 @@ should read that file, take the next phase marked "To do" (Part A before Part B)
 **Re-check of the model review (2026-12-13).** Every finding was checked again against the code, not the notes.
 All 16 hold, including after later work (forward selection, tuning, new input groups). One point inside ML 5 had been
 missed: the forward-test temperature adjusted 1X2 only. Now each goal market has its own temperature, by the same
-rules (none in use yet: 283 matches). Still open for the owner: ML 15's question (see `docs/review-phases.md`).
+rules (none in use yet: 283 matches). ML 15's question was decided on 2026-12-13: the pick correction stays (it
+learns from picks that a price helped choose, but odds never enter a model; see `docs/review-phases.md`).
 
 **Phase 13 (done 2026-12-09): the smaller items. Part B of the reviews is finished** (details in
 `docs/review-phases.md`).
