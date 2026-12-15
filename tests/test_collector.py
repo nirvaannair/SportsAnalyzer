@@ -354,6 +354,13 @@ def test_health_tells_working_stalled_failing_and_waiting_apart() -> None:
     failing = health(**{**base, "waiting": 0, "failed": 1, "errors_today": 3, "last_outcome": None,
                         "last_error": "Network error: ConnectTimeout"}, last_request=None)
     assert failing["state"] == "failing" and "ConnectTimeout" in failing["text"]
+    # "last success" is the last request that worked, never the last attempt (ClubElo, 2026-12-15).
+    tried = health(**{**base, "last_outcome": "retry", "last_error": "Network error: ConnectError"},
+                   last_request=now - timedelta(minutes=3))
+    assert "last success never" in tried["text"]
+    worked = health(**{**base, "last_outcome": "retry", "last_error": "x"}, last_request=now,
+                    last_success=now - timedelta(minutes=5))
+    assert "last success 5 min ago" in worked["text"]
     assert health(**{**base, "waiting": 0}, last_request=now)["state"] == "idle"
     assert health(**{**base, "used": 7300}, last_request=now - timedelta(hours=1))["state"] == "paused"
     assert health(**{**base, "enabled": False}, last_request=None)["state"] == "off"
