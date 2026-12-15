@@ -1784,7 +1784,8 @@ at epoch 2; `nn_auto` is worse than `nn`; the stored `xgb` backtest is 203 rows 
    OpenLigaDB and football-data.co.uk keep the current season coming. The collector drops to the free plan by
    itself after Pro (see Known issues). Optional while Pro lasts: fetch **confirmed lineups** about 50 minutes before
    kickoff (`fixtures?ids=` for upcoming matches) and re-predict with the real XI.
-1. **ClubElo:** retry api.clubelo.com; once it answers, check its method page for odds. If it uses results only,
+1. **ClubElo (2026-12-15): switched off.** ClubElo retired api.clubelo.com (it never answered this app) and its new site has no data download or method page. The Data sources card had said "last success 3 min ago": that was the last attempt; it now shows the last request that worked. If the API comes back: switch it on, then check its method page for odds.
+   (Old note:) retry api.clubelo.com; once it answers, check its method page for odds. If it uses results only,
    set `collector.providers.clubelo.verified_odds_free = true`, check `unmatched_clubs()`, and A/B test the group.
 1. **Patterns page:** check after each weekly retrain whether anything gets confirmed and whether Over/Under 2.5
    crosses the adoption bar. Optional next upgrades: hyper-parameter search (Optuna) inside the weekly retrain, and

@@ -1227,7 +1227,7 @@ def health(*, failed: int, **kwargs: Any) -> dict[str, str]:
 def _health(*, master: bool, enabled: bool, configured: bool, paused_until: datetime | None, reason: str | None,
             waiting: int, failed: int, last_request: datetime | None, last_outcome: str | None, last_error: str | None,
             errors_today: int, used: int, budget: int, running_since: datetime | None,
-            now: datetime | None = None) -> dict[str, str]:
+            last_success: datetime | None = None, now: datetime | None = None) -> dict[str, str]:
     """Is this provider really collecting? -> {state, text}. state: off | working | idle | paused | failing | stalled.
 
     Stalled = it has requests waiting and budget left, isn't paused, the collector has been running for a while,
@@ -1242,7 +1242,10 @@ def _health(*, master: bool, enabled: bool, configured: bool, paused_until: date
     if paused_until and paused_until > now:
         return {"state": "paused", "text": f"Waiting: {reason or 'paused'} (resumes {paused_until:%H:%M} UTC)"}
     if last_outcome in ("retry", "failed", "auth", "quota") or (failed and not waiting and errors_today):
-        return {"state": "failing", "text": f"Failing: {last_error or 'the last requests failed'} (last success {ago})"}
+        # The last request that worked, not the last attempt: "last success 3 min ago" was shown for ClubElo, which
+        # had never answered once (2026-12-15).
+        success = "never" if last_success is None else _ago(now - last_success)
+        return {"state": "failing", "text": f"Failing: {last_error or 'the last requests failed'} (last success {success})"}
     if waiting and used < budget and running_since and now - running_since > quiet \
             and (last_request is None or now - last_request > quiet):
         return {"state": "stalled", "text": f"Stalled: {waiting:,} requests waiting and budget left, but nothing "
@@ -1303,13 +1306,15 @@ async def overview(session: AsyncSession) -> dict[str, Any]:
         if p.settings.get("monthly_quota"):
             budget = min(budget, await credit_allowance(session, name, u.requests if u else 0))
         last_request = runtime.get("last_at") or (recent[0].done_at if recent else None)
+        last_success = (await session.execute(select(func.max(CollectorTask.done_at)).where(
+            CollectorTask.provider == name, CollectorTask.status == "done"))).scalar_one_or_none()
         status = health(
             master=state["enabled"], enabled=state["providers"][name]["enabled"], configured=p.configured(),
             paused_until=runtime.get("paused_until"), reason=runtime.get("reason"),
             waiting=queue.get("pending", 0) - held, failed=queue.get("failed", 0), last_request=last_request,
             last_outcome=runtime.get("last_outcome"), last_error=runtime.get("last_error") or last_error,
             errors_today=u.errors if u else 0, used=u.requests if u else 0, budget=budget,
-            running_since=LOOP.get("started_at"))
+            running_since=LOOP.get("started_at"), last_success=last_success)
         providers.append({
             "name": name, "label": p.label, "plan": _plan_text(name), "collects": p.collects, "signup_url": p.signup_url,
             "needs_key": p.key_env is not None, "key_env": p.key_env, "configured": p.configured(),

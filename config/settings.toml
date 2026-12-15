@@ -1515,10 +1515,13 @@ max_level = 2
 aliases = {}                    # ClubElo club name -> one of our names for it, where the name matcher can't place it
 # The clubelo feature group stays blank until ClubElo's method has been checked to use match results only
 # (no bookmaker odds). The site was unreachable on 2026-12-04, so it couldn't be checked yet.
+# 2026-12-15: ClubElo has retired api.clubelo.com (it never answered this app; the route reaches the server but no web
+# request is answered) and its new site (clubelo.com) has no data download and no method page, so the provider was
+# switched off on the Data sources page. Switch it on again if the API comes back.
 verified_odds_free = false
 min_interval_seconds = 5.0
 default_daily_budget = 400
-collects = "Elo ratings of every club in our countries (two divisions), with the full history of each, for a cross-league strength input. The model input stays off until ClubElo's method is checked to be odds-free."
+collects = "Elo ratings of every club in our countries (two divisions), with the full history of each, for a cross-league strength input. Switched off 2026-12-15: ClubElo retired this download service (its new site has none). The model input stays off until ClubElo's method is checked to be odds-free."
 
 [collector.providers.bzzoiro]
 label = "Bzzoiro Sports Data"
