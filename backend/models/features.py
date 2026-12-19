@@ -33,6 +33,7 @@ from backend.models.players import (
     PLAYER_FEATURES,
     player_features,
 )
+from backend.models.stakes import STAKES_MATCH_FEATURES, STAKES_SIDE_FEATURES, stakes_features
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +69,8 @@ SIDE_FEATURES: tuple[str, ...] = (
     *EXTRA_SIDE_FEATURES,
     # season context: promoted / relegated last summer
     *CONTEXT_SIDE_FEATURES,
+    # what's at stake: league table position and whether anything is left to play for (backend/models/stakes.py)
+    *STAKES_SIDE_FEATURES,
 )
 NEWS_FEATURES: tuple[str, ...] = ("news_n7", "news_sentiment7", "news_injury7")
 NEWS_GROUP_FEATURES: tuple[str, ...] = (*NEWS_FEATURES, *NEWS_PLAYER_FEATURES)
@@ -84,6 +87,7 @@ FEATURE_GROUPS: dict[str, tuple[str, ...]] = {
     "europe": tuple(f"{side}_{f}" for side in ("home", "away") for f in EUROPE_FEATURES),
     **EXTRA_GROUPS,
     "context": (*(f"{side}_{f}" for side in ("home", "away") for f in CONTEXT_SIDE_FEATURES), "league_goals_season"),
+    "stakes": (*(f"{side}_{f}" for side in ("home", "away") for f in STAKES_SIDE_FEATURES), *STAKES_MATCH_FEATURES),
 }
 
 
@@ -246,6 +250,7 @@ MATCH_FEATURES: tuple[str, ...] = (
     "h2h_n", "h2h_gd", "h2h_goals",
     *EXTRA_MATCH_FEATURES,
     "league_goals_season",  # season context group: the league's goals per game so far this season
+    *STAKES_MATCH_FEATURES,  # stakes group: who still has something to play for
 )
 FEATURE_COLUMNS: tuple[str, ...] = (
     *(f"home_{f}" for f in SIDE_FEATURES),
@@ -448,6 +453,7 @@ def build_features(matches: pd.DataFrame, lineups: pd.DataFrame | None = None,
     if extra_inputs:  # backend/models/extra_inputs.load_extra_inputs
         out = out.merge(extra_features(matches, extra_inputs), on="match_id", how="left")
     out = out.merge(_season_context(matches), on="match_id", how="left")
+    out = out.merge(stakes_features(matches), on="match_id", how="left")
     optional = [c for group in FEATURE_GROUPS.values() for c in group]
     missing = [c for c in optional if c not in out]
     if missing:  # add all absent groups at once (one concat, not many inserts)

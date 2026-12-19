@@ -1732,6 +1732,11 @@ default = false
 label = "Season context"
 about = "Promoted / relegated sides and the league's goals per game so far this season. Proposed by the pattern finder; only tested when a confirmed pattern points to it."
 
+[training.feature_groups.stakes]
+default = false
+label = "What's at stake"
+about = "Each side's league table before the match, from our own results: games left, points needed to reach the next place that matters (title, Europe, promotion, play-offs) and its cushion over the one below, and whether it still has anything to play for. Late in the season the back-test models lost most to the prices in games where one side had nothing left to play for."
+
 [training.feature_groups.af_stats]
 default = false
 label = "Match stats form (API-Football)"
@@ -1936,6 +1941,13 @@ squad = { players = 16, prior_minutes = 900, min_minutes = 450, change_window_da
 # Last season's quality (team_quality group): last season's final league table (af_standings, used once API-Football
 # updated it on or after that league-season's last match) and xG per game over at least xg_min_matches matches.
 team_quality = { xg_min_matches = 10 }
+# What's at stake (stakes group, backend/models/stakes.py): each side's league table before the match, from our own
+# results on earlier days. lines: the places that matter in each league's table; a line k sits between place k and
+# k + 1 (title, Champions League, Europe; automatic promotion and play-offs in second divisions); a negative k counts
+# from the bottom (-3 = above the bottom three; -2 and -3 together = a relegation play-off place). "Points needed" to
+# reach the line above and the "cushion" over the line below are shares of the points still to play, capped at cap; a
+# side still has something to play for when one of them is at most reach. A league not listed gets blanks.
+stakes = { cap = 2.0, reach = 1.0, lines = { ENG1 = [1, 4, 6, -3], ENG2 = [2, 6, -3], ESP1 = [1, 4, 6, -3], ESP2 = [2, 6, -4], ITA1 = [1, 4, 6, -3], ITA2 = [2, 8, -5, -3], GER1 = [1, 4, 6, -3, -2], GER2 = [2, 3, -3, -2], FRA1 = [1, 4, 6, -3, -2], FRA2 = [2, 5, -3, -2] } }
 # API-Football injury list types -> our two injury features
 injury_types = { missing = ["Missing Fixture"], doubtful = ["Questionable"] }
 # Per-team match stats used as features (ESPN names, and af_* from API-Football; af_expected_goals = xG)
@@ -2856,6 +2868,21 @@ column = "season_progress"
 kind = "bins"
 edges = [-inf, 0.2, 0.75, inf]
 names = ["early season", "mid season", "late season"]
+
+# What's at stake (backend/models/stakes.py): who still has something to play for in the league table.
+[[patterns.facets]]
+key = "motivation"
+column = "stk_motivation"
+kind = "bins"
+edges = [-inf, -0.5, 0.5, inf]
+names = ["only the away side still plays for something", "both or neither side still play for something", "only the home side still plays for something"]
+
+[[patterns.facets]]
+key = "dead_rubber"
+column = "stk_both_dead"
+kind = "bins"
+edges = [0.5, 1.5]
+names = ["neither side has anything left to play for"]
 
 [[patterns.facets]]
 key = "month"

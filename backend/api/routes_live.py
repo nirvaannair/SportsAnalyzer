@@ -91,6 +91,10 @@ _WORDS = {
     "tq_rank_share": "league place last season (0 = top)", "tq_venue_ppg": "home/away points per game last season",
     "tq_xg_pg": "xG per game last season", "tq_xga_pg": "xG conceded per game last season",
     "tq_ppg_prev2": "points per game two seasons ago", "tq_division_change": "promoted (+1) / relegated (-1)",
+    "stk_left": "share of league games still to play", "stk_up": "points needed for the next place that matters",
+    "stk_down": "cushion over the place below that matters", "stk_open": "still plays for something (1) or not (0)",
+    "stk_motivation": "only home (+1) / only away (-1) still plays for something",
+    "stk_both_dead": "neither side has anything left to play for",
 }
 # Kind of data each input comes from (first match wins), for the "what it is based on" view.
 _KINDS: tuple[tuple[str, str], ...] = (
@@ -99,7 +103,7 @@ _KINDS: tuple[tuple[str, str], ...] = (
     (r"^(elo|att|def|sot_att|sot_def|rating_)", "Team strength"), (r"^h2h_", "Head to head"),
     (r"^(rest_days|played_|season_progress|month)", "Schedule"), (r"^(tier|league_code)", "League"),
     (r"^(promoted|relegated|league_goals_season)", "Season context"),
-    (r"^sq_", "Squad strength"), (r"^sqc_", "Squad changes"), (r"^tq_", "Last season's quality"),
+    (r"^stk_", "What's at stake"), (r"^sq_", "Squad strength"), (r"^sqc_", "Squad changes"), (r"^tq_", "Last season's quality"),
     (r"^bzs_", "Match stats (Bzzoiro)"), (r"^bzx_", "xG (Bzzoiro)"),
     (r".", "Recent form"),
 )
