@@ -778,7 +778,7 @@ export type SlipStrategy = {
     markets: string[]; leagues: string[]; max_slips_per_flow: number; max_flows_per_day: number
     flow_step: number | null; multi_legs: number; target_odds: number | null
     target_window: [number, number] | null; stake_pct: number; kelly_fraction: number; starting_bet: number | null
-    reinvest_pct: number; max_stake: number; pick_by: 'value' | 'chance'
+    reinvest_pct: number; max_stake: number; pick_by: 'value' | 'chance'; value_rule?: boolean
   }
   available: number; wallet: number | null; ladder_stake: number | null; analysed: number; candidates: number
   funnel: SlipFunnelStage[]; selections: { key: string; label: string; count: number }[]
