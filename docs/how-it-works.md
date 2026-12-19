@@ -153,6 +153,13 @@ match, so nothing from the match itself or later can leak in. The groups are:
     fetched after that season ended. A club whose transfer list is older than
     `features.squad.transfers_max_age_days` has an unknown squad. After API-Football Pro ends the 2026/27 totals
     stay mid-season, so from 2027/28 these groups go blank and auto-selection drops them by itself.
+- **What's at stake** (`backend/models/stakes.py`, 2026-12-19): each side's league table before the match, built
+  from our own results on earlier days: share of games left, points needed to reach the next place that matters
+  (title, Europe, promotion, play-offs; `features.stakes.lines`) and the cushion over the one below, whether it still
+  plays for anything, and per match who still does. In the back-test the models fell twice as far behind the prices
+  in a season's last three rounds, mostly in games where one side had nothing left to play for. Needs no provider,
+  so it keeps working after API-Football Pro ends. The pattern finder can also cut on it (`motivation`,
+  `dead_rubber` facets).
 
 Each group can be switched on or off. The weekly training's auto-selection keeps a group only if it improves
 held-out seasons (`select_feature_groups` in `backend/training.py`):
