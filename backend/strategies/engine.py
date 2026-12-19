@@ -598,7 +598,8 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
                           models_n=len(views) if checks else 0)
             # Multis judge value on the whole slip; each leg only has to be fair value or better.
             failed = ineligible_reasons(c, min_edge=leg_edge, min_price=strategy.min_price,
-                                        max_price=strategy.max_price, markets=strategy.markets, real_money=real,
+                                        max_price=leg_max_price(strategy, real), markets=strategy.markets,
+                                        real_money=real,
                                         min_prob=strategy.min_prob, max_prob=strategy.max_prob)
             if checks and not models_agree(c):
                 failed.append("agree")
@@ -654,6 +655,15 @@ def leg_value_floor(strategy: Strategy) -> float:
     if strategy.bet_style == "multi":
         return strategy.leg_min_edge if strategy.leg_min_edge is not None else cfg("strategies.multi.min_leg_edge")
     return strategy.min_edge
+
+
+def leg_max_price(strategy: Strategy, real: bool) -> float:
+    """Highest odds per match. Paper slips in the simple setup may go up to strategies.simple.paper_max_price (owner,
+    2026-12-19: today's only value legs were draws at 3.3-5.2, above the 3.0 limit); real slips keep the strategy's
+    own limit."""
+    if real or strategy.pick_by != "chance":
+        return strategy.max_price
+    return max(strategy.max_price, cfg("strategies.simple.paper_max_price"))
 
 
 def has_value_rule(strategy: Strategy) -> bool:
