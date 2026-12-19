@@ -44,7 +44,14 @@ from backend.database.models import (
 )
 from backend.execution.stake_parse import is_simulated
 from backend.strategies.core import Candidate, best_per_market
-from backend.strategies.engine import REAL_MODES, has_value_rule, plan, sure_note, target_window
+from backend.strategies.engine import (
+    REAL_MODES,
+    has_value_rule,
+    leg_max_price,
+    plan,
+    sure_note,
+    target_window,
+)
 
 SELECTION_LABEL = {("1x2", "home"): "{home} to win", ("1x2", "draw"): "Draw", ("1x2", "away"): "{away} to win",
                    ("ou25", "over"): "Over 2.5 goals", ("ou25", "under"): "Under 2.5 goals",
@@ -135,7 +142,7 @@ async def stake_funnel(session: AsyncSession, now: datetime) -> dict[str, Any]:
 
 # --------------------------------------------------------------------------- 2. per strategy
 
-def _rule_text(code: str, c: Candidate, s: Strategy, leg_edge: float) -> str:
+def _rule_text(code: str, c: Candidate, s: Strategy, leg_edge: float, max_price: float) -> str:
     if code == "market":
         return f"{MARKET_NAMES.get(c.market, c.market)} is not one of this strategy's markets"
     if code == "no_value":
@@ -147,7 +154,7 @@ def _rule_text(code: str, c: Candidate, s: Strategy, leg_edge: float) -> str:
     if code == "band":
         return f"chance {c.p:.0%} is outside this strategy's {s.min_prob:.0%}–{s.max_prob:.0%} band"
     if code == "price":
-        return f"price {c.price:.2f} is outside this strategy's {s.min_price:g}–{s.max_price:g} odds range"
+        return f"price {c.price:.2f} is outside this strategy's {s.min_price:g}–{max_price:g} odds range"
     if code == "agree":
         if c.models_low is None or c.models_n < cfg("strategies.simple.min_models"):
             return f"only {c.models_n} model(s) have a chance for it (needs {cfg('strategies.simple.min_models')})"
@@ -269,7 +276,8 @@ def _checks(c: Candidate, s: Strategy, leg_edge: float, real: bool, row: dict[st
         out.append(f"Value {c.edge:+.1%} (each {'leg' if s.bet_style == 'multi' else 'bet'} needs {leg_edge:.0%}+)")
     if s.min_prob > 0 or s.max_prob < 1:
         out.append(f"Chance inside the {s.min_prob:.0%}–{s.max_prob:.0%} band")
-    out.append(f"Odds inside {s.min_price:g}–{s.max_price:g}")
+    out.append(f"Odds inside {s.min_price:g}–{leg_max_price(s, real):g}"
+               + (" (paper slips may go higher than real ones)" if leg_max_price(s, real) > s.max_price else ""))
     if sure:
         out.append(f"Very sure: {c.p:.0%} ≥ {sure['min_chance']:.0%} (only-very-sure mode)")
     if s.bet_style == "multi":
@@ -421,7 +429,8 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
     for row in priced_rows:
         code = first_rule(row, leg_edge)
         if code:
-            rejected.append((row["candidate"], _rule_text(code, row["candidate"], s, leg_edge)))
+            rejected.append((row["candidate"], _rule_text(code, row["candidate"], s, leg_edge,
+                                                          leg_max_price(s, real))))
     rejected += [(c, f"chance {c.p:.0%} is below the {sure['min_chance']:.0%} only-very-sure bar") for c in not_sure]
     rejected += [(c, _not_chosen_reason(s, planned, c, chosen)) for c in pool if c not in chosen]
     rejected.sort(key=lambda x: -x[0].edge)
@@ -462,7 +471,7 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
         "what_happens": _what_happens(s, execution_on, planned.get("mode"), planned.get("chain_from"),
                                       planned.get("flow_step")),
         "rules": {"leg_edge": leg_edge, "min_edge": s.min_edge, "min_prob": s.min_prob, "max_prob": s.max_prob,
-                  "min_price": s.min_price, "max_price": s.max_price, "markets": s.markets, "leagues": s.leagues,
+                  "min_price": s.min_price, "max_price": leg_max_price(s, real), "markets": s.markets, "leagues": s.leagues,
                   "max_slips_per_flow": s.max_slips_per_flow, "max_flows_per_day": s.max_flows_per_day,
                   "flow_step": planned.get("flow_step"), "multi_legs": s.multi_legs, "target_odds": s.target_odds,
                   "target_window": target_window(s), "pick_by": s.pick_by, "value_rule": has_value_rule(s),
