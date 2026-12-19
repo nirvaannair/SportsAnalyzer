@@ -10,11 +10,17 @@ predicted (e.g. blend: Over/Under value picks said 51%, won 33%).
 What: from the real results of settled picks (forward-test value picks of every model, plus every
 paper and real bet leg), a Bayesian logistic map per model and market:
 
-    logit(p') = a + b * logit(p) + u[league]
+    logit(p') = a + b * logit(p) + u[league] + v[market, selection]
 
 fitted in three levels, each shrunk towards the one above: pooled over all models and markets
 (shrunk towards "no change": a = 0, b = 1), per market, per model and market. League offsets u
-(shrunk towards 0) show where picks do better or worse than predicted. With few results it stays
+(shrunk towards 0) show where picks do better or worse than predicted. Selection offsets v (shrunk towards 0, one per
+market and selection, 2026-12-19) do the same per side of a market: on the back-test's value picks, draws were
+over-claimed by about 3 points and home and away wins by about 6, so one map per market cut draws too far (held out
+by season, the offsets lowered the neural net's 1X2 pick log loss by 0.0006 [0.0002, 0.0011]). Live picks (the
+forward test, paper and real legs) count picks.live_weight times a back-test pick: the back-test's 31,000 picks were
+drowning the live ones, and fitting on the back-test plus the earlier live picks scored the later live picks better
+with live picks weighted 10x, on all three date splits tried (log loss 0.0014-0.0022 lower). With few results it stays
 close to "no change" and moves as evidence comes in. A pick that several models chose counts once
 in the pooled fits (one match, one result).
 
@@ -102,22 +108,35 @@ def fit_all(frame: pd.DataFrame) -> dict[str, Any]:
     c = cfg("picks")
     z, y = logit(frame["p"].to_numpy()), frame["won"].to_numpy(dtype=float)
     key = _pick_key(frame)
-    w = (1.0 / key.map(key.value_counts())).to_numpy(dtype=float)  # one unit per distinct pick
+    # One unit per distinct pick; a live pick (forward test, paper and real legs: prices and season as we bet them now)
+    # counts picks.live_weight times a back-test pick.
+    live = (frame["source"] != "backtest").to_numpy() if "source" in frame else np.zeros(len(frame), dtype=bool)
+    boost = np.where(live, float(c["live_weight"]), 1.0)
+    unit = (1.0 / key.map(key.value_counts())).to_numpy(dtype=float)
+    w = unit * boost
     leagues = frame["league"].fillna("?").astype(str)
     names = sorted(leagues.unique())
     groups = leagues.map({name: i for i, name in enumerate(names)}).to_numpy()
     a, b, u = fit_map(z, y, w, sd_a=c["prior_sd_intercept"], sd_b=c["prior_sd_slope"],
                       groups=groups, sd_group=c["league_sd"])
     offset = u[groups]
-    markets: dict[str, dict[str, float]] = {}
+    selections = frame["selection"].fillna("?").astype(str).to_numpy()
+    markets: dict[str, dict[str, Any]] = {}
     for market, idx in frame.groupby("market").indices.items():
-        am, bm, _ = fit_map(z[idx], y[idx], w[idx], a0=a, b0=b, sd_a=c["child_sd_intercept"],
-                            sd_b=c["child_sd_slope"], offset=offset[idx])
-        markets[str(market)] = {"a": round(am, 4), "b": round(bm, 4), "n": round(float(w[idx].sum()), 1)}
+        sel_names = sorted(set(selections[idx]))
+        sel_groups = np.array([sel_names.index(s) for s in selections[idx]])
+        am, bm, v = fit_map(z[idx], y[idx], w[idx], a0=a, b0=b, sd_a=c["child_sd_intercept"],
+                            sd_b=c["child_sd_slope"], offset=offset[idx], groups=sel_groups,
+                            sd_group=c["selection_sd"])
+        offset[idx] = offset[idx] + v[sel_groups]  # the model-level maps keep the selection offsets fixed
+        markets[str(market)] = {"a": round(am, 4), "b": round(bm, 4), "n": round(float(unit[idx].sum()), 1),
+                                "selections": {name: {"v": round(float(v[i]), 4),
+                                                      "n": int((sel_groups == i).sum())}
+                                               for i, name in enumerate(sel_names)}}
     models: dict[str, dict[str, dict[str, float]]] = {}
     for (model, market), idx in frame.groupby(["model", "market"]).indices.items():
         parent = markets[str(market)]
-        am, bm, _ = fit_map(z[idx], y[idx], np.ones(len(idx)), a0=parent["a"], b0=parent["b"],
+        am, bm, _ = fit_map(z[idx], y[idx], boost[idx], a0=parent["a"], b0=parent["b"],
                             sd_a=c["child_sd_intercept"], sd_b=c["child_sd_slope"], offset=offset[idx])
         models.setdefault(str(model), {})[str(market)] = {"a": round(am, 4), "b": round(bm, 4), "n": int(len(idx))}
     counts = leagues.groupby(leagues).size()
@@ -133,18 +152,25 @@ def _params(state: dict[str, Any], model: str | None, market: str | None) -> dic
             or (state.get("markets") or {}).get(market or "") or state["pooled"])
 
 
+def selection_offset(state: dict[str, Any], market: str | None, selection: str | None) -> float:
+    """The learned offset of one side of a market (0 when unknown, or for a map fitted before offsets existed)."""
+    found = ((state.get("markets") or {}).get(market or "") or {}).get("selections") or {}
+    return float((found.get(selection or "?") or {}).get("v", 0.0))
+
+
 def corrected(state: dict[str, Any] | None, model: str | None, market: str | None, league: str | None,
-              p: float) -> float:
+              p: float, selection: str | None = None) -> float:
     """The chance to bet with: the model's p through the learned map (unchanged until active)."""
     if not state or not state.get("active") or p is None:
         return p
     params = _params(state, model, market)
     u = ((state.get("leagues") or {}).get(league or "?") or {}).get("u", 0.0)
-    return float(expit(params["a"] + params["b"] * float(logit(p)) + u))
+    v = selection_offset(state, market, selection)
+    return float(expit(params["a"] + params["b"] * float(logit(p)) + u + v))
 
 
 def apply_frame(state: dict[str, Any], frame: pd.DataFrame) -> np.ndarray:
-    return np.array([corrected(state, r.model, r.market, r.league, r.p) for r in frame.itertuples()])
+    return np.array([corrected(state, r.model, r.market, r.league, r.p, r.selection) for r in frame.itertuples()])
 
 
 # ----------------------------------------------------------------------------- honest check
@@ -361,16 +387,16 @@ async def refresh(session: AsyncSession, force: bool = False) -> dict[str, Any]:
 
 
 async def corrector(session: AsyncSession) -> Callable[..., float]:
-    """A function (model, market, league, p, p_untempered=None) -> the chance to bet with. Identity when switched
+    """A function (model, market, league, p, p_untempered=None, selection=None) -> the chance to bet with. Identity when switched
     off. The map is fitted on the model's own chances before the forward-test temperature, so it is applied to that
     same chance when given (code review L9: applied to a tempered chance, value picks were shrunk twice)."""
     state = await load_state(session) if cfg("picks.apply_to_strategies") else {}
 
     def fix(model: str | None, market: str | None, league: str | None, p: float,
-            p_untempered: float | None = None) -> float:
+            p_untempered: float | None = None, selection: str | None = None) -> float:
         if not state or not state.get("active") or p is None:
             return p
-        return corrected(state, model, market, league, p if p_untempered is None else p_untempered)
+        return corrected(state, model, market, league, p if p_untempered is None else p_untempered, selection)
 
     return fix
 

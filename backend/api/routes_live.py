@@ -348,7 +348,7 @@ async def overview() -> dict[str, Any]:
             else:  # under / no: the other side of the goal market's own chance
                 base = untempered.get("p_over25" if market == "ou25" else "p_btts")
                 p_fit = None if base is None else 1 - base
-            p = fix(default, market, league, float(p_raw), p_fit) if p_raw is not None else None
+            p = fix(default, market, league, float(p_raw), p_fit, selection) if p_raw is not None else None
             key = (match.id, market, selection)
             price = prices.get(key, (None, None))[0]
             price_source = "stake" if price else None

@@ -130,7 +130,8 @@ async def summary(session: AsyncSession, source: str = "bets") -> dict[str, Any]
     decided = decided.copy()
     modelled = decided["p"].notna() & decided["market"].notna()
     with_p = decided[modelled].copy()
-    with_p["p_corrected"] = [corrected(state, r.model, r.market, r.league, r.p) for r in with_p.itertuples()] \
+    with_p["p_corrected"] = [corrected(state, r.model, r.market, r.league, r.p, r.selection)
+                             for r in with_p.itertuples()] \
         if not with_p.empty else []
     with_p["price_band"] = with_p["price"].map(lambda v: band(v, cfg("bets.price_bands")))
     with_p["prob_band"] = with_p["p"].map(lambda v: band(v, cfg("bets.prob_bands")))

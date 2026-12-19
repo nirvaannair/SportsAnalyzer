@@ -586,12 +586,12 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
                 continue
             priced.add(pred["match_id"])
             p_fit = (pred.get("p_untempered") or pred["p"]).get((market, selection))
-            chance = fix(strategy.model, market, pred["league"], float(p), p_fit)
+            chance = fix(strategy.model, market, pred["league"], float(p), p_fit, selection)
             views = [chance]
             for name, by_match in checks.items():
                 other = (by_match.get(pred["match_id"]) or {}).get((market, selection))
                 if other is not None:
-                    views.append(fix(name, market, pred["league"], *other))
+                    views.append(fix(name, market, pred["league"], *other, selection))
             c = Candidate(pred["match_id"], market, selection, chance, price, source, outcome_id, p_raw=float(p),
                           p_untempered=None if p_fit is None else float(p_fit),
                           models_low=min(views) if checks else None, models_high=max(views) if checks else None,

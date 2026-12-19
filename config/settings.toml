@@ -2795,6 +2795,8 @@ prior_sd_slope = 0.3
 child_sd_intercept = 0.25       # ... and a market's or a model's own correction from the level above
 child_sd_slope = 0.15
 league_sd = 0.2                 # league offsets: where picks do better or worse (shrunk towards 0)
+selection_sd = 0.2              # selection offsets (home / draw / away, over / under, yes / no), shrunk towards 0
+live_weight = 10                # a live pick (forward test, paper and real legs) counts this many back-test picks
 p_clip = [0.01, 0.99]           # chances are kept inside this range on the logit scale
 cv_folds = 5                    # cross-validated check: matches split into this many groups
 
