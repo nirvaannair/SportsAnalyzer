@@ -540,12 +540,7 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
     market_px = {} if real else await market_prices(session, ids)
 
     multi = strategy.bet_style == "multi"
-    if strategy.pick_by == "chance":  # simple setup: no value rule, the best chance decides (choose_multi)
-        leg_edge = -1.0  # maths, not a tunable: chance x price - 1 is never below -1, so every pick passes
-    elif multi:  # each leg: the strategy's own leg value if set, else the global minimum (fair value)
-        leg_edge = strategy.leg_min_edge if strategy.leg_min_edge is not None else cfg("strategies.multi.min_leg_edge")
-    else:
-        leg_edge = strategy.min_edge
+    leg_edge = leg_value_floor(strategy)
     candidates, priced = [], set()
 
     def note(pred: dict[str, Any], market: str, selection: str, p: float, stage: str, **extra: Any) -> None:
@@ -647,6 +642,26 @@ def same_setups(strategies: list[Strategy]) -> dict[int, list[str]]:
             for s in group}
 
 
+def leg_value_floor(strategy: Strategy) -> float:
+    """The least value (corrected chance x price - 1) each leg or single must have.
+
+    Simple setup: strategies.simple.min_leg_value (owner, 2026-12-19: every leg must be value by the corrected chance;
+    among those legs the best chance still decides, choose_multi). -1 = no value rule (2026-12-04 to 2026-12-19: the
+    likeliest legs were expected to lose 11-19% each by the app's own corrected chances). Value strategies: each leg
+    its own leg value if set, else the global minimum; a single its strategy's minimum."""
+    if strategy.pick_by == "chance":
+        return float(cfg("strategies.simple.min_leg_value"))
+    if strategy.bet_style == "multi":
+        return strategy.leg_min_edge if strategy.leg_min_edge is not None else cfg("strategies.multi.min_leg_edge")
+    return strategy.min_edge
+
+
+def has_value_rule(strategy: Strategy) -> bool:
+    """False only for a simple setup with the value rule switched off (min_leg_value -1: chance x price - 1 is never
+    below -1, so every pick passes)."""
+    return strategy.pick_by != "chance" or leg_value_floor(strategy) > -1
+
+
 def models_agree(c: Candidate) -> bool:
     """Simple setup: enough check models have this pick and none is far less sure than the strategy's model."""
     simple = cfg("strategies.simple")
@@ -686,12 +701,13 @@ def choose_multi(strategy: Strategy, candidates: list[Candidate]):
 
 def _no_multi_note(strategy: Strategy) -> str:
     if strategy.pick_by == "chance":
+        value = (f" with {leg_value_floor(strategy):.0%}+ value on every leg" if has_value_rule(strategy) else "")
         if strategy.target_odds:
             matches = (f"{strategy.multi_legs} matches" if strategy.multi_legs
                        else f"{cfg('strategies.simple.min_legs')} or more matches")
-            return (f"no slip of {matches} stays at or under {strategy.target_odds:g} total odds "
+            return (f"no slip of {matches}{value} stays at or under {strategy.target_odds:g} total odds "
                     f"from the matches left to bet")
-        return f"fewer than {strategy.multi_legs} matches left to bet"
+        return f"fewer than {strategy.multi_legs} matches{value} left to bet"
     if strategy.target_odds:
         tol = cfg("strategies.multi.target_tolerance")
         return (f"no slip between {strategy.target_odds * (1 - tol):.2f} and {strategy.target_odds * (1 + tol):.2f} "

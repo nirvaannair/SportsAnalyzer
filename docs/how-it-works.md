@@ -335,7 +335,11 @@ Prices are used here only to score and to pay out, never as model inputs. Settin
      stake per slip, slips per flow and flows per day. `best_chance_multi` searches every combination of exactly that many matches
      (one pick per match, any market, each priced within the strategy's odds per match) for the slip whose total odds
      are **at or under** the maximum with the **highest chance of winning** by the model. If no slip of that many
-     matches stays under it, nothing is bet. Total odds 0 = no limit: the likeliest pick of each match. No value rule. Each slip uses matches not already on an open slip.
+     matches stays under it, nothing is bet. Total odds 0 = no limit: the likeliest pick of each match. **Value on every
+     leg** (owner, 2026-12-19): only picks whose corrected chance x price - 1 is at least
+     `strategies.simple.min_leg_value` (0 = fair value) can go on a slip; the best chance decides among them. Before
+     that there was no value rule, and by the app's own corrected chances each slip was expected to lose 25-37% of its
+     stake. Each slip uses matches not already on an open slip.
    - Stake size: flat, Kelly or compounding from the strategy's pot (`reinvest_pct` of each win goes back in).
    - Mode decides what happens next. **Paper** only records it. **Approve** creates a Stake order that waits for
      your click. **Auto** creates an already-approved order.

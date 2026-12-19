@@ -1108,7 +1108,8 @@ class Strategy(Base):
     drawdown_stop_pct: Mapped[float] = mapped_column(Float, nullable=False, server_default="20")
     starting_bet: Mapped[float | None] = mapped_column(Float)  # compound ladder / fixed: the stake (ladder: first one)
     # pick_by: value (the biggest edge, the original rules) | chance (the simple setup: the slip with the best chance
-    # of winning that reaches the wanted total odds, or the N likeliest picks; no value rule)
+    # of winning that reaches the wanted total odds, or the N likeliest picks; each leg needs
+    # strategies.simple.min_leg_value value since 2026-12-19)
     pick_by: Mapped[str] = mapped_column(String(16), nullable=False, server_default="value")
     archived: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")  # hidden, bets kept
     created_at: Mapped[datetime] = mapped_column(

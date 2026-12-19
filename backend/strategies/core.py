@@ -284,7 +284,8 @@ def best_chance_multi(candidates: Iterable[Candidate], max_odds: float, *, min_l
     min_legs to max_legs matches (both = the owner's "N matches"), one leg per match at most, any market.
 
     Owner, 2026-12-09: the total odds are a ceiling, not a floor ("Total odds at max"): the likeliest picks are taken
-    as long as the slip stays at or under those odds. Value (chance x odds) is not required. None when no slip of
+    as long as the slip stays at or under those odds. Value is checked per leg before this (engine.leg_value_floor,
+    owner 2026-12-19): the candidates are the picks with value. None when no slip of
     that many matches fits under the ceiling (each pick is also inside the strategy's odds per match).
     """
     import math

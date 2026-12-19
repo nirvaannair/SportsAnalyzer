@@ -30,6 +30,7 @@ function Select({ value, onChange, children }: { value: string; onChange: (v: st
 /** The slip the Value multi strategy would bet right now (nothing is placed). */
 function MultiSlip({ onOpen }: { onOpen: (id: number) => void }) {
   const name = setting<string>('strategies.multi.value_page_strategy')
+  const legValue = setting<number>('strategies.simple.min_leg_value')
   const strategies = useQuery({ queryKey: ['strategies'], queryFn: api.strategies })
   const strategy = strategies.data?.find((s) => s.name === name)
   const preview = useQuery({
@@ -44,7 +45,7 @@ function MultiSlip({ onOpen }: { onOpen: (id: number) => void }) {
       <CardHeader title={`As one multi · ${name}`} aside={
         <span className="text-xs text-zinc-500">
           {strategy.enabled ? `on · ${mode}` : 'off'} · {strategy.multi_legs ? `${strategy.multi_legs} matches` : 'any number of matches'}
-          {strategy.target_odds ? `, total odds up to ${strategy.target_odds}` : ''} · the likeliest picks, no value rule
+          {strategy.target_odds ? `, total odds up to ${strategy.target_odds}` : ''} · {legValue > -1 ? `the likeliest picks with ${Math.round(legValue * 100)}%+ value on every leg` : 'the likeliest picks, no value rule'}
         </span>
       } />
       {!preview.data ? <p className="px-5 pb-4 text-sm text-zinc-500">Building the slip…</p> : !slip ? (

@@ -44,7 +44,7 @@ from backend.database.models import (
 )
 from backend.execution.stake_parse import is_simulated
 from backend.strategies.core import Candidate, best_per_market
-from backend.strategies.engine import REAL_MODES, plan, sure_note, target_window
+from backend.strategies.engine import REAL_MODES, has_value_rule, plan, sure_note, target_window
 
 SELECTION_LABEL = {("1x2", "home"): "{home} to win", ("1x2", "draw"): "Draw", ("1x2", "away"): "{away} to win",
                    ("ou25", "over"): "Over 2.5 goals", ("ou25", "under"): "Under 2.5 goals",
@@ -262,7 +262,9 @@ def _checks(c: Candidate, s: Strategy, leg_edge: float, real: bool, row: dict[st
         if c.models_low is not None:
             out.append(f"All {c.models_n} models agree: {c.models_low:.0%}–{c.models_high:.0%} "
                        f"(none more than {cfg('strategies.simple.max_disagreement'):.0%} below {s.model})")
-        out.append(f"Value {c.edge:+.1%} (not required: this strategy picks the best chance for the odds)")
+        out.append(f"Value {c.edge:+.1%} (each leg needs {leg_edge:.0%}+; the best chance among those decides)"
+                   if has_value_rule(s) else
+                   f"Value {c.edge:+.1%} (not required: this strategy picks the best chance for the odds)")
     else:
         out.append(f"Value {c.edge:+.1%} (each {'leg' if s.bet_style == 'multi' else 'bet'} needs {leg_edge:.0%}+)")
     if s.min_prob > 0 or s.max_prob < 1:
@@ -396,7 +398,7 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
         {"key": "value", "label": "With value after the pick correction",
          "count": len({r["match_id"] for r in on_stake if r["candidate"].edge >= leg_edge}),
          "note": f"chance x price - 1 of at least {leg_edge:.0%} on some selection"}
-        if s.pick_by != "chance" else
+        if has_value_rule(s) else
         {"key": "value", "label": "Value not required (best chance for the odds)",
          "count": len({r["match_id"] for r in on_stake}),
          "note": "the simple setup picks by the model's chance, not by value"},
@@ -463,7 +465,7 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
                   "min_price": s.min_price, "max_price": s.max_price, "markets": s.markets, "leagues": s.leagues,
                   "max_slips_per_flow": s.max_slips_per_flow, "max_flows_per_day": s.max_flows_per_day,
                   "flow_step": planned.get("flow_step"), "multi_legs": s.multi_legs, "target_odds": s.target_odds,
-                  "target_window": target_window(s), "pick_by": s.pick_by,
+                  "target_window": target_window(s), "pick_by": s.pick_by, "value_rule": has_value_rule(s),
                   "stake_pct": s.stake_pct, "kelly_fraction": s.kelly_fraction, "starting_bet": s.starting_bet,
                   "reinvest_pct": s.reinvest_pct, "max_stake": s.max_stake},
         "available": planned["available"], "wallet": planned.get("wallet"), "ladder_stake": planned.get("ladder_stake"),
