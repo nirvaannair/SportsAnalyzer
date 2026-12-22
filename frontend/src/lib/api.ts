@@ -337,6 +337,20 @@ export type StakeBetLeg = { fixture: string | null; selection: string | null; ma
 export type StakeBetRow = { id: string; status: string | null; open: boolean; amount: number; currency: string | null
   title: string; legs: StakeBetLeg[]; placed_at: string | null; potential_payout: number | null
   cashout_available: boolean; cashout_reason: string | null; cashout_estimate: number | null }
+type WonLost = Partial<Record<'won' | 'lost' | 'open' | 'void', number>>
+
+/** Where final scores and settled bets go (backend/evaluation/learning.py). */
+export type Learning = {
+  results: { finished: number; last_result: string | null }
+  predictions: { last_refresh: string | null; new_results: number | null; every_hours: number
+    after_new_results: number; gap_minutes: number }
+  training: { last_run: number | null; finished_at: string | null; results_since: number | null
+    every_days: number; after_new_results: number; next_by: string | null }
+  correction: { active: boolean; fitted_at: string | null; live_picks: number; bet_legs: number
+    forward_picks: number; backtest_picks: number; live_weight: number; gain: number | null }
+  bets: { legs: { real: WonLost; paper: WonLost }; slips: { real: WonLost; paper: WonLost } }
+}
+
 export type Automation = {
   started_at?: string; next_cycle_at?: string
   last_cycle?: { at: string; settled: number; strategies: Record<string, { created?: number; skipped?: string }> }
@@ -892,6 +906,7 @@ export const api = {
   resultLegs: (q: { status?: string; money?: string }) =>
     request<BetLegRow[]>(`/api/bet-results/legs?${new URLSearchParams(Object.entries(q).filter(([, v]) => v))}`),
   pickCalibration: () => request<PickCalibration>('/api/bet-results/calibration'),
+  learning: () => request<Learning>('/api/bet-results/learning'),
   refreshResults: () => post<{ legs: Record<string, number>; picks: Record<string, unknown> }>('/api/bet-results/refresh'),
   resultsStatus: () => request<ResultsStatus>('/api/results/status'),
   identityReview: () => request<IdentityReview>('/api/identity/review'),

@@ -231,6 +231,8 @@ command_timeout_seconds = 660   # the driver gives up on an answer after this lo
 [automation]
 cycle_minutes = 15          # settle bets, run strategies, keep the scraper going
 refresh_hours = 6           # refresh fixtures and re-predict upcoming matches
+refresh_after_new_results = 1  # ... or in the next cycle once this many new final scores are in (0 = off): new form, ratings and tables go into the predictions before strategies bet
+refresh_after_results_gap_minutes = 60  # ... but at most this often (a refresh takes about 7 minutes; match days bring scores every couple of hours)
 refresh_retry_minutes = 15  # after a failed refresh, try again this much later, doubling per failure in a row (at most refresh_hours)
 startup_delay_seconds = 20  # wait after the API starts before the first cycle
 min_cycle_minutes = 1       # cycle_minutes is never taken below this (0 used to make a tight loop)

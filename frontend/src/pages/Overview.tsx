@@ -3,7 +3,7 @@ import { Guide } from '../components/Guide'
 import InPlay from '../components/InPlay'
 import StrategyControls from '../components/StrategyControls'
 import { Badge, Card, CardHeader, PageHeader, SignedRupees, Stat, Stats, StatusDot } from '../components/ui'
-import { api } from '../lib/api'
+import { api, type Learning } from '../lib/api'
 import { refresh, setting } from '../lib/settings'
 
 const ROADMAP = [
@@ -42,6 +42,45 @@ function until(iso?: string | null) {
 
 type Tone = 'ok' | 'warn' | 'off' | 'bad'
 
+const wonLost = (c: Partial<Record<string, number>>) => {
+  const won = c.won ?? 0
+  const lost = c.lost ?? 0
+  return `${won} won · ${lost} lost${won + lost ? ` (${Math.round((100 * won) / (won + lost))}%)` : ''}`
+}
+
+/** Where every final score and settled bet goes: predictions, the pick correction and training. */
+function LearningCard({ data }: { data?: Learning }) {
+  if (!data) return null
+  const { predictions: p, correction: c, training: t, bets: b } = data
+  const rows: [string, string, string][] = [
+    ['Bet legs (each match on a slip)', `Real ${wonLost(b.legs.real)}`, `Paper ${wonLost(b.legs.paper)}`],
+    ['Slips (every leg must win)', `Real ${wonLost(b.slips.real)}`, `Paper ${wonLost(b.slips.paper)}`],
+    ['1 · Predictions', `Re-predicted ${ago(p.last_refresh)}${p.new_results ? ` after ${p.new_results} new results` : ''}`,
+      `Form, ratings, tables and stakes rebuilt from every score: every ${p.every_hours} h, or within ${p.gap_minutes} min of new results`],
+    ['2 · Chance correction', c.active ? `Refitted ${ago(c.fitted_at)} · on` : 'Not used yet (not better than raw chances)',
+      `Learns from ${c.bet_legs.toLocaleString('en-IN')} bet legs and ${c.forward_picks.toLocaleString('en-IN')} forward-test picks, each worth ${c.live_weight} back-test picks${c.gain ? `; makes live chances more accurate (log loss −${c.gain.toFixed(4)})` : ''}`],
+    ['3 · Model training', t.last_run ? `Run #${t.last_run} ${ago(t.finished_at)} · ${t.results_since ?? 0} new results since` : 'Not trained yet',
+      `Retrains every ${t.every_days} days${t.next_by ? ` (next by ${t.next_by.slice(0, 10)})` : ''}, or after ${t.after_new_results} new results`],
+  ]
+  return (
+    <Card>
+      <CardHeader title="Learning from results" />
+      <ul className="divide-y divide-zinc-100 text-sm dark:divide-zinc-800">
+        {rows.map(([label, value, detail]) => (
+          <li key={label} className="px-5 py-2.5">
+            <div className="text-xs text-zinc-500 dark:text-zinc-400">{label}</div>
+            <div className="font-medium">{value}</div>
+            <div className="text-xs text-zinc-500 dark:text-zinc-400">{detail}</div>
+          </li>
+        ))}
+      </ul>
+      <p className="px-5 pb-4 text-xs text-zinc-500 dark:text-zinc-400">
+        A bet teaches the models only through its match's score; bookmaker odds are never a model input.
+      </p>
+    </Card>
+  )
+}
+
 export default function Overview() {
   const providers = useQuery({ queryKey: ['providers'], queryFn: api.providers })
   const summary = useQuery({ queryKey: ['summary'], queryFn: api.summary })
@@ -51,6 +90,7 @@ export default function Overview() {
   const automation = useQuery({ queryKey: ['automation'], queryFn: api.automation, refetchInterval: refresh('slow') })
   const scrapes = useQuery({ queryKey: ['scraper', 'runs'], queryFn: api.scraperRuns, refetchInterval: refresh('slow') })
   const results = useQuery({ queryKey: ['results'], queryFn: api.resultsStatus, refetchInterval: refresh('slow') })
+  const learning = useQuery({ queryKey: ['learning'], queryFn: api.learning, refetchInterval: refresh('slow') })
 
   const all = strategies.data ?? []
   const live = all.filter((x) => x.enabled)
@@ -111,7 +151,7 @@ export default function Overview() {
         },
         {
           title: 'Automation',
-          body: `Runs inside the API server every ${setting<number>('automation.cycle_minutes')} minutes: settles finished bets, lets switched-on strategies pick bets, keeps the scraper going, and re-predicts upcoming matches every ${setting<number>('automation.refresh_hours')} hours.`,
+          body: `Runs inside the API server every ${setting<number>('automation.cycle_minutes')} minutes: settles finished bets, lets switched-on strategies pick bets, keeps the scraper going, and re-predicts upcoming matches every ${setting<number>('automation.refresh_hours')} hours, or within ${setting<number>('automation.refresh_after_results_gap_minutes')} minutes of new final scores.`,
           verdict: auto?.last_error ? 'bad' : auto?.last_cycle ? 'good' : 'medium',
           verdictLabel: auto?.last_error ? 'Error' : auto?.last_cycle ? 'Running' : 'Not run yet',
         },
@@ -174,6 +214,8 @@ export default function Overview() {
               ))}
             </ul>
           </Card>
+
+          <LearningCard data={learning.data} />
 
           <Card>
             <CardHeader title="Data" />
