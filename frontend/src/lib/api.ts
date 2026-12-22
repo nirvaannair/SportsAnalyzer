@@ -347,7 +347,8 @@ export type Learning = {
   training: { last_run: number | null; finished_at: string | null; results_since: number | null
     every_days: number; after_new_results: number; next_by: string | null }
   correction: { active: boolean; fitted_at: string | null; live_picks: number; bet_legs: number
-    forward_picks: number; backtest_picks: number; live_weight: number; gain: number | null }
+    forward_picks: number; backtest_picks: number; live_weight: number; gain: number | null
+    by_source: Record<string, { name: string; n: number; gain: number | null }> }
   bets: { legs: { real: WonLost; paper: WonLost }; slips: { real: WonLost; paper: WonLost } }
 }
 

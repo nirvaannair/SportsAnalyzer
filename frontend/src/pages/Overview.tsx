@@ -59,6 +59,10 @@ function LearningCard({ data }: { data?: Learning }) {
       `Form, ratings, tables and stakes rebuilt from every score: every ${p.every_hours} h, or within ${p.gap_minutes} min of new results`],
     ['2 · Chance correction', c.active ? `Refitted ${ago(c.fitted_at)} · on` : 'Not used yet (not better than raw chances)',
       `Learns from ${c.bet_legs.toLocaleString('en-IN')} bet legs and ${c.forward_picks.toLocaleString('en-IN')} forward-test picks, each worth ${c.live_weight} back-test picks${c.gain ? `; makes live chances more accurate (log loss −${c.gain.toFixed(4)})` : ''}`],
+    ...Object.values(c.by_source).filter((s) => s.gain != null).map((s): [string, string, string] => [
+      `   Check on ${s.name}`,
+      s.gain! > 0 ? `More accurate (log loss −${s.gain!.toFixed(4)})` : `Less accurate (log loss +${(-s.gain!).toFixed(4)})`,
+      `${s.n.toLocaleString('en-IN')} settled; fitted on the back-test, scored on these`]),
     ['3 · Model training', t.last_run ? `Run #${t.last_run} ${ago(t.finished_at)} · ${t.results_since ?? 0} new results since` : 'Not trained yet',
       `Retrains every ${t.every_days} days${t.next_by ? ` (next by ${t.next_by.slice(0, 10)})` : ''}, or after ${t.after_new_results} new results`],
   ]
