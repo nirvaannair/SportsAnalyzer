@@ -1128,6 +1128,9 @@ class StrategyBet(Base):
     chain_from: Mapped[int | None] = mapped_column(ForeignKey("strategy_bets.id", ondelete="SET NULL"))
     # which slip of its flow this is: 1 = a new flow, 2 = funded by one win, ... (singles: always 1)
     flow_step: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    # a slip that rolls on a win: {"from": slip id, "returned": its return, "reinvest_pct": in force when this slip was
+    # made, "due": the stake that was due before any cap} (Flows page checks each roll against it; null before 2026-12-22)
+    roll: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     match_id: Mapped[int] = mapped_column(ForeignKey("matches.id"), nullable=False)
     market: Mapped[str] = mapped_column(String(16), nullable=False)  # 1x2 | ou25 | btts
     selection: Mapped[str] = mapped_column(String(16), nullable=False)
