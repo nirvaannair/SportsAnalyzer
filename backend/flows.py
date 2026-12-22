@@ -81,6 +81,19 @@ def expected_roll(stake: float, profit: float, reinvest_pct: float) -> float:
     return round_down(round(stake + share * max(profit, 0.0), 2), cfg("strategies.stake_increment"))
 
 
+def paper_checks(slip: dict[str, Any]) -> list[dict[str, Any]]:
+    """A paper slip has no Stake record: its own sums are checked (a win pays stake x odds, a loss loses the stake)."""
+    tolerance = float(cfg("flows.money_tolerance"))
+    if slip["status"] == "open":
+        return []
+    recorded = round(slip["stake"] + (slip.get("profit") or 0.0), 2)
+    due = {"won": slip["stake"] * slip["price"], "lost": 0.0, "void": slip["stake"]}.get(slip["status"], recorded)
+    same = _close(recorded, due, tolerance)
+    return [_check("payout", "ok" if same else "bad",
+                   f"Pays ₹{recorded:.2f} ({slip['status']}: ₹{slip['stake']:.2f} at {slip['price']:g})" if same else
+                   f"Recorded ₹{recorded:.2f}; ₹{due:.2f} was due ({slip['status']} at {slip['price']:g})")]
+
+
 def slip_checks(slip: dict[str, Any]) -> list[dict[str, Any]]:
     """The checks of one slip against Stake's own record of it."""
     tolerance = float(cfg("flows.money_tolerance"))
@@ -164,12 +177,13 @@ def _chains(slips: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
 
 def build(slips: list[dict[str, Any]], strategies: dict[int, dict[str, Any]],
           queue: dict[int, list[dict[str, Any]]] | None = None,
-          reasons: dict[int, str] | None = None) -> list[dict[str, Any]]:
+          reasons: dict[int, str] | None = None, money: str = "real") -> list[dict[str, Any]]:
     """Every flow from its slips (each slip: id, strategy_id, chain_from, flow_step, status, stake, price, profit,
     stake_result, stake_payout, mismatch, created_at, settled_at, order, legs). `queue`: per strategy, the won
     slips waiting to roll on, in the order the engine rolls them (paper ones included); `reasons`: per strategy, its
     latest Autopilot sentence."""
-    placed = [s for s in slips if on_stake(s)]
+    paper = money == "paper"
+    placed = slips if paper else [s for s in slips if on_stake(s)]  # paper slips have no Stake order
     flows = []
     for chain in _chains(placed):
         strategy = strategies.get(chain[0]["strategy_id"]) or {}
@@ -179,7 +193,8 @@ def build(slips: list[dict[str, Any]], strategies: dict[int, dict[str, Any]],
         for i, slip in enumerate(chain):
             node = {**{k: v for k, v in slip.items() if k not in ("order", "chain_from")},
                     "step": i + 1, "returned": slip_return(slip), "stake_odds": confirmed(slip.get("order"))["odds"],
-                    "stake_bet_id": (slip.get("order") or {}).get("stake_bet_id"), "checks": slip_checks(slip),
+                    "stake_bet_id": (slip.get("order") or {}).get("stake_bet_id"),
+                    "checks": paper_checks(slip) if paper else slip_checks(slip),
                     "roll": link(slip, chain[i + 1], reinvest) if i + 1 < len(chain) else None}
             nodes.append(node)
         last = chain[-1]
@@ -188,7 +203,7 @@ def build(slips: list[dict[str, Any]], strategies: dict[int, dict[str, Any]],
         staked = sum(s["stake"] for s in chain)
         returned = sum(slip_return(s) or 0.0 for s in chain)
         flow: dict[str, Any] = {
-            "id": chain[0]["id"], "strategy": strategy.get("name"), "strategy_id": chain[0]["strategy_id"],
+            "id": chain[0]["id"], "strategy": strategy.get("name"), "strategy_id": chain[0]["strategy_id"], "money": money,
             "reinvest_pct": reinvest, "max_slips": max_slips, "slips": nodes, "steps": len(chain),
             "started_at": chain[0]["created_at"], "ended_at": None, "start_stake": start,
             "at_stake": 0.0, "if_wins": None, "if_wins_rolls": None, "if_wins_keeps": None, "final_slip": False,
@@ -278,11 +293,13 @@ async def _reasons(session: AsyncSession) -> dict[int, str]:
     return out
 
 
-async def view(session: AsyncSession) -> dict[str, Any]:
-    """GET /api/flows: every real-money flow with its slips, legs, Stake's figures and the checks."""
+async def view(session: AsyncSession, money: str = "real") -> dict[str, Any]:
+    """GET /api/flows: every real-money flow (money="real") or paper flow (money="paper") with its slips, legs, the
+    figures (Stake's own for real money) and the checks."""
+    which = StrategyBet.mode.in_(REAL_MODES) if money == "real" else StrategyBet.mode.not_in(REAL_MODES)
     rows = (await session.execute(
         select(StrategyBet, StakeOrder).join(StakeOrder, StakeOrder.id == StrategyBet.stake_order_id, isouter=True)
-        .where(StrategyBet.mode.in_(REAL_MODES)))).all()
+        .where(which))).all()
     ids = [bet.id for bet, _ in rows]
     legs: dict[int, list[dict[str, Any]]] = defaultdict(list)
     if ids:
@@ -305,10 +322,10 @@ async def view(session: AsyncSession) -> dict[str, Any]:
     found = (await session.execute(select(Strategy).where(Strategy.id.in_({s["strategy_id"] for s in slips} or {0})))
              ).scalars().all()
     strategies = {s.id: {"name": s.name, "reinvest_pct": s.reinvest_pct, "max_slips_per_flow": s.max_slips_per_flow,
-                         "mode": s.mode, "enabled": s.enabled} for s in found}
-    flows = build(slips, strategies, await _queues(session, list(found)), await _reasons(session))
-    never = sum(1 for s in slips if not on_stake(s))
-    return {"generated_at": datetime.now(UTC).isoformat(), "summary": summary(flows), "flows": flows,
+                         "mode": s.mode, "enabled": s.enabled, "archived": s.archived} for s in found}
+    flows = build(slips, strategies, await _queues(session, list(found)), await _reasons(session), money)
+    never = 0 if money == "paper" else sum(1 for s in slips if not on_stake(s))
+    return {"generated_at": datetime.now(UTC).isoformat(), "money": money, "summary": summary(flows), "flows": flows,
             "not_on_stake": never, "strategies": strategies,
             "payout_fallback_days": cfg("strategies.real.stake_result_fallback_days")}
 

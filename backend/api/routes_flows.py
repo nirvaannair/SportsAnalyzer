@@ -3,7 +3,7 @@ the checks of each slip and each roll between two slips. Read-only; the logic li
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter
 
@@ -14,6 +14,7 @@ router = APIRouter(prefix="/api/flows")
 
 
 @router.get("")
-async def flows() -> dict[str, Any]:
+async def flows(money: Literal["real", "paper"] = "real") -> dict[str, Any]:
+    """money=real: flows placed on Stake with real money; money=paper: pretend-money flows (no Stake record)."""
     async with AsyncSessionFactory() as session:
-        return await view(session)
+        return await view(session, money)

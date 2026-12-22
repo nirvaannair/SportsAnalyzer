@@ -2,10 +2,11 @@ import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, ArrowRight, Check, Clock, Flag, Info, Link2, X } from 'lucide-react'
 import { AnimatePresence, animate, motion, useInView, useReducedMotion } from 'motion/react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Guide } from '../components/Guide'
 import { LegResult } from '../components/LegResult'
 import { Badge, Card, EmptyState, PageHeader } from '../components/ui'
-import { api, type Flow, type FlowCheck, type FlowSlip, type FlowState, type FlowsView } from '../lib/api'
+import { api, type Flow, type FlowCheck, type FlowMoney, type FlowSlip, type FlowState, type FlowStrategy } from '../lib/api'
 import { refresh } from '../lib/settings'
 
 // --------------------------------------------------------------------------- formatting
@@ -110,9 +111,9 @@ function SlipNode({ slip, flow, selected, onSelect, run, index }: {
       <div className="mt-0.5 text-xs text-zinc-400">
         at <span className="tabular text-zinc-300">{odds(shownOdds)}</span> · {slip.legs.length} {slip.legs.length === 1 ? 'leg' : 'legs'}
       </div>
-      <div className="mt-2.5 flex items-center gap-2">
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1">
         {resultBadge(slip, flow)}
-        <span className="truncate text-xs text-zinc-400">
+        <span className="whitespace-nowrap text-xs text-zinc-400">
           {slip.status === 'open'
             ? <>pays <span className="tabular text-zinc-200">{rupees(slip.stake * shownOdds)}</span></>
             : slip.status !== 'lost' && slip.returned != null && <>paid <span className="tabular text-zinc-200">{rupees(slip.returned)}</span></>}
@@ -120,7 +121,7 @@ function SlipNode({ slip, flow, selected, onSelect, run, index }: {
       </div>
       <div className="mt-2.5 flex items-center gap-1.5 border-t border-zinc-800 pt-2 text-xs text-zinc-500">
         {CHECK_ICON[status]}
-        <span>{status === 'ok' ? 'Matches Stake' : status === 'wait' ? 'Waiting for Stake' : status === 'note' ? 'Matches, with a note' : 'Check this slip'}</span>
+        <span>{status === 'ok' ? (flow.money === 'paper' ? 'Sums add up' : 'Matches Stake') : status === 'wait' ? 'Waiting for Stake' : status === 'note' ? 'Matches, with a note' : 'Check this slip'}</span>
       </div>
     </motion.button>
   )
@@ -134,7 +135,7 @@ function Link({ top, bottom, formula, check, from, run, index, dashed = false }:
   const reduce = useReducedMotion()
   const delay = Math.min(index * STEP_DELAY + 0.08, MAX_DELAY)
   return (
-    <div className="flex w-32 shrink-0 flex-col justify-center px-1" title={check?.detail ?? formula}>
+    <div className="flex w-[8.5rem] shrink-0 flex-col justify-center px-1" title={check?.detail ?? formula}>
       <div className="text-center text-xs text-zinc-400">
         {top.label} <span className="font-medium text-zinc-100"><CountRupees value={top.value} from={from} run={run} delay={delay} /></span>
       </div>
@@ -156,7 +157,7 @@ function Link({ top, bottom, formula, check, from, run, index, dashed = false }:
         </div>
       )}
       {formula && (
-        <div className="mt-1 text-center text-[11px] leading-snug text-zinc-500">
+        <div className="mt-1 whitespace-nowrap text-center text-[11px] leading-snug tracking-[-0.01em] text-zinc-500">
           {check && <span className="mr-1 inline-block align-[-2px] [&_svg]:size-3">{CHECK_ICON[check.status]}</span>}
           <span className="tabular whitespace-nowrap">{formula}</span>
         </div>
@@ -294,7 +295,7 @@ function Sum({ flow }: { flow: Flow }) {
   if (flow.phase === 'waiting_slip' || flow.phase === 'waiting_payout') {
     parts.push(<><b className="tabular font-medium text-zinc-200">{rupees(flow.ready ?? 0)}</b> won and waiting</>)
   }
-  parts.push(<>Stake paid back <b className="tabular font-medium text-zinc-200">{rupees(flow.paid)}</b> on <b className="tabular font-medium text-zinc-200">{rupees(flow.staked)}</b> staked</>)
+  parts.push(<>{flow.money === 'paper' ? 'Paid back (pretend)' : 'Stake paid back'} <b className="tabular font-medium text-zinc-200">{rupees(flow.paid)}</b> on <b className="tabular font-medium text-zinc-200">{rupees(flow.staked)}</b> staked</>)
   return (
     <p className="border-t border-zinc-800 px-5 py-3 text-[13px] text-zinc-400">
       {parts.map((p, i) => <span key={i}>{i > 0 && ' · '}{p}</span>)}
@@ -317,13 +318,15 @@ function WaitingNote({ flows }: { flows: Flow[] }) {
           const head = longest.waiting?.ahead[0]
           const reason = waiting.find((f) => f.waiting?.reason)?.waiting?.reason?.replace(/^No bet:\s*/, '').replace(/rolls on slip #\d+'s winnings in that slip's own mode[^;]*;\s*/, '')
           const won = waiting.reduce((sum, f) => sum + (f.ready ?? 0), 0)
+          const real = waiting[0].money === 'real'
           return (
             <div key={name}>
               <p>
-                <span className="font-medium text-zinc-100">{name}: {waiting.length} real {waiting.length === 1 ? 'win' : 'wins'} ({rupees(won)}) waiting to roll on.</span>{' '}
-                It rolls one win at a time, oldest result first
-                {head && !head.real && <>; first in line is slip #{head.id}, a paper win from its Paper days, so the real ones wait behind it</>}
-                {head?.real && <>; first in line is real slip #{head.id}</>}.
+                <span className="font-medium text-zinc-100">{name}: {waiting.length} {real ? 'real' : 'paper'} {waiting.length === 1 ? 'win' : 'wins'} ({rupees(won)}) waiting to roll on.</span>{' '}
+                It rolls one win at a time, oldest result first, paper and real in the same line
+                {head && real && !head.real && <>; first in line is slip #{head.id}, a paper win from its Paper days, so the real ones wait behind it</>}
+                {head && !real && head.real && <>; first in line is slip #{head.id}, a real win</>}
+                {head && head.real === real && <>; first in line is slip #{head.id}</>}.
               </p>
               {reason && <p className="mt-0.5 text-zinc-400">Its latest cycle built no slip: {reason}</p>}
             </div>
@@ -334,7 +337,7 @@ function WaitingNote({ flows }: { flows: Flow[] }) {
   )
 }
 
-function SlipDetail({ slip }: { slip: FlowSlip }) {
+function SlipDetail({ slip, money }: { slip: FlowSlip; money: FlowMoney }) {
   const checks = [...slip.checks, ...(slip.roll ? [slip.roll.check] : [])]
   return (
     <motion.div
@@ -372,7 +375,7 @@ function SlipDetail({ slip }: { slip: FlowSlip }) {
           </table>
         </div>
         <div className="min-w-0">
-          <h3 className="mb-2 text-sm font-semibold text-zinc-100">Checked against Stake</h3>
+          <h3 className="mb-2 text-sm font-semibold text-zinc-100">{money === 'paper' ? 'Checks (paper: no Stake record)' : 'Checked against Stake'}</h3>
           <ul className="space-y-2.5">{checks.map((c) => <CheckLine key={c.name} check={c} />)}</ul>
           {slip.stake_bet_id && <div className="mt-3 text-xs text-zinc-500">Stake bet <span className="font-mono">{slip.stake_bet_id}</span></div>}
         </div>
@@ -390,7 +393,7 @@ function FlowCard({ flow, className = '' }: { flow: Flow; className?: string }) 
     <Card>
       <div className="flex min-h-12 flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-zinc-800 px-5 py-3">
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-          <h2 className="text-sm font-semibold text-zinc-100">Flow #{flow.id}</h2>
+          <h3 className="text-sm font-semibold text-zinc-100">Flow #{flow.id}</h3>
           <span className="text-[13px] text-zinc-400">{flow.strategy}</span>
           <span className="text-xs text-zinc-500">
             started {day(flow.started_at)} · {flow.steps} of {flow.max_slips} {flow.max_slips === 1 ? 'slip' : 'slips'} · reinvests {flow.reinvest_pct}%
@@ -399,12 +402,12 @@ function FlowCard({ flow, className = '' }: { flow: Flow; className?: string }) 
           {flow.checks.bad > 0 && <Badge tone="bad">{flow.checks.bad} {flow.checks.bad === 1 ? 'figure does' : 'figures do'} not add up</Badge>}
         </div>
         <div className="ml-auto text-right">
-          <div className="text-xs text-zinc-500">{flow.state === 'ongoing' ? 'Wallet so far' : 'Flow result'}</div>
+          <div className="text-xs text-zinc-500">{flow.state === 'ongoing' ? (flow.money === 'paper' ? 'Pretend result so far' : 'Wallet so far') : 'Flow result'}</div>
           <div className="text-[15px] font-semibold"><Signed value={flow.wallet_change} /></div>
         </div>
       </div>
       <Chain flow={flow} selected={selected} onSelect={(id) => setSelected(selected === id ? null : id)} />
-      <AnimatePresence initial={false}>{slip && <SlipDetail key={slip.id} slip={slip} />}</AnimatePresence>
+      <AnimatePresence initial={false}>{slip && <SlipDetail key={slip.id} slip={slip} money={flow.money} />}</AnimatePresence>
       {(flow.state === 'ongoing' || flow.steps > 1) && <Sum flow={flow} />}
     </Card>
     </section>
@@ -423,23 +426,89 @@ function Cell({ label, value, hint }: { label: string; value: ReactNode; hint?: 
   )
 }
 
-function Summary({ view }: { view: FlowsView }) {
-  const s = view.summary
+const cents = (v: number) => Math.round(v * 100) / 100
+
+/** The headline figures of a set of flows (all of them, or one strategy's). */
+function summarize(flows: Flow[]) {
+  const sum = (pick: (f: Flow) => number) => cents(flows.reduce((total, f) => total + pick(f), 0))
+  const checks = { ok: 0, wait: 0, note: 0, bad: 0 }
+  for (const f of flows) for (const k of Object.keys(checks) as (keyof typeof checks)[]) checks[k] += f.checks[k]
+  return {
+    flows: flows.length, wallet_change: sum((f) => f.wallet_change), paid: sum((f) => f.paid), staked: sum((f) => f.staked),
+    in_play: sum((f) => f.at_stake), if_all_win: sum((f) => f.if_wins ?? 0), ready: sum((f) => f.ready ?? 0),
+    waiting: flows.filter((f) => f.phase === 'waiting_slip' || f.phase === 'waiting_payout').length,
+    ongoing: flows.filter((f) => f.state === 'ongoing').length, lost: flows.filter((f) => f.state === 'lost').length,
+    cashed: flows.filter((f) => f.state === 'cashed').length, checks,
+  }
+}
+
+function Summary({ flows, money }: { flows: Flow[]; money: FlowMoney }) {
+  const s = summarize(flows)
   const checked = s.checks.ok + s.checks.note + s.checks.bad + s.checks.wait
+  const paper = money === 'paper'
   return (
     <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-zinc-800 bg-zinc-800 lg:grid-cols-4">
-      <Cell label="Wallet change from flows" value={<Signed value={s.wallet_change} />}
-            hint={`Stake paid back ${rupees(s.paid)} on ${rupees(s.staked)} staked`} />
+      <Cell label={paper ? 'Pretend result of these flows' : 'Wallet change from these flows'} value={<Signed value={s.wallet_change} />}
+            hint={`${paper ? 'paid back' : 'Stake paid back'} ${rupees(s.paid)} on ${rupees(s.staked)} staked`} />
       <Cell label="In play" value={rupees(s.in_play)}
             hint={s.in_play > 0 ? `pays ${rupees(s.if_all_win)} if it all wins` : 'no slip waiting on a result'} />
       <Cell label="Won, waiting to roll on" value={rupees(s.ready)}
             hint={s.waiting ? `${s.waiting} ${s.waiting === 1 ? 'flow waits' : 'flows wait'} for their next slip` : 'nothing waiting'} />
-      <Cell label="Checked against Stake" value={<>{s.checks.ok + s.checks.note}<span className="text-zinc-500"> / {checked}</span></>}
+      <Cell label={paper ? 'Sums checked' : 'Checked against Stake'} value={<>{s.checks.ok + s.checks.note}<span className="text-zinc-500"> / {checked}</span></>}
             hint={<span className="inline-flex flex-wrap items-center gap-x-2">
               <span>{s.checks.note} {s.checks.note === 1 ? 'note' : 'notes'}</span>
               <span className={s.checks.bad ? 'text-rose-400' : ''}>{s.checks.bad} {s.checks.bad === 1 ? 'problem' : 'problems'}</span>
               {s.checks.wait > 0 && <span className="text-amber-300">{s.checks.wait} waiting</span>}
             </span>} />
+    </div>
+  )
+}
+
+// --------------------------------------------------------------------------- the switches
+
+const MONEY_ON: Record<FlowMoney, string> = {
+  real: 'bg-amber-400 text-zinc-950', // amber with ground-coloured text: the app's sign for real money
+  paper: 'bg-zinc-700/80 text-zinc-50',
+}
+
+/** Real money and paper never mix: real money selected is amber (the app's sign for real money), paper is grey. */
+function MoneySwitch({ money, setMoney, counts }: { money: FlowMoney; setMoney: (m: FlowMoney) => void; counts: Record<FlowMoney, number | undefined> }) {
+  const options: { key: FlowMoney; label: string; hint: string }[] = [
+    { key: 'real', label: 'Real money', hint: 'on Stake' }, { key: 'paper', label: 'Paper', hint: 'pretend money' },
+  ]
+  return (
+    <div role="radiogroup" aria-label="Real money or paper" className="inline-flex rounded-md border border-zinc-800 p-0.5">
+      {options.map((o) => {
+        const on = money === o.key
+        return (
+          <button key={o.key} role="radio" aria-checked={on} onClick={() => setMoney(o.key)}
+                  className={`rounded-[5px] px-3 py-1.5 text-[13px] font-medium transition-colors duration-150 ${on ? MONEY_ON[o.key] : 'text-zinc-400 hover:text-zinc-200'}`}>
+            {o.label} <span className={on ? 'opacity-70' : 'text-zinc-500'}>· {o.hint}</span>
+            {counts[o.key] != null && <span className={`tabular ml-1.5 ${on ? 'opacity-70' : 'text-zinc-500'}`}>{counts[o.key]}</span>}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+type StrategyOption = { id: number; name: string; count: number; info?: FlowStrategy }
+
+function StrategyFilter({ options, selected, setSelected, total }: {
+  options: StrategyOption[]; selected: number | null; setSelected: (id: number | null) => void; total: number
+}) {
+  const chip = (on: boolean) => `rounded-md border px-2.5 py-1 text-[13px] transition-colors duration-150 ${on
+    ? 'border-accent/50 bg-accent-soft text-zinc-50' : 'border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'}`
+  return (
+    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Strategy">
+      <button className={chip(selected == null)} aria-pressed={selected == null} onClick={() => setSelected(null)}>
+        All strategies <span className="tabular text-zinc-500">{total}</span>
+      </button>
+      {options.map((o) => (
+        <button key={o.id} className={chip(selected === o.id)} aria-pressed={selected === o.id} onClick={() => setSelected(o.id)}>
+          {o.name}{o.info?.archived && <span className="text-zinc-500"> (archived)</span>} <span className="tabular text-zinc-500">{o.count}</span>
+        </button>
+      ))}
     </div>
   )
 }
@@ -476,6 +545,65 @@ function Tabs({ tab, setTab, counts }: { tab: FlowState; setTab: (t: FlowState) 
   )
 }
 
+// --------------------------------------------------------------------------- one strategy's flows
+
+const GROUP_SHOWN = 6 // flows a strategy shows before "Show all"
+
+const MODE_WORD: Record<string, { text: string; tone: 'neutral' | 'warn' }> = {
+  paper: { text: 'now on Paper', tone: 'neutral' }, approve: { text: 'now on Approve (real money)', tone: 'warn' },
+  auto: { text: 'now on Auto (real money)', tone: 'warn' },
+}
+
+/** The flows of one strategy in one tab: in play first, then waiting wins in the order they roll on; finished flows
+ * two to a row. With `header`, under the strategy's own name and totals. */
+function StrategyGroup({ name, info, flows, tab, header }: {
+  name: string; info?: FlowStrategy; flows: Flow[]; tab: FlowState; header: boolean
+}) {
+  const [all, setAll] = useState(false)
+  const inPlay = flows.filter((f) => f.phase === 'open')
+  const waiting = flows.filter((f) => f.phase === 'waiting_slip' || f.phase === 'waiting_payout')
+    .sort((a, b) => (a.waiting?.position ?? Infinity) - (b.waiting?.position ?? Infinity))
+  const ordered = tab === 'ongoing' ? [...inPlay, ...waiting] : flows
+  const shown = all ? ordered : ordered.slice(0, GROUP_SHOWN)
+  const s = summarize(flows)
+  const mode = info?.archived ? { text: 'archived', tone: 'neutral' as const } : MODE_WORD[info?.mode ?? '']
+  const money = flows[0]?.money
+  return (
+    <section aria-label={name} className="space-y-3">
+      {header && (
+        <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 border-b border-zinc-800 pb-2 pt-2">
+          <div className="flex items-baseline gap-2.5">
+            <h2 className="text-[15px] font-semibold text-zinc-50">{name}</h2>
+            {mode && <Badge tone={mode.tone}>{mode.text}</Badge>}
+          </div>
+          <div className="text-[13px] text-zinc-400">
+            <span className="tabular">{flows.length}</span> {flows.length === 1 ? 'flow' : 'flows'}
+            {' · '}<span className="font-medium"><Signed value={s.wallet_change} /></span> {money === 'paper' ? 'pretend' : 'to the wallet'}
+            {s.in_play > 0 && <> · <span className="tabular text-zinc-200">{rupees(s.in_play)}</span> in play</>}
+            {s.ready > 0 && <> · <span className="tabular text-zinc-200">{rupees(s.ready)}</span> waiting to roll on</>}
+          </div>
+        </div>
+      )}
+      <div className={tab === 'ongoing' ? 'space-y-4' : 'grid items-start gap-4 xl:grid-cols-2'}>
+        {shown.map((f, i) => (
+          <div key={f.id} className={`${tab !== 'ongoing' && f.steps > SHORT_FLOW ? 'xl:col-span-2' : ''} space-y-4`}>
+            {tab === 'ongoing' && f.phase !== 'open' && (i === 0 || shown[i - 1].phase === 'open') && <WaitingNote flows={waiting} />}
+            <FlowCard flow={f} />
+          </div>
+        ))}
+      </div>
+      {ordered.length > GROUP_SHOWN && (
+        <button onClick={() => setAll(!all)}
+                className="rounded-md border border-zinc-800 px-3 py-1.5 text-[13px] text-zinc-300 transition-colors duration-150 hover:border-zinc-700 hover:bg-zinc-800/60 hover:text-zinc-100">
+          {all ? `Show the first ${GROUP_SHOWN}` : `Show all ${ordered.length} ${name} flows`}
+        </button>
+      )}
+    </section>
+  )
+}
+
+// --------------------------------------------------------------------------- the page
+
 const EMPTY: Record<FlowState, { title: string; body: string }> = {
   ongoing: { title: 'No flow is going right now', body: 'A flow is ongoing while its latest slip is in play, or after a win until that money goes onto its next slip.' },
   lost: { title: 'No lost flows', body: 'A flow ends here when one of its slips loses.' },
@@ -483,28 +611,63 @@ const EMPTY: Record<FlowState, { title: string; body: string }> = {
 }
 
 export default function Flows() {
-  const query = useQuery({ queryKey: ['flows'], queryFn: api.flows, refetchInterval: refresh('minute') })
-  const [tab, setTab] = useState<FlowState>('ongoing')
+  const [params, setParams] = useSearchParams()
+  const money: FlowMoney = params.get('money') === 'paper' ? 'paper' : 'real'
+  const tab = (['ongoing', 'lost', 'cashed'].includes(params.get('tab') ?? '') ? params.get('tab') : 'ongoing') as FlowState
+  const wanted = params.get('strategy') ? Number(params.get('strategy')) : null
+  const set = (key: string, value: string | null) => setParams((p) => {
+    const next = new URLSearchParams(p)
+    if (value == null) next.delete(key)
+    else next.set(key, value)
+    return next
+  }, { replace: true })
+
+  const real = useQuery({ queryKey: ['flows', 'real'], queryFn: () => api.flows('real'), refetchInterval: refresh('minute') })
+  const paperQuery = useQuery({ queryKey: ['flows', 'paper'], queryFn: () => api.flows('paper'), refetchInterval: refresh('minute') })
+  const query = money === 'real' ? real : paperQuery
   const view = query.data
-  const shown = view?.flows.filter((f) => f.state === tab) ?? []
-  // Ongoing: slips in play first (newest first), then the wins waiting to roll on, in the order they will roll
-  const inPlay = shown.filter((f) => f.phase === 'open')
-  const waiting = shown.filter((f) => f.phase !== 'open')
-    .sort((a, b) => (a.waiting?.position ?? Infinity) - (b.waiting?.position ?? Infinity))
-  const tabResult = shown.reduce((sum, f) => sum + f.wallet_change, 0)
-  const s = view?.summary
+  const paper = money === 'paper'
+
+  const options: StrategyOption[] = []
+  for (const f of view?.flows ?? []) {
+    const found = options.find((o) => o.id === f.strategy_id)
+    if (found) found.count += 1
+    else options.push({ id: f.strategy_id, name: f.strategy ?? `Strategy ${f.strategy_id}`, count: 1, info: view?.strategies[String(f.strategy_id)] })
+  }
+  options.sort((a, b) => Number(!!a.info?.archived) - Number(!!b.info?.archived) || b.count - a.count)
+  const strategy = options.some((o) => o.id === wanted) ? wanted : null
+  const mine = (view?.flows ?? []).filter((f) => strategy == null || f.strategy_id === strategy)
+  const counts = summarize(mine)
+  const shown = mine.filter((f) => f.state === tab)
+  const groups = options.filter((o) => strategy == null || o.id === strategy)
+    .map((o) => ({ ...o, flows: shown.filter((f) => f.strategy_id === o.id) })).filter((g) => g.flows.length)
+  const tabResult = cents(shown.reduce((sum, f) => sum + f.wallet_change, 0))
+  const all = view ? summarize(view.flows) : null
+
   return (
     <div>
       <PageHeader title="Flows"
-                  description="Every real-money flow on Stake, slip by slip. A win's stake and part of its profit roll onto the next slip of its flow and the rest is kept; a loss ends the flow. Every figure is Stake's own." />
+                  description={paper
+                    ? 'Every paper flow, slip by slip: pretend money, no Stake bet behind it. A win’s stake and part of its profit roll onto the next slip of its flow and the rest is kept; a loss ends the flow.'
+                    : 'Every real-money flow on Stake, slip by slip. A win’s stake and part of its profit roll onto the next slip of its flow and the rest is kept; a loss ends the flow. Every figure is Stake’s own.'} />
       <Guide items={[
-        { title: 'What a flow is', verdict: 'info', body: <>A flow starts with one slip at the strategy's stake per slip. When a slip wins, its stake plus the strategy's reinvest % of the profit goes onto the flow's next slip; the rest stays in the wallet ("kept"). A loss ends the flow. After its last slip (the strategy's slips per flow) a win is cashed in whole.</> },
-        { title: 'Reading a chain', verdict: 'info', body: <>Left to right, each box is one slip on Stake: its stake, the odds Stake placed it at, and what Stake paid. The line between two slips is the money that moved: what rolled on above it, what was kept below it, and the sum that worked it out. Click a slip to see its legs and every check.</> },
-        { title: 'Checked against Stake', verdict: s?.checks.bad ? 'bad' : s?.checks.note ? 'medium' : 'good', verdictLabel: s?.checks.bad ? 'Problem' : s?.checks.note ? 'Notes' : 'All match',
-          body: <>Each slip's amount, odds, payout and result are compared with what Stake itself confirmed and paid, and each roll with the sum it should have been. A note means the figures differ for a known reason (the odds moved before the bet went in; an early roll used a reinvest % that wasn't saved then) and Stake's figure is the one used. Since 22 Dec every roll records the reinvest % it used.</> },
-        { title: 'Waiting to roll on', verdict: s?.waiting ? 'medium' : 'info', body: <>A won slip's money goes onto a next slip only when the strategy can build one that passes all its rules (value on every leg, odds limits, Stake's prices). The strategy rolls one win at a time, oldest result first, paper wins from its Paper days included. Each waiting flow says where it is in that line and what the latest cycle said.</> },
-        { title: 'Wallet so far and flow result', verdict: 'info', body: <>Everything Stake paid back for the flow's slips minus every stake placed. A slip in play counts as staked, so for an ongoing flow this is what it has done to your wallet up to now; for a finished flow it is its final result.</> },
+        { title: 'Real money and paper', verdict: 'info', body: <>The switch at the top keeps them apart: <b>Real money</b> shows only slips placed on Stake (amber, as real money is everywhere in the app) and checks every figure against Stake; <b>Paper</b> shows pretend-money slips, which have no Stake record, so their own sums are checked instead. A strategy's flows stay in the money they started in: a strategy now on Auto still shows its old paper flows under Paper.</> },
+        { title: 'Each strategy apart', verdict: 'info', body: <>Pick a strategy to see only its flows and its own totals. Under All strategies, each strategy gets its own heading with its number of flows, its result, what it has in play and what waits to roll on.</> },
+        { title: 'What a flow is', verdict: 'info', body: <>A flow starts with one slip at the strategy's stake per slip. When a slip wins, its stake plus the strategy's reinvest % of the profit goes onto the flow's next slip; the rest is kept. A loss ends the flow. After its last slip (the strategy's slips per flow) a win is cashed in whole.</> },
+        { title: 'Reading a chain', verdict: 'info', body: <>Left to right, each box is one slip: its stake, its odds (Stake's own for real money) and what it paid. The line between two slips is the money that moved: what rolled on above it, what was kept below it, and the sum that worked it out. Click a slip to see its legs and every check.</> },
+        { title: paper ? 'Sums checked' : 'Checked against Stake', verdict: counts.checks.bad ? 'bad' : counts.checks.note ? 'medium' : 'good', verdictLabel: counts.checks.bad ? 'Problem' : counts.checks.note ? 'Notes' : 'All match',
+          body: paper
+            ? <>Each paper slip's payout is checked against its stake and odds (a win pays stake × odds, a loss nothing), and each roll against the sum it should have been. A note means a roll differs for a known reason (an early roll used a reinvest % that wasn't saved then).</>
+            : <>Each slip's amount, odds, payout and result are compared with what Stake itself confirmed and paid, and each roll with the sum it should have been. A note means the figures differ for a known reason (the odds moved before the bet went in; an early roll used a reinvest % that wasn't saved then) and Stake's figure is the one used. Since 22 Dec every roll records the reinvest % it used.</> },
+        { title: 'Waiting to roll on', verdict: counts.waiting ? 'medium' : 'info', body: <>A won slip's money goes onto a next slip only when the strategy can build one that passes all its rules (value on every leg, odds limits, prices). Each strategy rolls one win at a time, oldest result first, paper and real wins in the same line. Each waiting flow shows its place in that line.</> },
       ]} />
+
+      <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-3">
+        <MoneySwitch money={money} setMoney={(m) => setParams((p) => { const n = new URLSearchParams(p); n.set('money', m); n.delete('strategy'); return n }, { replace: true })}
+                     counts={{ real: real.data?.flows.length, paper: paperQuery.data?.flows.length }} />
+        {view && options.length > 1 && <StrategyFilter options={options} selected={strategy} total={view.flows.length}
+                                                       setSelected={(id) => set('strategy', id == null ? null : String(id))} />}
+      </div>
 
       {query.isLoading && (
         <div className="space-y-4" aria-busy="true">
@@ -516,31 +679,22 @@ export default function Flows() {
         <Card><EmptyState icon={<AlertTriangle className="size-6" />} title="The flows could not be loaded"
                           body={`${(query.error as Error).message}. The page tries again every minute.`} /></Card>
       )}
-      {view && s && (
+      {view && all && (
         <>
-          <Summary view={view} />
+          <Summary flows={mine} money={money} />
           <div className="mb-4 mt-6 flex flex-wrap items-center justify-between gap-3">
-            <Tabs tab={tab} setTab={setTab} counts={{ ongoing: s.ongoing, lost: s.lost, cashed: s.cashed }} />
+            <Tabs tab={tab} setTab={(t) => set('tab', t === 'ongoing' ? null : t)} counts={{ ongoing: counts.ongoing, lost: counts.lost, cashed: counts.cashed }} />
             <span className="text-xs text-zinc-500">
-              {shown.length} {TABS.find((t) => t.key === tab)?.label.toLowerCase()} {shown.length === 1 ? 'flow' : 'flows'}: <span className="font-medium"><Signed value={Math.round(tabResult * 100) / 100} /></span> to the wallet
-              {' · '}{s.flows} real flows on Stake · longest {s.longest} {s.longest === 1 ? 'slip' : 'slips'} · updated {new Date(view.generated_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+              {shown.length} {TABS.find((t) => t.key === tab)?.label.toLowerCase()} {shown.length === 1 ? 'flow' : 'flows'}: <span className="font-medium"><Signed value={tabResult} /></span> {paper ? 'pretend' : 'to the wallet'}
+              {' · '}{view.flows.length} {paper ? 'paper flows' : 'real flows on Stake'} · updated {new Date(view.generated_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
             </span>
           </div>
           <AnimatePresence mode="wait" initial={false}>
-            <motion.div key={tab} id="flows-panel" role="tabpanel" aria-labelledby={`flows-tab-${tab}`} className={tab === 'ongoing' ? 'space-y-4' : 'grid items-start gap-4 xl:grid-cols-2'}
+            <motion.div key={`${money}-${strategy}-${tab}`} id="flows-panel" role="tabpanel" aria-labelledby={`flows-tab-${tab}`} className="space-y-8"
                         initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
                         transition={{ duration: 0.15, ease: EASE }}>
-              {!shown.length ? null : tab === 'ongoing'
-                ? <>
-                    {inPlay.map((f) => <FlowCard key={f.id} flow={f} />)}
-                    <WaitingNote flows={waiting} />
-                    {waiting.map((f) => <FlowCard key={f.id} flow={f} />)}
-                  </>
-                // finished flows sit two to a row; one of more than SHORT_FLOW slips keeps the full width for its chain
-                : shown.map((f) => <FlowCard key={f.id} flow={f} className={f.steps > SHORT_FLOW ? 'xl:col-span-2' : ''} />)}
-              {shown.length
-                ? null
-                : <Card className="xl:col-span-2"><EmptyState icon={<Link2 className="size-6" />} title={EMPTY[tab].title} body={EMPTY[tab].body} /></Card>}
+              {groups.map((g) => <StrategyGroup key={g.id} name={g.name} info={g.info} flows={g.flows} tab={tab} header={strategy == null} />)}
+              {!groups.length && <Card><EmptyState icon={<Link2 className="size-6" />} title={EMPTY[tab].title} body={EMPTY[tab].body} /></Card>}
             </motion.div>
           </AnimatePresence>
           {view.not_on_stake > 0 && (

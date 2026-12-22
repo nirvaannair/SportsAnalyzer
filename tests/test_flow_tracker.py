@@ -216,3 +216,47 @@ def test_the_roll_migration_follows_the_last_one(revision) -> None:
     config.set_main_option("script_location", str(PROJECT_ROOT / "alembic"))
     script = ScriptDirectory.from_config(config)
     assert script.get_heads() == [revision]
+
+
+# ----------------------------------------------------------------------------- paper flows (owner, 2026-12-22)
+
+def paper(id: int, status: str, stake: float, odds: float, **extra) -> dict:
+    """A paper slip: no Stake order, no Stake result; a win pays stake x odds."""
+    s = slip(id, status, stake, odds, stake_result=None, **extra)
+    s.update(order=None, stake_result=None, stake_payout=None)
+    return s
+
+
+def test_paper_flows_are_built_without_stake_and_check_their_own_sums() -> None:
+    found = flows.build([paper(1, "won", 1.0, 3.0), paper(2, "open", 2.0, 2.0, chain_from=1),
+                         paper(3, "lost", 1.0, 4.0)], STRATEGY, money="paper")
+    by_id = {f["id"]: f for f in found}
+    assert set(by_id) == {1, 3} and all(f["money"] == "paper" for f in found)
+    first = by_id[1]["slips"][0]
+    assert [c["name"] for c in first["checks"]] == ["payout"] and first["checks"][0]["status"] == "ok"
+    assert first["roll"]["rolled"] == 2.0 and first["roll"]["check"]["status"] == "ok"  # 1 + 50% of 2
+    assert by_id[1]["state"] == flows.ONGOING and by_id[1]["if_wins"] == 4.0
+    assert by_id[3]["state"] == flows.LOST and by_id[3]["wallet_change"] == -1.0
+
+
+def test_a_paper_payout_that_doesnt_add_up_is_a_problem() -> None:
+    wrong = paper(1, "won", 1.0, 3.0)
+    wrong["profit"] = 5.0  # a win at 3.0 pays 3.00, not 6.00
+    [flow] = flows.build([wrong], STRATEGY, money="paper")
+    assert flow["slips"][0]["checks"][0]["status"] == "bad"
+
+
+def test_the_real_view_never_shows_paper_and_the_paper_view_never_shows_real() -> None:
+    real = slip(1, "lost", 1.0, 3.0)
+    assert flows.build([paper(2, "lost", 1.0, 3.0)], STRATEGY) == []  # no Stake order: not a real flow
+    assert [f["id"] for f in flows.build([real], STRATEGY)] == [1]
+
+
+async def test_the_flows_view_serves_paper_flows(db_session) -> None:
+    s = await _setup(db_session, "paper")
+    db_session.add(_bet(s, "paper", "won", profit=9.06))
+    await db_session.flush()
+    view = await flows.view(db_session, "paper")
+    mine = [f for f in view["flows"] if f["strategy_id"] == s["strategy"].id]
+    assert view["money"] == "paper" and len(mine) == 1 and mine[0]["money"] == "paper"
+    assert not [f for f in (await flows.view(db_session, "real"))["flows"] if f["strategy_id"] == s["strategy"].id]
