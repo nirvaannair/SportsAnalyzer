@@ -1,7 +1,7 @@
 """Phase 12 of the reviews (docs/review-phases.md): the ensemble and the neural net (model review ML 6, ML 7).
 
-The ensemble averages each family's global model, and keeps a family only when it lifts the ensemble by at least
-training.ensemble_min_gain. The neural net warms its learning rate up, stops on the bet markets alone and averages
+The ensemble averages each family's global model, and keeps a family only when it clearly lifts the ensemble: by at
+least training.ensemble_min_gain, with the interval of the lift above zero. The neural net warms its learning rate up, stops on the bet markets alone and averages
 several seeds.
 """
 
@@ -53,7 +53,17 @@ def test_families_that_help_each_other_both_stay() -> None:
     b = _backtest(ids, np.clip(truth + rng.normal(0, 0.15, len(ids)), 0.05, 0.9))  # independent errors
     kept, info = ml.choose_members({"xgb": a, "nn": b}, data)
     assert kept == ["xgb", "nn"]
-    assert all(v["gain"]["mean"] >= cfg("training.ensemble_min_gain") for v in info.values())
+    assert all(v["gain"]["mean"] >= cfg("training.ensemble_min_gain") and v["gain"]["low"] > 0 for v in info.values())
+
+
+def test_a_member_stays_only_when_its_lift_is_clear() -> None:
+    """2026-12-22: XGBoost's lift (0.0004 [0.0001, 0.0006]) is small but clear, so it stays; a lift of the same size
+    whose interval reaches below zero doesn't, and neither does a clear lift under the bar."""
+    bar = cfg("training.ensemble_min_gain")
+    assert ml.clearly_helps({"mean": 0.00037, "low": 0.000101, "high": 0.000638})
+    assert not ml.clearly_helps({"mean": 0.00037, "low": -0.0001, "high": 0.0008})
+    assert not ml.clearly_helps({"mean": bar / 2, "low": bar / 4, "high": bar})
+    assert not ml.clearly_helps({"mean": None, "low": None, "high": None})
 
 
 def test_the_ensemble_is_built_from_the_global_models() -> None:
