@@ -23,6 +23,7 @@ from backend.api.routes_analysis import router as analysis_router
 from backend.api.routes_bet_results import router as bet_results_router
 from backend.api.routes_collector import router as collector_router
 from backend.api.routes_data import router as data_router
+from backend.api.routes_flows import router as flows_router
 from backend.api.routes_forward import router as forward_router
 from backend.api.routes_live import router as live_router
 from backend.api.routes_logs import router as logs_router
@@ -69,6 +70,14 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     log.info("API started (pid %s)%s", os.getpid(), "" if background else " without background jobs",
              extra={"context": {"background": background}})
     tasks = []
+    if background and cfg("automation.migrate_on_start"):
+        from backend.database.migrate import upgrade_database
+
+        try:  # an update the API restarted onto by itself may bring a migration (start.ps1 isn't run then)
+            await asyncio.to_thread(upgrade_database)
+        except Exception:
+            log.exception("could not bring the database schema up to date; the API goes on with the one it has",
+                          extra={"component": "database"})
     if background:
         from backend.api.routes_strategies import ensure_starters
 
@@ -119,6 +128,7 @@ app.include_router(bet_results_router)
 app.include_router(live_router)
 app.include_router(patterns_router)
 app.include_router(slips_router)
+app.include_router(flows_router)
 app.include_router(logs_router)
 app.include_router(system_router)
 

@@ -792,6 +792,8 @@ async def plan(session: AsyncSession, strategy: Strategy,
         out["chain_from"] = funded.id
         out["flow_step"] = funded.flow_step + 1
         out["chain_stake"] = chain_next_stake(funded.stake, funded.profit or 0.0, strategy.reinvest_pct)
+        out["roll"] = {"from": funded.id, "returned": round(funded.stake + (funded.profit or 0.0), 2),
+                       "reinvest_pct": strategy.reinvest_pct, "due": out["chain_stake"]}
         if funded.mode in REAL_MODES and funded.stake_result is None:
             out["notes"].append(f"slip #{funded.id} rolls on by our own result: Stake never reported its payout "
                                 f"within {cfg('strategies.real.stake_result_fallback_days')} days")
@@ -893,14 +895,14 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
                               selection=f"{len(legs)} legs", mode=mode, p_model=multi.p, price=multi.price,
                               price_source="stake" if all(c.price_source == "stake" for c in multi.legs) else "mixed",
                               edge=round(multi.edge, 4), stake=stake, legs=legs, chain_from=planned.get("chain_from"),
-                              flow_step=planned["flow_step"])
+                              flow_step=planned["flow_step"], roll=planned.get("roll"))
             outcome_ids, first = [c.outcome_id for c in multi.legs], multi.legs[0].match_id
         else:
             c = item["single"]
             bet = StrategyBet(strategy_id=strategy.id, match_id=c.match_id, market=c.market, selection=c.selection,
                               mode=mode, p_model=c.p, price=c.price, price_source=c.price_source,
                               edge=round(c.edge, 4), stake=stake, legs=[_leg_json(c)],
-                              chain_from=planned.get("chain_from"),
+                              chain_from=planned.get("chain_from"), roll=planned.get("roll"),
                               flow_step=planned["flow_step"])  # one bet only when it rolls on a win
             outcome_ids, first = [c.outcome_id], c.match_id
         chosen = item["multi"] if "multi" in item else item["single"]

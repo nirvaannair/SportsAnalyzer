@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import {
   Activity, Bot, Brain, Bug, CalendarDays, FlaskConical, Database, Gauge, GitMerge, GraduationCap, LayoutDashboard,
-  Newspaper, Power, Receipt, ReceiptText, ScanSearch, ScrollText, Settings, Sparkles, Target, Users, Wallet,
+  Link2, Newspaper, Power, Receipt, ReceiptText, ScanSearch, ScrollText, Settings, Sparkles, Target, Users, Wallet,
 } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
@@ -14,6 +14,7 @@ import ApiFootballData from './pages/ApiFootballData'
 import Autopilot from './pages/Autopilot'
 import BetSlips from './pages/BetSlips'
 import DataSources from './pages/DataSources'
+import Flows from './pages/Flows'
 import ForwardTest from './pages/ForwardTest'
 import Performance from './pages/Performance'
 import IdentityReview from './pages/IdentityReview'
@@ -47,6 +48,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
       { to: '/', label: 'Overview', icon: LayoutDashboard },
       { to: '/live', label: 'Live analysis', icon: Activity },
       { to: '/slips', label: 'Bet slips', icon: ReceiptText },
+      { to: '/flows', label: 'Flows', icon: Link2 },
       { to: '/autopilot', label: 'Autopilot', icon: Bot },
       { to: '/matches', label: 'Matches', icon: CalendarDays },
       { to: '/value', label: 'Value bets', icon: Sparkles },
@@ -170,6 +172,7 @@ export default function App() {
             <Route path="/" element={<Overview />} />
             <Route path="/live" element={<LiveAnalysis />} />
             <Route path="/slips" element={<BetSlips />} />
+            <Route path="/flows" element={<Flows />} />
             <Route path="/autopilot" element={<Autopilot />} />
             <Route path="/sources" element={<DataSources />} />
             <Route path="/sources/api-football" element={<ApiFootballData />} />

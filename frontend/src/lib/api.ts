@@ -815,6 +815,43 @@ export type SlipsView = {
   correction: { active: boolean; picks: number }; tracked_leagues: { code: string; name: string }[]; window_days: number
 }
 
+// --------------------------------------------------------------------------- Flows page (GET /api/flows)
+
+export type FlowCheck = { name: 'stake' | 'odds' | 'payout' | 'result' | 'roll'; status: 'ok' | 'wait' | 'note' | 'bad'; detail: string }
+export type FlowLeg = {
+  label: string; market: string | null; selection: string | null; price: number | null; status: string
+  our_result: string | null; stake_result: string | null; mismatch: boolean; kickoff_at: string | null; score: string | null
+}
+export type FlowRoll = {
+  returned: number; profit: number; rolled: number; kept: number; expected: number
+  reinvest_pct: number | null; recorded: boolean; check: FlowCheck
+}
+export type FlowSlip = {
+  id: number; step: number; status: 'open' | 'won' | 'lost' | 'void'; stake: number; price: number
+  stake_odds: number | null; profit: number | null; returned: number | null; stake_result: string | null
+  stake_payout: number | null; stake_bet_id: string | null; created_at: string; settled_at: string | null
+  legs: FlowLeg[]; checks: FlowCheck[]; roll: FlowRoll | null
+}
+export type FlowState = 'ongoing' | 'lost' | 'cashed'
+export type Flow = {
+  id: number; strategy: string | null; strategy_id: number; reinvest_pct: number; max_slips: number
+  state: FlowState; phase: 'open' | 'waiting_payout' | 'waiting_slip' | 'lost' | 'banked' | 'cashed_out' | 'refunded'
+  steps: number; started_at: string; ended_at: string | null; start_stake: number; kept: number
+  at_stake: number; if_wins: number | null; if_wins_rolls: number | null; if_wins_keeps: number | null; final_slip: boolean
+  paid: number; staked: number; ready: number | null; will_roll: number | null; will_keep: number | null
+  waiting: { position: number | null; ahead: { id: number; real: boolean }[]; reason: string | null } | null
+  wallet_change: number; checks: Record<FlowCheck['status'], number>; slips: FlowSlip[]
+}
+export type FlowsView = {
+  generated_at: string; not_on_stake: number; payout_fallback_days: number
+  summary: {
+    flows: number; ongoing: number; lost: number; cashed: number; wallet_change: number; paid: number; staked: number
+    waiting: number; kept: number; in_play: number
+    if_all_win: number; ready: number; longest: number; checks: Record<FlowCheck['status'], number>
+  }
+  flows: Flow[]
+}
+
 export const api = {
   health: () => request<Health>('/api/health'),
   providers: () => request<Provider[]>('/api/providers'),
@@ -897,6 +934,7 @@ export const api = {
   live: () => request<LiveView>('/api/live'),
   liveExplain: (id: number) => request<LiveExplain>(`/api/live/${id}/explain`),
   slips: () => request<SlipsView>('/api/slips'),
+  flows: () => request<FlowsView>('/api/flows'),
   patterns: () => request<PatternsView>('/api/patterns'),
   startPatternRun: () => post<{ id: number }>('/api/patterns/runs'),
   matchPlayers: (id: number) => request<{ home: TeamPlayers; away: TeamPlayers }>(`/api/matches/${id}/players`),
