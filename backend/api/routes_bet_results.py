@@ -55,6 +55,15 @@ async def legs(status: str | None = Query(None, pattern="^(open|won|lost|void)$"
     return [{**leg_json(leg, name), "close_price": c["close"], "clv": c["clv"]} for (leg, name), c in zip(rows, closes, strict=True)]
 
 
+@router.get("/learning")
+async def learning() -> dict[str, Any]:
+    """Where final scores and settled bets go: predictions, the pick correction and training (Overview page)."""
+    from backend.evaluation.learning import learning_status
+
+    async with AsyncSessionFactory() as session:
+        return await learning_status(session)
+
+
 @router.get("/calibration")
 async def calibration() -> dict[str, Any]:
     """The selected-pick correction (fitted on settled picks) and its cross-validated check."""

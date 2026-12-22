@@ -2,7 +2,9 @@
 
 Every 15 minutes: load final scores (ESPN; football-data.co.uk every few hours; Stake via the
 helper, backend/results.py), settle finished bets, apply drawdown stops, let enabled strategies place bets.
-Every 6 hours (and at start-up): refresh upcoming fixtures and re-predict them.
+Every 6 hours (and at start-up): refresh upcoming fixtures and re-predict them; sooner, in the same cycle, once
+automation.refresh_after_new_results new final scores are in, so strategies never bet on form, ratings, tables or
+stakes from before the latest results.
 Every cycle: retrain the ML models if the last run is older than training.retrain_every_days, or
 sooner once training.retrain_after_new_results matches have finished since it (new results), or once the
 API-Football back-fill of the newest seasons has finished (training.retrain_after_new_details).
@@ -187,6 +189,17 @@ async def retrain_cycle() -> dict[str, Any]:
     return {"retrain": f"started training run #{run_id} ({reason})"}
 
 
+async def finished_count() -> int:
+    """Matches with a final score, all told: when it grows, there are new results to predict with."""
+    from sqlalchemy import func, select
+
+    from backend.database.models import Match
+
+    async with AsyncSessionFactory() as session:
+        return int((await session.execute(select(func.count()).select_from(Match).where(
+            Match.status == "finished", Match.home_goals.is_not(None)))).scalar_one())
+
+
 async def finished_since(since: datetime) -> int:
     """Matches with a final score that kicked off after `since` (each one is a new training row)."""
     from sqlalchemy import func, select
@@ -272,14 +285,21 @@ def cycle_seconds() -> float:
     return max(float(cfg("automation.cycle_minutes")), float(cfg("automation.min_cycle_minutes"))) * 60
 
 
-def refresh_due(now: datetime, last_refresh: datetime | None, failed_at: datetime | None, failures: int) -> bool:
-    """Is the fixtures + predictions refresh due? Every automation.refresh_hours after the last good one; after
-    failures in a row, again after automation.refresh_retry_minutes, doubling per failure, at most refresh_hours
-    (a source that is down is not retried first thing in every cycle, and never blocks the rest of it)."""
+def refresh_due(now: datetime, last_refresh: datetime | None, failed_at: datetime | None, failures: int,
+                new_results: int = 0) -> bool:
+    """Is the fixtures + predictions refresh due? Every automation.refresh_hours after the last good one, or as soon
+    as automation.refresh_after_new_results final scores have come in since it (0 = off), at most once per
+    automation.refresh_after_results_gap_minutes; after failures in a row,
+    again after automation.refresh_retry_minutes, doubling per failure, at most refresh_hours (a source that is down
+    is not retried first thing in every cycle, and never blocks the rest of it)."""
     every = timedelta(hours=cfg("automation.refresh_hours"))
     if failures and failed_at is not None:
         minutes = min(cfg("automation.refresh_retry_minutes") * 2 ** (failures - 1), every.total_seconds() / 60)
         return now - failed_at >= timedelta(minutes=minutes)
+    after = cfg("automation.refresh_after_new_results")
+    gap = timedelta(minutes=cfg("automation.refresh_after_results_gap_minutes"))  # a refresh takes minutes
+    if after and new_results >= after and (last_refresh is None or now - last_refresh >= gap):
+        return True
     return last_refresh is None or now - last_refresh >= every
 
 
@@ -316,6 +336,7 @@ async def cycles() -> None:
     last_refresh: datetime | None = None
     refresh_failed_at: datetime | None = None
     refresh_failures = 0
+    finished_at_refresh: int | None = None  # final scores in the database at the last good refresh
     last_prune: datetime | None = None
     last_stats_repair: datetime | None = None
     await asyncio.sleep(cfg("automation.startup_delay_seconds"))  # let the server finish starting
@@ -332,17 +353,6 @@ async def cycles() -> None:
                     last_refresh, refresh_failed_at, refresh_failures = None, None, 0
             except Exception:
                 log.exception("pattern run check failed", extra={"component": "patterns"})
-            if refresh_due(now, last_refresh, refresh_failed_at, refresh_failures):
-                try:  # a failed refresh (a source down, a model that raises) must not stop settling and betting
-                    state["last_refresh"] = {"at": now.isoformat(),
-                                             **(await step("refresh", refresh_fixtures_and_predictions))}
-                    last_refresh, refresh_failed_at, refresh_failures = now, None, 0
-                    state.pop("last_refresh_error", None)
-                except Exception as exc:
-                    failed.append("refresh")
-                    refresh_failed_at, refresh_failures = now, refresh_failures + 1
-                    state["last_refresh_error"] = {"at": now.isoformat(), "failures": refresh_failures,
-                                                   "error": f"{type(exc).__name__}: {exc}"}
             try:
                 await reap_runs()
             except Exception:
@@ -353,6 +363,25 @@ async def cycles() -> None:
                 failed.append("results")
                 results = {"error": f"{type(exc).__name__}: {exc}"}
             state["last_cycle"] = {"at": datetime.now(UTC).isoformat(), "results": results}
+            # After the scores, so new results go into the predictions before strategies bet on them.
+            try:
+                finished = await finished_count()
+            except Exception:
+                log.exception("finished-match count failed")
+                finished = finished_at_refresh
+            new_results = finished - finished_at_refresh if finished_at_refresh is not None else 0
+            if refresh_due(now, last_refresh, refresh_failed_at, refresh_failures, new_results):
+                try:  # a failed refresh (a source down, a model that raises) must not stop settling and betting
+                    state["last_refresh"] = {"at": now.isoformat(), "new_results": new_results,
+                                             **(await step("refresh", refresh_fixtures_and_predictions))}
+                    last_refresh, refresh_failed_at, refresh_failures = now, None, 0
+                    finished_at_refresh = finished
+                    state.pop("last_refresh_error", None)
+                except Exception as exc:
+                    failed.append("refresh")
+                    refresh_failed_at, refresh_failures = now, refresh_failures + 1
+                    state["last_refresh_error"] = {"at": now.isoformat(), "failures": refresh_failures,
+                                                   "error": f"{type(exc).__name__}: {exc}"}
             try:  # settling and strategies; a failure here must not skip retraining, the forward test or the scraper
                 state["last_cycle"].update(await step("strategies", strategy_cycle))
             except Exception as exc:

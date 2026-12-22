@@ -346,7 +346,7 @@ Prices are used here only to score and to pay out, never as model inputs. Settin
    - Above a ₹5,000 wallet, only "very sure" picks are allowed (`strategies.sure_mode`).
 5. Retrains when due, runs the forward test, refits the pick correction, re-mines patterns, refreshes the edge
    reality check, and keeps the ESPN scraper going.
-6. Every 6 hours it refreshes fixtures and re-predicts every upcoming match.
+6. Every 6 hours it refreshes fixtures and re-predicts every upcoming match, and sooner (at most hourly) once new final scores are in, so form, ratings and tables include the latest results before strategies bet. The Overview page's "Learning from results" card shows where every score and settled bet goes: predictions, the pick correction (every cycle) and training (weekly).
 
 ## 7. How a real bet goes out (and what stops it)
 
