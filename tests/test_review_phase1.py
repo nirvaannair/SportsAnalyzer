@@ -52,7 +52,7 @@ class _StopLoop(BaseException):
     """Ends automation.loop() in a test (a BaseException, so the loop's own error handling can't catch it)."""
 
 
-async def test_a_failing_refresh_or_strategies_step_does_not_stop_the_cycle(monkeypatch) -> None:
+async def test_a_failing_refresh_or_strategies_step_does_not_stop_the_cycle(monkeypatch, settings_override) -> None:
     from backend import automation, patterns
     from backend.evaluation import edge_reality
 
@@ -97,6 +97,8 @@ async def test_a_failing_refresh_or_strategies_step_does_not_stop_the_cycle(monk
     for name in ("results_cycle", "retrain_cycle", "forward_cycle", "patterns_cycle", "scraper_cycle", "prune_logs"):
         monkeypatch.setattr(automation, name, ok(name))
     monkeypatch.setattr(edge_reality, "refresh", ok("edge_reality"))
+    monkeypatch.setattr(automation, "restart_if_new_code", ok("restart_if_new_code"))
+    settings_override({"automation": {"new_code_check_seconds": 10**6}})  # one wait per cycle
     monkeypatch.setattr(patterns, "finished_since", ok("finished_since", False))
     monkeypatch.setattr(automation, "AsyncSessionFactory", Session)
     monkeypatch.setattr(automation, "_save", save)

@@ -355,6 +355,23 @@ def _signature(frame: pd.DataFrame) -> str:
     return f"{len(frame)}:{int(frame['won'].sum())}:{int(frame['match_id'].sum())}" if not frame.empty else "0"
 
 
+SOURCE_NAMES = {"forward": "forward-test value picks", "bets": "bet legs"}
+
+
+def judge_by_source(backtest: pd.DataFrame, live: pd.DataFrame) -> dict[str, dict[str, Any]]:
+    """The same check on each kind of live pick alone (shown, never used to switch the correction). Found 2026-12-22:
+    the correction helps value picks a lot (they are over-claimed: the winner's curse) but made the legs picked as
+    the likeliest slightly worse (their raw chances were about right), so it is the right tool for value-rule slips."""
+    out: dict[str, dict[str, Any]] = {}
+    for source, name in SOURCE_NAMES.items():
+        part = live[live["source"] == source] if not live.empty else live
+        if not part.empty:
+            check = judge(backtest, part)
+            out[source] = {"name": name, "n": check["n_live"], "gain": check.get("gain"),
+                           "logloss_raw": check.get("logloss_raw"), "logloss_corrected": check.get("logloss_corrected")}
+    return out
+
+
 async def refresh(session: AsyncSession, force: bool = False) -> dict[str, Any]:
     """Refit the map (and its cross-validated check) when new picks have settled."""
     import asyncio
@@ -379,6 +396,7 @@ async def refresh(session: AsyncSession, force: bool = False) -> dict[str, Any]:
         state["sources"] = {str(k): int(v) for k, v in frame["source"].value_counts().items()}
     # Used only while confirmed on the live picks (model review ML 2); the map itself rests on every pick.
     state["check"] = await asyncio.to_thread(judge, backtest, live)
+    state["check_by_source"] = await asyncio.to_thread(judge_by_source, backtest, live)
     state["active"] = bool(cfg("picks.enabled")) and state["check"]["passed"]
     state.update(signature=signature, settings=settings_stamp, fitted_at=datetime.now(UTC).isoformat())
     statement = insert(AppSetting).values(key=STATE_KEY, value=state)

@@ -67,3 +67,15 @@ def test_live_picks_count_more_than_backtest_picks(settings_override) -> None:
     state = {**picks.fit_all(frame), "active": True}
     assert picks.corrected(state, "nn", "1x2", "ENG1", 0.3, "away") < equal
     assert state["markets"]["1x2"]["n"] == len(frame)  # counts picks, not weights
+
+
+def test_the_check_is_shown_per_kind_of_live_pick() -> None:
+    """Value picks are over-claimed, legs picked as the likeliest are not: the check says so for each."""
+    rng = np.random.default_rng(4)
+    backtest = _picks(n=3000).assign(source="backtest")
+    value = _picks(n=800, seed=6).assign(source="forward", match_id=lambda d: d["match_id"] + 10_000)
+    legs = value.assign(source="bets", match_id=value["match_id"] + 10_000,
+                        won=(rng.random(len(value)) < value["p"]).astype(int))  # honest raw chances
+    checks = picks.judge_by_source(backtest, pd.concat([value, legs], ignore_index=True))
+    assert set(checks) == {"forward", "bets"}
+    assert checks["forward"]["gain"] > 0 > checks["bets"]["gain"]

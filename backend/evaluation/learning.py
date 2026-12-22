@@ -66,7 +66,8 @@ async def learning_status(session: AsyncSession) -> dict[str, Any]:
                        "live_picks": int(sum(v for k, v in sources.items() if k != "backtest")),
                        "bet_legs": int(sources.get("bets", 0)), "forward_picks": int(sources.get("forward", 0)),
                        "backtest_picks": int(sources.get("backtest", 0)), "live_weight": cfg("picks.live_weight"),
-                       "gain": (state.get("check") or {}).get("gain")},
+                       "gain": (state.get("check") or {}).get("gain"),
+                       "by_source": state.get("check_by_source") or {}},
         "bets": {"legs": await _counts(session, BetLeg, BetLeg.mode),
                  "slips": await _counts(session, StrategyBet, StrategyBet.mode)},
     }

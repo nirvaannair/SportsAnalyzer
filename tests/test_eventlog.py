@@ -112,7 +112,10 @@ def test_emit_is_fast_even_when_the_database_is_away(settings_override, make_han
     started = time.perf_counter()
     for i in range(500):
         handler.emit(record("event %s", (i,)))
-    assert time.perf_counter() - started < 1.0  # queueing only, no I/O
+    # Queueing only: no database connection was even made. The time bound is loose on purpose: with 1.0 s it failed
+    # now and then when the full suite kept every core busy (2026-12-19, 2026-12-22), never on its own.
+    assert handler._engine is None
+    assert time.perf_counter() - started < 5.0
     assert handler.queue.qsize() == 500
 
 

@@ -14,6 +14,10 @@ Every 15 minutes: keep the ESPN scraper going (backend/scraping/auto.py), if its
 Every cycle: re-mine patterns in the betting model's mistakes when due (backend/patterns.py, own process);
 when a pattern run finishes, live predictions are refreshed so an adopted corrector is used at once.
 
+New code on disk (a git pull, or start.ps1's update) is loaded by itself: between cycles, once the checked-out commit
+differs from the one the API started on, no training or pattern run is active and no package list changed, the API
+exits and its keep-running window starts it again on the new code (automation.restart_on_new_code).
+
 Nothing here can send a real bet by itself: real orders only go out through the Stake
 helper while Execution is ON on the Stake page, and within the .env caps.
 """
@@ -22,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -33,6 +38,78 @@ from backend.database.models import AppSetting
 
 log = logging.getLogger("sportsanalyzer.automation")
 
+
+
+PACKAGE_FILES = ("requirements.lock", "pyproject.toml", "frontend/package-lock.json", "frontend/package.json")
+
+
+def _git(*args: str) -> tuple[int, str]:
+    import subprocess
+    from pathlib import Path
+
+    try:
+        done = subprocess.run(["git", *args], cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                              text=True, timeout=cfg("automation.git_timeout_seconds"))
+    except (OSError, subprocess.SubprocessError):
+        return -1, ""
+    return done.returncode, done.stdout.strip()
+
+
+def code_version() -> str | None:
+    """The checked-out commit, or None without git."""
+    code, out = _git("rev-parse", "HEAD")
+    return (out or None) if code == 0 else None
+
+
+def packages_changed(old: str, new: str) -> bool:
+    """Did a package list change between two commits? Then only start.ps1 (which installs them) may restart."""
+    code, _ = _git("diff", "--quiet", old, new, "--", *PACKAGE_FILES)
+    return code != 0  # 1 = changed; anything else (unknown commit, no git) counts as changed: be careful
+
+
+def restart_reason(started_on: str | None, now: str | None, packages: bool, active_runs: list[str]) -> str | None:
+    """Why the API should restart itself now (None = keep running): new code is checked out and it is safe."""
+    if not cfg("automation.restart_on_new_code") or not started_on or not now or now == started_on:
+        return None
+    if packages or active_runs:
+        return None
+    return f"new code {now[:7]} (running {started_on[:7]})"
+
+
+async def active_runs() -> list[str]:
+    """Training and pattern runs in progress: a restart waits for them."""
+    from sqlalchemy import select
+
+    from backend.database.models import PatternRun, TrainingRun
+
+    async with AsyncSessionFactory() as session:
+        training = (await session.execute(select(TrainingRun.id).where(
+            TrainingRun.status.in_(("queued", "running"))))).scalars().all()
+        patterns = (await session.execute(select(PatternRun.id).where(
+            PatternRun.status.in_(("queued", "running"))))).scalars().all()
+    return [f"training run #{i}" for i in training] + [f"pattern run #{i}" for i in patterns]
+
+
+async def restart_if_new_code(started_on: str | None, warned: set[str]) -> None:
+    """Exit for the keep-running window to start the API again on new code (see the module docstring)."""
+    import os
+
+    now = await asyncio.to_thread(code_version)
+    if not started_on or not now or now == started_on or not cfg("automation.restart_on_new_code"):
+        return
+    packages = await asyncio.to_thread(packages_changed, started_on, now)
+    runs = await active_runs()
+    reason = restart_reason(started_on, now, packages, runs)
+    if reason is None:
+        why = ("its package lists changed: restart the app with the desktop shortcut so start.ps1 installs them"
+               if packages else f"waiting for {', '.join(runs)}")
+        if f"{now}:{why}" not in warned:
+            warned.add(f"{now}:{why}")
+            log.warning("new code %s is checked out but not loaded yet: %s", now[:7], why)
+        return
+    log.warning("restarting the API to load %s", reason, extra={"context": {"step": "restart"}})
+    logging.shutdown()  # flush the event log before leaving
+    os._exit(cfg("automation.restart_exit_code"))
 
 
 async def _save(state: dict[str, Any]) -> None:
@@ -339,6 +416,8 @@ async def cycles() -> None:
     finished_at_refresh: int | None = None  # final scores in the database at the last good refresh
     last_prune: datetime | None = None
     last_stats_repair: datetime | None = None
+    started_on = await asyncio.to_thread(code_version)  # new code on disk later: restart_if_new_code
+    warned: set[str] = set()
     await asyncio.sleep(cfg("automation.startup_delay_seconds"))  # let the server finish starting
     log.info("automation loop started", extra={"context": {"step": "loop"}})
     while True:
@@ -459,4 +538,11 @@ async def cycles() -> None:
             await _save(state)
         except Exception:
             log.exception("could not save automation state")
-        await asyncio.sleep(cycle_seconds())
+        wait = cycle_seconds()
+        chunk = min(wait, float(cfg("automation.new_code_check_seconds")))
+        for _ in range(max(1, math.ceil(wait / chunk))):  # look for new code every minute while waiting
+            try:
+                await restart_if_new_code(started_on, warned)
+            except Exception:
+                log.exception("new-code check failed")
+            await asyncio.sleep(chunk)

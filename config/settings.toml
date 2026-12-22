@@ -235,6 +235,12 @@ refresh_after_new_results = 1  # ... or in the next cycle once this many new fin
 refresh_after_results_gap_minutes = 60  # ... but at most this often (a refresh takes about 7 minutes; match days bring scores every couple of hours)
 refresh_retry_minutes = 15  # after a failed refresh, try again this much later, doubling per failure in a row (at most refresh_hours)
 startup_delay_seconds = 20  # wait after the API starts before the first cycle
+# New code on disk (a git pull) is loaded by itself: between cycles the API exits and its keep-running window starts it
+# again, unless a training or pattern run is active or a package list changed (then the desktop shortcut's restart).
+restart_on_new_code = true
+new_code_check_seconds = 60     # how often the waiting loop looks at the checked-out commit
+git_timeout_seconds = 10
+restart_exit_code = 3           # shown in the API window: "stopped by itself (exit 3)"
 min_cycle_minutes = 1       # cycle_minutes is never taken below this (0 used to make a tight loop)
 # A step that takes longer than this many minutes is stopped and recorded as failed, and the cycle goes on (code
 # review L6: a hung source or database lock wait used to freeze the loop with nothing logged).
