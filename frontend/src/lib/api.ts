@@ -833,8 +833,10 @@ export type FlowSlip = {
   legs: FlowLeg[]; checks: FlowCheck[]; roll: FlowRoll | null
 }
 export type FlowState = 'ongoing' | 'lost' | 'cashed'
+export type FlowMoney = 'real' | 'paper'
+export type FlowStrategy = { name: string; reinvest_pct: number; max_slips_per_flow: number; mode: string; enabled: boolean; archived: boolean }
 export type Flow = {
-  id: number; strategy: string | null; strategy_id: number; reinvest_pct: number; max_slips: number
+  id: number; strategy: string | null; strategy_id: number; money: FlowMoney; reinvest_pct: number; max_slips: number
   state: FlowState; phase: 'open' | 'waiting_payout' | 'waiting_slip' | 'lost' | 'banked' | 'cashed_out' | 'refunded'
   steps: number; started_at: string; ended_at: string | null; start_stake: number; kept: number
   at_stake: number; if_wins: number | null; if_wins_rolls: number | null; if_wins_keeps: number | null; final_slip: boolean
@@ -843,7 +845,8 @@ export type Flow = {
   wallet_change: number; checks: Record<FlowCheck['status'], number>; slips: FlowSlip[]
 }
 export type FlowsView = {
-  generated_at: string; not_on_stake: number; payout_fallback_days: number
+  generated_at: string; money: FlowMoney; not_on_stake: number; payout_fallback_days: number
+  strategies: Record<string, FlowStrategy>
   summary: {
     flows: number; ongoing: number; lost: number; cashed: number; wallet_change: number; paid: number; staked: number
     waiting: number; kept: number; in_play: number
@@ -934,7 +937,7 @@ export const api = {
   live: () => request<LiveView>('/api/live'),
   liveExplain: (id: number) => request<LiveExplain>(`/api/live/${id}/explain`),
   slips: () => request<SlipsView>('/api/slips'),
-  flows: () => request<FlowsView>('/api/flows'),
+  flows: (money: FlowMoney) => request<FlowsView>(`/api/flows?money=${money}`),
   patterns: () => request<PatternsView>('/api/patterns'),
   startPatternRun: () => post<{ id: number }>('/api/patterns/runs'),
   matchPlayers: (id: number) => request<{ home: TeamPlayers; away: TeamPlayers }>(`/api/matches/${id}/players`),
