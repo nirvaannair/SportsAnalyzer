@@ -773,11 +773,20 @@ def compose_auto(variant_preds: dict[str, pd.DataFrame], frame: pd.DataFrame,
     return pd.concat(parts, ignore_index=True)
 
 
+def clearly_helps(gain: dict[str, Any]) -> bool:
+    """A family's gain to the ensemble clears the bar: at least training.ensemble_min_gain, interval above zero."""
+    mean, low = gain.get("mean"), gain.get("low")
+    return bool(mean is not None and low is not None and mean >= cfg("training.ensemble_min_gain") and low > 0)
+
+
 def choose_members(backtests: dict[str, pd.DataFrame], data: pd.DataFrame
                    ) -> tuple[list[str], dict[str, dict[str, Any]]]:
     """Which families the ensemble averages (model review ML 6). Each round, the member whose removal costs least is
-    dropped when it lifts the ensemble by less than training.ensemble_min_gain (mean log loss over
-    training.ensemble_markets, on the matches both ensembles cover). `data`: match_id and the y_* targets."""
+    dropped unless it clearly lifts the ensemble: its gain (mean log loss over training.ensemble_markets, on the
+    matches both ensembles cover) must be at least training.ensemble_min_gain AND its interval must lie above zero,
+    the bar an input group must clear too. Found 2026-12-22: a fixed 0.001 bar had left XGBoost out since run 17,
+    although its lift (0.0004) was clear in every run and it beat the neural net in the forward test.
+    `data`: match_id and the y_* targets."""
     markets = cfg("training.ensemble_markets")
     members, info = list(backtests), {}
 
@@ -790,8 +799,7 @@ def choose_members(backtests: dict[str, pd.DataFrame], data: pd.DataFrame
         weakest = min(members, key=lambda n: gains[n]["mean"] if gains[n]["mean"] is not None else -np.inf)
         for name in members:
             info[name] = {"gain": gains[name], "kept": True}
-        mean = gains[weakest]["mean"]
-        if mean is not None and mean >= cfg("training.ensemble_min_gain"):
+        if clearly_helps(gains[weakest]):
             break
         info[weakest]["kept"] = False
         members.remove(weakest)

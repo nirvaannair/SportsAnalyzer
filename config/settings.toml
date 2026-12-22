@@ -1646,9 +1646,12 @@ league_switch_markets = ["1x2", "ou25", "btts"]
 # Model review ML 6/7: the ML ensemble averages each family's ensemble_variant model ("global": the per-league models
 # didn't help; the "auto" and per-league variants stay on the Models page for comparison). A family stays in the
 # ensemble only when leaving it out would raise the back-test's mean log loss over ensemble_markets, on the same
-# matches, by at least ensemble_min_gain (the neural net lifted it by 0.0008).
+# matches, by at least ensemble_min_gain AND the interval of that rise lies above zero: the bar an input group must
+# clear (auto_select_min_gain). Until 2026-12-22 the bar was 0.001 alone, which had left XGBoost out since run 17
+# although its lift was clear in every run (0.0004 [0.0001, 0.0006] on 32,240 matches) and it beat the neural net on
+# 1X2 in the forward test (403 matches).
 ensemble_variant = "global"
-ensemble_min_gain = 0.001
+ensemble_min_gain = 0.0003
 ensemble_markets = ["1x2", "ou25", "btts"]
 # Use every data source, but keep only what helps: before each run, each extra input group is tested
 # (quick XGBoost backtest on the latest seasons, with and without it) and kept if log loss drops.

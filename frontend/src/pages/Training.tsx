@@ -268,7 +268,12 @@ function ensembleLabel(run: TrainingRun): string {
 function ensembleNote(run: TrainingRun): string | undefined {
   const out = Object.entries(run.results.ml_ensemble?.membership ?? {}).filter(([, v]) => !v.kept)
   if (!out.length) return undefined
-  return out.map(([m, v]) => `${FAMILY[m] ?? m} left out: it lowered the log loss by only ${v.gain?.mean != null ? v.gain.mean.toFixed(4) : '—'}`).join('; ')
+  return out.map(([m, v]) => {
+    const g = v.gain
+    const lift = g?.mean != null ? g.mean.toFixed(4) : '—'
+    const range = g?.low != null && g?.high != null ? ` [${g.low.toFixed(4)}, ${g.high.toFixed(4)}]` : ''
+    return `${FAMILY[m] ?? m} left out: it didn't clearly lower the log loss (${lift}${range})`
+  }).join('; ')
 }
 
 function Results({ run }: { run: TrainingRun }) {
