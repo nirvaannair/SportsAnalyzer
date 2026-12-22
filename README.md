@@ -169,6 +169,11 @@ input groups' bar) and its interval lies above zero.
 - Forward test (403 settled matches, same matches per model): XGBoost 1X2 1.0279 vs NN 1.0374. Using both is
   the safer bet.
 - The Training page now says why a family was left out (its lift and interval).
+- **Training run 21 (2026-12-22, 1 h 20 min) kept XGBoost + neural net:** XGBoost's lift was 0.0004 [0.0001, 0.0007]
+  on 32,314 matches. Ensemble back-test: 1X2 1.02025 → **1.01872**, BTTS 0.68572 → 0.68534, O/U 0.67765 → 0.67757.
+  The input groups were unchanged. `models/ensemble.json` = xgb + nn. The pick correction refitted and is still
+  confirmed (gain 0.0126). Training runs take about 15 minutes longer now, because input groups are tested with
+  both families.
 
 **Measured, not changed:**
 - **Dixon-Coles in the ensemble:** at 20% on 1X2 it lowered the back-test 1X2 log loss to 1.01875 (the forward test
