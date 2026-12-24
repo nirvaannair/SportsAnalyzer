@@ -262,6 +262,8 @@ on has changed: a settled pick, a new back-test run, a `[picks]` or `[forward]` 
 - **Faster:** asking takes under half a second. Before, every cycle read the back-test's 31,000 picks (10 to 14 seconds),
   and 189 of the 201 checks in the log found nothing new.
 - The value rule, the odds and agreement limits and the bet sizes are as they were. No new settings.
+- **Tried on a real retrain** (training run 22, 25 December, without saving anything; the app was off): the new back-test
+  was noticed and the refit took 8 seconds. The correction stayed on, and chances of 40-60% moved by 0.1-0.2 points.
 - **Closed on 25 December:** a cycle that fell in the half minute between a training run storing its new back-test and its new
   live chances (about 1 run in 25) still paired the old chances with the new correction. Both now change in one step
   (`_train` in `backend/training.py`, `tests/test_training_store.py`).
@@ -349,8 +351,12 @@ off, and strategies would have bet on raw chances. **Don't fit `picks.fit_all` o
 - Value by the corrected chance is a filter, not a promise of profit. Expect passing legs to lose on average.
 - Real slips are rare anyway: with the Compounder's settings (3 matches, legs to 3.0, total odds to 4.5) the rule would
   have allowed about 16 slips in 7½ seasons at these prices, both-teams-score left out. With the offset: none.
-- The way forward is better models. Measure this again when a retrain clearly improves the back-test. Whether real slips
-  should pause until passing picks break even in past seasons is the owner's decision.
+- The way forward is better models. **Measured again on the new one** (training run 22, the regression alone, 25 December;
+  same method): a little better, same answer. Odds 1.2-6.0: 1X2 says 34.3% and 30.3% won (2,175 picks, -5.8% ±6.4 a leg),
+  over/under 48.4% and 42.2% (1,530 picks, -9.5% ±5.7). Odds up to 3.0: 49.7% and 44.8%, 50.4% and 44.2%. These are
+  closing prices; the section on the new model above measured it at early prices, with the same result.
+- Measure it again when a retrain clearly improves the back-test. Whether real slips should pause until passing picks
+  break even in past seasons is the owner's decision.
 
 ### No bets on 24 December: why, and what was fixed (2026-12-24, evening)
 
