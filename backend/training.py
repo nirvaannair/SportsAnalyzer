@@ -520,6 +520,10 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
     results["tuning"] = await asyncio.to_thread(_tune, tuning, feats, feature_groups, models, report, tune)
     finished = matches[matches["status"] == "finished"][["match_id", "home_goals", "away_goals", "season", "league"]]
     upcoming = upcoming_rows(feats, pd.Timestamp(as_of))
+    every_input = upcoming_rows(all_feats, pd.Timestamp(as_of))
+    # The pages explain a model's chances from the saved inputs. Until 2026-12-25 only the prediction refresh saved them, so
+    # after a run with new inputs the reasons failed until the next refresh.
+    await asyncio.to_thread(save_live_features, every_input)
     done = matches.loc[matches["status"] == "finished", "date"]
     results["data"] = {"matches": int(len(matches)), "training_rows": int(len(training_rows(feats))),
                        "latest_result": str(pd.Timestamp(done.max()).date()) if len(done) else None,
@@ -529,13 +533,17 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
                        "injury_rows": int(len(injuries)),
                        "feature_groups": feature_groups}
 
-    async def store(name: str, kind: str, preds: pd.DataFrame, params: dict[str, Any]) -> dict[str, Any]:
+    async def store(name: str, params: dict[str, Any], backtest: pd.DataFrame | None, live: pd.DataFrame) -> dict[str, Any]:
+        """Replace a model's back-test and its chances for upcoming matches in one transaction (`backtest` None: only the
+        chances), and return the back-test's scores. The pick correction is learned from the one and applied to the
+        other, so a strategy must never see the new one next to the old one."""
         async with AsyncSessionFactory() as session:
             metrics: dict[str, Any] = {}
-            if kind == "backtest":
-                prices = await load_prices(session, [int(m) for m in preds["match_id"]])
-                metrics = evaluate(preds, finished, prices)
-            await _store(session, name, kind, preds, params, metrics, as_of if kind == "live" else None)
+            if backtest is not None:
+                prices = await load_prices(session, [int(m) for m in backtest["match_id"]])
+                metrics = evaluate(backtest, finished, prices)
+                await _store(session, name, "backtest", backtest, params, metrics, None)
+            await _store(session, name, "live", live, params, {}, as_of)
             await session.commit()
         return metrics
 
@@ -551,11 +559,6 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
                      f"{(first_test_season + 1) % 100:02d}: {what}, for every season")
         preds, chooser = walk_forward(feats, family, first_test_season, report)
         report.finish_model()
-        scores = {}
-        for variant, frame in preds.items():
-            metrics = await store(stored_name(family, variant), "backtest", frame,
-                                  {"family": family, "variant": variant, "first_test_season": first_test_season})
-            scores[variant] = _score(metrics)
         members_backtest[family] = preds.get(member, preds["global"])
 
         report.stage(family, "final", "Final fit on every finished match")
@@ -566,8 +569,12 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
         save_league_choice(MODEL_DIR / family, choice)
         save_feature_groups(MODEL_DIR / family, feature_groups)
         live = predict_variants(family, model, upcoming, choice)
-        for variant, frame in live.items():
-            await store(stored_name(family, variant), "live", frame, {})
+        scores = {}
+        for variant, frame in preds.items():
+            metrics = await store(stored_name(family, variant), {"family": family, "variant": variant,
+                                                                 "first_test_season": first_test_season},
+                                  frame, live[variant])
+            scores[variant] = _score(metrics)
         members_live[family] = live.get(member, live["global"])
 
         results[family] = {**results.get(family, {}), "variants": scores, "leagues": chooser.summary(),
@@ -582,13 +589,14 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
         kept, membership = await asyncio.to_thread(choose_members, members_backtest, targets(finished))
         save_ensemble(MODEL_DIR, kept)
         params = {"members": kept, "variant": member}
-        metrics = await store("ml_ensemble", "backtest", ensemble([members_backtest[f] for f in kept]), params)
-        live_ensemble = {"ml_ensemble": ensemble([members_live[f] for f in kept])}
+        averaged = ensemble([members_live[f] for f in kept])
+        metrics = await store("ml_ensemble", params, ensemble([members_backtest[f] for f in kept]), averaged)
+        live_ensemble = {"ml_ensemble": averaged}
         results["ml_ensemble"] = {"variants": {"auto": _score(metrics)}, "members": kept, "variant": member,
                                   "membership": membership}
-        results["patterns"] = await _patterns(run_id, all_feats, live_ensemble, upcoming_rows(all_feats, pd.Timestamp(as_of)),
-                                              report)
-        await store("ml_ensemble", "live", live_ensemble["ml_ensemble"], params)
+        results["patterns"] = await _patterns(run_id, all_feats, live_ensemble, every_input, report)
+        if live_ensemble["ml_ensemble"] is not averaged:  # the corrector was adopted for a market and changed its chances
+            await store("ml_ensemble", params, None, live_ensemble["ml_ensemble"])
     results["statistical"] = await _statistical_backtests(first_test_season, report)
     return results
 
@@ -708,7 +716,7 @@ async def _run_async(run_id: int, models: list[str], first: int, groups: dict[st
 
 
 def save_live_features(upcoming: pd.DataFrame) -> None:
-    """Keep the model inputs of upcoming matches for the match analysis window (all groups, unblanked)."""
+    """Keep the model inputs of upcoming matches for the pages that explain a prediction (all groups, unblanked)."""
     path = data_file("analysis.live_features_file")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")

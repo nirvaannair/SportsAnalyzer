@@ -2,8 +2,10 @@
 the computer is busy (2026-12-25)."""
 
 import asyncio
+import json
 import os
 import re
+import subprocess
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -19,7 +21,17 @@ from backend.core import process
 from backend.core.process import (
     computer_busy,  # the real one: conftest switches it off for the tests
 )
+from backend.core.settings import cfg
 from backend.database.models import TrainingRun
+
+
+def test_matrix_calculations_use_the_set_number_of_threads() -> None:
+    """numpy reads the number when it is first imported, so this asks a new process, as the app starts it."""
+    ask = ("import json, backend, numpy, scipy.linalg; from threadpoolctl import threadpool_info; "
+           "print(json.dumps([pool['num_threads'] for pool in threadpool_info() if pool['internal_api'] == 'openblas']))")
+    env = {name: value for name, value in os.environ.items() if name != "OPENBLAS_NUM_THREADS"}
+    out = subprocess.run([sys.executable, "-c", ask], env=env, capture_output=True, text=True, check=True, timeout=60)
+    assert set(json.loads(out.stdout)) == {cfg("background.matrix_threads")}
 
 
 async def test_a_module_runs_by_itself_and_its_last_line_is_the_report() -> None:

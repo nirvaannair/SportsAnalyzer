@@ -10,7 +10,11 @@ import { refresh, setting } from '../lib/settings'
 const STATUS_TONE: Record<TrainingRun['status'], 'ok' | 'warn' | 'off' | 'bad'> = {
   queued: 'off', running: 'warn', finished: 'ok', failed: 'bad', stopped: 'off',
 }
-const FAMILY: Record<string, string> = { reg: 'Regression', xgb: 'XGBoost', nn: 'Neural net', ml_ensemble: 'Ensemble', data: 'Data' }
+const FAMILY: Record<string, string> = {
+  reg: 'Regression', xgb: 'XGBoost', nn: 'Neural net', ml_ensemble: 'Ensemble', data: 'Data',
+  selection: 'Choosing inputs', tuning_search: 'Tuning',
+}
+const AFTER_THE_MODELS = ['ml_ensemble', 'patterns', 'statistical']  // a run's last steps
 const VARIANT: Record<string, string> = {
   global: 'Global (all leagues)', league: 'Per-league fine-tuned', auto: 'Auto (best per league)',
 }
@@ -25,7 +29,7 @@ const SETTING_LABEL: Record<string, string> = {
   'params.eta': 'Learning rate', 'params.max_depth': 'Tree depth', 'params.min_child_weight': 'Min. weight per leaf',
   'params.subsample': 'Rows per tree', 'params.colsample_bytree': 'Inputs per tree', 'params.lambda': 'L2 penalty',
   learning_rate: 'Learning rate', width: 'Width', blocks: 'Blocks', dropout: 'Dropout', weight_decay: 'Weight decay',
-  batch: 'Batch size',
+  batch: 'Batch size', recency_half_life_days: 'Half-life of old matches, days (0 = all count the same)',
   'ridge.1x2': 'Restraint, 1X2', 'ridge.over25': 'Restraint, O/U 2.5', 'ridge.btts': 'Restraint, BTTS', 'ridge.goals': 'Restraint, goals',
 }
 const settingValue = (v: number | undefined) => (v === undefined ? '—' : String(Number(v.toPrecision(3))))
@@ -189,8 +193,9 @@ function NewRun({ disabled }: { disabled: boolean }) {
         <p className="text-xs text-zinc-500 dark:text-zinc-400">
           For every season from the one chosen, each model is trained only on earlier seasons and then predicts that
           season, so the scores are what you would really have got. Each model is trained once globally (all leagues
-          share one strength scale) and fine-tuned per league; "auto" uses whichever was better in that league in
-          earlier seasons. Finally every model is refit on all results and predicts the upcoming matches.
+          share one strength scale). XGBoost and the neural net are also fine-tuned per league; "auto" uses whichever was
+          better in that league in earlier seasons. Finally every model is refit on all results and predicts the upcoming
+          matches.
         </p>
       </div>
     </Card>
@@ -209,6 +214,7 @@ function Progress({ run }: { run: TrainingRun }) {
   if (p.stage === 'backtest') overall += perFamily * backtestShare * (foldShare + stepShare / folds)
   if (p.stage === 'final') overall += perFamily * (backtestShare + (1 - backtestShare) * stepShare)
   if (p.stage === 'done') overall += perFamily
+  if (AFTER_THE_MODELS.includes(p.model ?? '')) overall = 0.99
   if (run.status === 'finished') overall = 1
 
   return (
@@ -236,7 +242,8 @@ function Progress({ run }: { run: TrainingRun }) {
             <div><div className="text-xs text-zinc-500">{p.model === 'nn' ? 'Epoch' : p.model === 'reg' ? 'Fit' : 'Round'}</div><div className="tabular font-medium">{p.step} / {p.steps}</div></div>
           </div>
         )}
-        {isActive(run) && <LossChart curve={p.curve ?? []} />}
+        {/* Only while a model learns step by step: the regression is solved in one. */}
+        {isActive(run) && p.task && p.steps !== 1 && <LossChart curve={p.curve ?? []} />}
       </div>
     </Card>
   )
@@ -646,7 +653,7 @@ export default function Training() {
     <>
       <PageHeader
         title="Training"
-        description="Train the machine-learning models on your GPU and watch them learn. Scores are walk-forward backtests on real results."
+        description="Train the machine-learning models and watch them learn. Scores are walk-forward backtests on real results."
         actions={
           <div className="flex items-center gap-2">
             <Badge tone="accent"><ShieldCheck className="mr-1 size-3.5" /> No odds as inputs</Badge>

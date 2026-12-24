@@ -96,9 +96,9 @@ def test_live_features_round_trip(tmp_path, monkeypatch):
 
 
 def test_live_predictions_save_the_inputs():
+    """A training run saves them too: tests/test_training_store.py."""
     import inspect
 
     from backend import training
 
     assert "save_live_features" in inspect.getsource(training.ml_live_predictions)
-    assert "save_live_features" not in inspect.getsource(training._train)  # training rows are blanked

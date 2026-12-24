@@ -11,7 +11,7 @@ const ROADMAP = [
   { phase: 0, title: 'Foundations', detail: 'Project setup, Docker Postgres, tests, API and dashboard', done: true },
   { phase: 1, title: 'Data', detail: 'Results, stats and fixtures for 10 leagues; team identity matching; ESPN scraper', done: true },
   { phase: 2, title: 'Players & news', detail: 'Player pages, impact with/without, best XI, injuries' },
-  { phase: 3, title: 'Models', detail: 'Elo, Dixon-Coles, GPU-trained XGBoost + neural net (global and per league); player features next' },
+  { phase: 3, title: 'Models', detail: 'Elo, Dixon-Coles, a regression on chances created, GPU-trained XGBoost and neural net' },
   { phase: 4, title: 'Strategies', detail: 'Staking, compounding, value bands, multis, ledger', done: true },
   { phase: 5, title: 'Dashboard', detail: 'Every page filled with live data' },
   { phase: 6, title: 'Stake', detail: 'Helper connected; ₹1 bets, own-bets tracking, approval above limit', done: true },

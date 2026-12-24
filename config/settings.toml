@@ -214,6 +214,10 @@ timezone = "Europe/London"
 [background]
 loop_lock_retry_seconds = 60    # a second API process waits this long between tries to take over a loop
 loop_restart_seconds = 30       # a loop that stopped by an error starts again this much later
+# Processor threads one numpy matrix calculation may use (backend/__init__.py; from the next start on). All 12 mostly waited
+# for each other. Measured 2026-12-25, 12 threads -> 1: a fit of the regression 13 s -> 1.2 s, of Dixon-Coles 33 -> 19 ms,
+# the pattern search 3.1 -> 2.4 s, with the same results.
+matrix_threads = 1
 
 # Training, pattern and scraper runs: is a run's process still the one we started? (backend/core/process.py, L4)
 [runs]
@@ -1812,11 +1816,13 @@ about = "Recent possession, passing, tackles, interceptions and expected goals (
 # (per training match, on standardised inputs; higher = closer to the average match), found on 2019/20-2022/23 and as
 # good on the later seasons. calibration_ridge: the same for the small regressions that turn expected goals into
 # chances. min_chance: chances are kept at least this far from 0 and 1 before taking a logarithm.
+# max_iter, tolerance, goals_tolerance: how exactly the weights are solved. This fine (2.3 s a fit), the chances are the same
+# to 0.01 points on any computer; a hundred times coarser (1.2 s) they were up to 0.5 points off.
 ridge = { 1x2 = 0.17, over25 = 0.11, btts = 0.17, goals = 0.3 }
 calibration_ridge = 0.00001
-max_iter = 300
-tolerance = 0.001
-goals_tolerance = 0.0001
+max_iter = 2000
+tolerance = 0.00001
+goals_tolerance = 0.000001
 min_chance = 0.000001
 
 [training.xgb]
@@ -1883,7 +1889,7 @@ refine_scale = 0.15             # ... within this share of each range (of its lo
 # One try (2 seasons, global model) took 9-11 s for XGBoost and 7-11 s for the neural net on the GPU (2026-12-09).
 xgb = { trials = 60, max_minutes = 20 }
 nn = { trials = 60, max_minutes = 20 }
-reg = { trials = 40, max_minutes = 10 }     # about 9 s a try, on the processor
+reg = { trials = 40, max_minutes = 10 }     # about 4 s a try, on the processor
 search_overrides = { nn = { seeds = 1 } }  # tries use one net instead of training.nn.seeds; checks use all of them
 
 [tuning.space.reg]
