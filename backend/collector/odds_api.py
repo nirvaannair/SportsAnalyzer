@@ -41,7 +41,8 @@ from backend.database.models import (
     Team,
 )
 from backend.identity.mappings import MappingStatus, ResolutionMethod
-from backend.identity.team_resolver import name_similarity
+from backend.identity.team_resolver import club_names, club_similarity, is_club
+from backend.team_scope import league_clubs, team_divisions
 
 NAME = "odds_api"  # provider name and odds_quotes.source
 
@@ -300,8 +301,9 @@ def event_quotes(event: dict[str, Any]) -> list[tuple[str, str, str, float]]:
 async def link_events(session: AsyncSession, sport: str, events: list[dict[str, Any]]) -> dict[str, int]:
     """Odds API event id -> our match id, for the events we can place. Each event is kept as a match mapping
     (provider odds_api); team names placed once are remembered as team mappings, so they need no guessing
-    next time. Matching: same league, kickoff date within day_window, both team names similar enough and
-    clearly ahead of the runner-up (like the Stake fixtures)."""
+    next time. Matching: same league, kickoff date within day_window, both team names similar enough to a name we
+    know for the club, closer to it than to any other club of the league, and the match clearly ahead of the
+    runner-up (like the Stake fixtures)."""
     league = league_for(sport)
     if league is None:
         return {}
@@ -319,6 +321,8 @@ async def link_events(session: AsyncSession, sport: str, events: list[dict[str, 
         ProviderEntityMapping.provider_name == NAME, ProviderEntityMapping.entity_type == "match",
         ProviderEntityMapping.provider_entity_id.in_([str(e.get("id")) for e in events if e.get("id")])))).scalars()}
     home_t, away_t = aliased(Team), aliased(Team)
+    names = await club_names(session)
+    league_names = league_clubs(await team_divisions(session), names, league)
     out: dict[str, int] = {}
     for event in events:
         event_id, kickoff = str(event.get("id") or ""), _when(event.get("commence_time"))
@@ -353,7 +357,7 @@ async def link_events(session: AsyncSession, sport: str, events: list[dict[str, 
                 return 1.0 if known == team_id else 0.0
             if team_id in not_ids.get(name, ()):
                 return 0.0
-            return name_similarity(name, team_name)
+            return club_similarity(name, names.get(team_id, (team_name,)))
 
         scored = sorted(((min(side(home, h_id, h_name), side(away, a_id, a_name)), match_id, h_id, a_id,
                           h_name, a_name) for match_id, h_id, a_id, h_name, a_name in candidates), reverse=True)
@@ -363,6 +367,10 @@ async def link_events(session: AsyncSession, sport: str, events: list[dict[str, 
             continue
         best, runner_up = scored[0], scored[1][0] if len(scored) > 1 else 0.0
         if best[0] < rules["min_team_similarity"] or best[0] - runner_up < rules["min_margin"]:
+            continue
+        clubs = league_names | {best[2]: names[best[2]], best[3]: names[best[3]]}
+        if not all(name in team_ids or is_club(name, team_id, clubs, rules["min_team_similarity"])
+                   for name, team_id in ((home, best[2]), (away, best[3]))):
             continue
         mapping.canonical_id, mapping.status = best[1], MappingStatus.ACTIVE.value
         mapping.method, mapping.confidence = ResolutionMethod.NAME_AND_CONTEXT.value, round(best[0], 3)

@@ -2131,6 +2131,10 @@ paper_max_price = 6.0
 # and at least min_models of them have a chance for it. Elo has home/draw/away only.
 check_models = ["ml_ensemble", "xgb_auto", "nn_auto", "dixon_coles", "elo"]
 max_disagreement = 0.10
+# Paper slips only: how far below another model may be there; 1 = no such rule on paper. On the back-test (32,314
+# matches, 2026-12-24) the picks this rule removes did no worse at the bookmakers' prices than the ones it keeps, so
+# paper bets them to see it live; real slips keep max_disagreement. Set both the same to have one rule again.
+paper_max_disagreement = 1.0
 min_models = 3
 # Compounding chains: a winning slip's stake plus this share of its profit goes on the next slip; a loss ends the
 # chain and new slips start at the stake per slip. Used when a strategy is switched to the simple setup.
@@ -2276,6 +2280,10 @@ price_refresh_groups = ["winner", "Total", "Both Teams to Score"]
 # Markets per fixture asked for, per group (the learned request asks for 1): Total lists several lines (1.5, 2.5,
 # 3.5...) and we need the 2.5 one.
 price_refresh_market_limits = { Total = 6 }
+# Matches per league asked for. Stake's own request lists the first 10 when it isn't told (until 2026-12-24: two of the
+# Championship's 12 matches a round never had a price, and at Christmas only the first of several rounds). The app
+# warns on the Logs page when a league lists more than this within the betting window.
+price_refresh_fixture_limit = 30
 helper_stale_seconds = 150   # Chrome runs timers in background tabs about once a minute, so the helper may check in only that often
 active_list_limit = 50
 # Your Settled bets (learned in Learn mode from My Bets -> Settled): every N minutes the helper reads
@@ -2303,7 +2311,10 @@ bet_operation = "BetSlipFooter_SportBet"
 # The cash-out request, the same way (code review S4/S7): only this learned mutation cashes a bet out.
 cashout_operation = "SportBetPreview_CashoutSportBet"
 cashout_leg_factor = 0.9617     # estimate only; calibrated on the owner's screen
-min_team_similarity = 0.45
+# A Stake match is one of ours when both its team names fit a name we know for our club at least this well (0-1), no
+# other club of the league fits as well, and the next best match is this far behind. On the 456 Stake matches so far the
+# right names fit 0.54 or better (2026-12-24).
+min_team_similarity = 0.5
 min_margin = 0.15
 # Stake's simulated / virtual football (computer-generated games, e.g. "Ligue 1 SRL", "FC Toulouse SRL",
 # country "Simulated Reality League"): never linked, analysed or bet. Whole words, any case, matched in the
@@ -2373,6 +2384,7 @@ http_timeout_seconds = 30       # football-data.co.uk downloads
 fdcuk_insert_batch = 3000       # odds rows per insert (Postgres allows at most 65,535 parameters)
 fdcuk_request_gap_seconds = 1.5
 fdcuk_compare_batch = 2000      # matches compared per query when looking for corrected scores (code review L8)
+fixtures_check_after = 5        # once a league's clubs have played this many matches each, a listed fixture of a club with none there this season is left out (filed under the wrong division)
 
 # ---------------------------------------------------------------------------------------------
 # Match analysis window (click a match): side-by-side comparison of the two teams.

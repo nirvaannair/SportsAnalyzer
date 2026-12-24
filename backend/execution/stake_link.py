@@ -6,7 +6,7 @@ import json
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -21,15 +21,22 @@ from backend.database.models import (
     Team,
 )
 from backend.execution.stake_parse import parse_payload
-from backend.identity.team_resolver import name_similarity
+from backend.identity.team_resolver import club_names, club_similarity, is_club
+from backend.team_scope import league_clubs, team_divisions
 
 
 async def store_parsed(session: AsyncSession, fixtures: list[dict[str, Any]], outcomes: list[dict[str, Any]]) -> None:
+    """Save Stake's fixtures and prices. An answer that leaves something out never wipes what an earlier one told us:
+    a bet list without tournaments cleared a linked match's league, and such a match can't be bet (2026-12-04). An
+    answer that does name the tournament decides the league, also when it is none of ours."""
     for f in fixtures:
         statement = insert(StakeFixture).values(**f)
+        new = statement.excluded
         await session.execute(statement.on_conflict_do_update(
             index_elements=["id"],
-            set_={k: statement.excluded[k] for k in f if k != "id"} | {"seen_at": statement.excluded.seen_at},
+            set_={k: func.coalesce(new[k], getattr(StakeFixture, k)) for k in f if k != "id"}
+            | {"seen_at": new.seen_at,
+               "league_code": case((new.tournament.is_(None), StakeFixture.league_code), else_=new.league_code)},
         ))
     for start in range(0, len(outcomes), 1000):
         chunk = outcomes[start:start + 1000]
@@ -38,36 +45,45 @@ async def store_parsed(session: AsyncSession, fixtures: list[dict[str, Any]], ou
         statement = insert(StakeOutcome).values(chunk)
         await session.execute(statement.on_conflict_do_update(
             index_elements=["outcome_id"],
-            set_={k: statement.excluded[k] for k in chunk[0] if k != "outcome_id"} | {"seen_at": statement.excluded.seen_at},
+            set_={k: func.coalesce(statement.excluded[k], getattr(StakeOutcome, k)) for k in chunk[0] if k != "outcome_id"}
+            | {"seen_at": statement.excluded.seen_at},
         ))
 
 
 async def link_stake_fixtures(session: AsyncSession) -> dict[str, int]:
-    """Match each unlinked Stake fixture in a tracked league to our match on the same date."""
+    """Match each unlinked Stake fixture in a tracked league to our match on the same date. A team is recognised by
+    any name a provider uses for it (club_names), and only when no other club of the league fits as well."""
     pending = (await session.execute(select(StakeFixture).where(
         StakeFixture.league_code.is_not(None), StakeFixture.match_id.is_(None),
         StakeFixture.start_time.is_not(None)))).scalars().all()
+    if not pending:
+        return {"linked": 0, "unlinked": 0}
+    names, divisions = await club_names(session), await team_divisions(session)
+    minimum = cfg("stake.min_team_similarity")
     home, away = aliased(Team), aliased(Team)
     linked = 0
     for fixture in pending:
         day = fixture.start_time.date()
         candidates = (await session.execute(
-            select(Match.id, home.name, away.name)
+            select(Match.id, home.id, home.name, away.id, away.name)
             .join(Competition, Competition.id == Match.competition_id)
             .join(home, home.id == Match.home_team_id).join(away, away.id == Match.away_team_id)
             .where(Competition.code == fixture.league_code,
                    Match.match_date.between(day - timedelta(days=1), day + timedelta(days=1)))
         )).all()
         scored = sorted(
-            ((min(name_similarity(fixture.home_name or "", h), name_similarity(fixture.away_name or "", a)),
-              match_id, h, a) for match_id, h, a in candidates),
+            ((min(club_similarity(fixture.home_name, names[h_id]), club_similarity(fixture.away_name, names[a_id])),
+              match_id, h, a, h_id, a_id) for match_id, h_id, h, a_id, a in candidates),
             reverse=True)
         if not scored:
             fixture.link_detail = "No match of ours on that date yet"
             continue
         best = scored[0]
         runner_up = scored[1][0] if len(scored) > 1 else 0.0
-        if best[0] >= cfg("stake.min_team_similarity") and best[0] - runner_up >= cfg("stake.min_margin"):
+        clubs = league_clubs(divisions, names, fixture.league_code)
+        clubs |= {team: names[team] for team in best[4:]}
+        if (best[0] - runner_up >= cfg("stake.min_margin")
+                and is_club(fixture.home_name, best[4], clubs, minimum) and is_club(fixture.away_name, best[5], clubs, minimum)):
             fixture.match_id = best[1]
             fixture.link_detail = f"Linked to {best[2]} v {best[3]} (name match {best[0]:.2f})"
             linked += 1

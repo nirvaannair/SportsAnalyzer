@@ -7,9 +7,9 @@ A leg is bettable only if all of these hold:
     set (0 = no limit, the default), its price was refreshed that recently;
   * Stake's fixture hasn't kicked off (strategies.min_minutes_before_kickoff) and starts when our match does
     (strategies.real.kickoff_tolerance_minutes; same day when we don't know our kick-off time);
-  * it is the same fixture: same league, and Stake's home and away teams match ours by name, home to home
-    and away to away (stake.min_team_similarity), so a swapped or wrong link can't place a bet on the wrong
-    side or the wrong game;
+  * it is the same fixture: same league, and Stake's home and away teams are ours, home to home and away to
+    away: each name fits one of the names we know for that club (stake.min_team_similarity) and no other club
+    of the league as well, so a swapped or wrong link can't place a bet on the wrong side or the wrong game;
   * our match is still upcoming, and both teams play in a division we analyse this season
     (strategies.real.team_scope, backend/team_scope.py) in the league of this match.
 """
@@ -27,8 +27,8 @@ from sqlalchemy.orm import aliased
 from backend.core.settings import cfg
 from backend.database.models import Competition, Match, StakeFixture, StakeOutcome, Team
 from backend.execution.stake_parse import is_simulated
-from backend.identity.team_resolver import name_similarity
-from backend.team_scope import Division, in_scope, team_divisions
+from backend.identity.team_resolver import club_names, is_club
+from backend.team_scope import Division, in_scope, league_clubs, team_divisions
 
 SIMULATED = "simulated (SRL / virtual) fixture, not a real match"
 SUSPENDED = "market closed or suspended on Stake"
@@ -65,8 +65,10 @@ class LegRow:
     fixture_country: str | None = None
 
 
-def leg_problem(row: LegRow, now: datetime, max_age: timedelta | None, divisions: dict[int, Division]) -> str | None:
-    """Why this Stake price must not be bet, or None if it is fine."""
+def leg_problem(row: LegRow, now: datetime, max_age: timedelta | None, divisions: dict[int, Division],
+                names: dict[int, frozenset[str]] | None = None) -> str | None:
+    """Why this Stake price must not be bet, or None if it is fine. names: every name we know for each club
+    (club_names); without it, our own names of the two teams."""
     if is_simulated(row.fixture_name, row.fixture_tournament, row.fixture_country, row.stake_home, row.stake_away):
         return SIMULATED
     if not row.active or not row.price:
@@ -86,8 +88,11 @@ def leg_problem(row: LegRow, now: datetime, max_age: timedelta | None, divisions
         return "Stake's date differs from ours"
     if row.fixture_league != row.match_league:
         return "Stake lists it in another league"
-    names = min(name_similarity(row.stake_home or "", row.home), name_similarity(row.stake_away or "", row.away))
-    if names < cfg("stake.min_team_similarity"):
+    clubs = league_clubs(divisions, names or {}, row.match_league)
+    clubs[row.home_id] = clubs.get(row.home_id, frozenset()) | {row.home}
+    clubs[row.away_id] = clubs.get(row.away_id, frozenset()) | {row.away}
+    minimum = cfg("stake.min_team_similarity")
+    if not (is_club(row.stake_home, row.home_id, clubs, minimum) and is_club(row.stake_away, row.away_id, clubs, minimum)):
         return "Stake's home/away teams don't match ours"
     scope = cfg("strategies.real.team_scope")
     for team in (row.home_id, row.away_id):
@@ -135,11 +140,11 @@ async def bettable_legs(session: AsyncSession, match_ids: list[int], real: bool,
     rows = await leg_rows(session, match_ids=match_ids)
     if not rows:
         return []
-    divisions = await team_divisions(session)
+    divisions, names = await team_divisions(session), await club_names(session)
     now, age = datetime.now(rows[0].seen_at.tzinfo), max_age(real)
     ok = []
     for row in rows:
-        problem = leg_problem(row, now, age, divisions)
+        problem = leg_problem(row, now, age, divisions, names)
         if problem is None:
             ok.append(row)
         elif rejected is not None:
@@ -158,7 +163,7 @@ class LegCheck:
 
 async def order_problems(session: AsyncSession, outcome_ids: list[str]) -> LegCheck:
     rows = {r.outcome_id: r for r in await leg_rows(session, outcome_ids=outcome_ids)}
-    divisions = await team_divisions(session)
+    divisions, names = await team_divisions(session), await club_names(session)
     problems, can_clear, price = [], True, 1.0
     for outcome_id in outcome_ids:
         row = rows.get(outcome_id)
@@ -167,7 +172,7 @@ async def order_problems(session: AsyncSession, outcome_ids: list[str]) -> LegCh
             can_clear, price = False, None
             continue
         price = price * row.price if price is not None and row.price else None
-        problem = leg_problem(row, datetime.now(row.seen_at.tzinfo), max_age(True), divisions)
+        problem = leg_problem(row, datetime.now(row.seen_at.tzinfo), max_age(True), divisions, names)
         if problem:
             problems.append(f"{row.fixture_name}: {problem}")
             can_clear = can_clear and problem in CAN_CLEAR

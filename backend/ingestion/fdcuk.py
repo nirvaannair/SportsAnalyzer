@@ -343,6 +343,30 @@ def season_start_for(day: date) -> int:
     return day.year if day.month >= 7 else day.year - 1
 
 
+async def only_this_league(session: AsyncSession, competition_id: int, season_id: int, league: League,
+                           matches: list[ParsedMatch], teams: TeamDirectory) -> list[ParsedMatch]:
+    """The listed fixtures whose clubs both play in this league: once its clubs have played
+    ingestion.fixtures_check_after matches each, one with no match there this season is in another division.
+
+    On 2026-12-15 the file listed three lower-league games under the Championship. They were predicted, waited for a
+    result that never came, and made six League One clubs count as Championship clubs."""
+    played = (await session.execute(select(Match.home_team_id, Match.away_team_id).where(
+        Match.competition_id == competition_id, Match.season_id == season_id, Match.status == "finished"))).all()
+    clubs = {team for pair in played for team in pair}
+    if 2 * len(played) < cfg("ingestion.fixtures_check_after") * max(len(clubs), 1):
+        return matches  # too early in the season to tell
+    kept = []
+    for match in matches:
+        strangers = [name for name in (match.home_team, match.away_team)
+                     if teams.by_provider_id.get(team_provider_id(league, name)) not in clubs]
+        if strangers:
+            _log.warning("football-data.co.uk lists %s v %s (%s) under %s, but %s has no match there this season: left out",
+                         match.home_team, match.away_team, match.match_date, league.name, " and ".join(strangers))
+        else:
+            kept.append(match)
+    return kept
+
+
 async def import_fixtures(session_factory: Callable[[], AsyncSession],
                           leagues: Iterable[League] = LEAGUES) -> dict[str, int]:
     """Import the upcoming-fixtures file (next few days, all leagues, with current odds).
@@ -374,6 +398,7 @@ async def import_fixtures(session_factory: Callable[[], AsyncSession],
             total = 0
             for start_year, matches in by_season.items():
                 season_id = await ensure_season(session, competition_ids[league.code], start_year)
+                matches = await only_this_league(session, competition_ids[league.code], season_id, league, matches, teams)
                 n_matches, _ = await _upsert(session, competition_ids[league.code], season_id,
                                              league, matches, teams)
                 total += n_matches
