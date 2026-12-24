@@ -38,7 +38,8 @@ from __future__ import annotations
 
 import io
 from bisect import bisect_left
-from collections import Counter, deque
+from collections import deque
+from operator import itemgetter
 from typing import Any
 
 import numpy as np
@@ -245,6 +246,11 @@ def _asof_before(targets: pd.DataFrame, values: pd.DataFrame, columns: list[str]
     return out
 
 
+def _day_numbers(dates: pd.Series) -> list[int]:
+    """Whole days as plain numbers: thousands of lookups on dates are many times slower."""
+    return (pd.to_datetime(dates).to_numpy(dtype="datetime64[D]").astype(int)).tolist()
+
+
 def _player_sets(frame: pd.DataFrame) -> dict[tuple[int, int], set[int]]:
     """(match_id, team_id) -> players, from a (match_id, team_id, player) frame."""
     if frame is None or frame.empty:
@@ -291,34 +297,46 @@ def _af_player_features(sides: pd.DataFrame, players: pd.DataFrame, missing: pd.
     max_age = settings["max_age_days"]  # older player data says little about today's side
     rating_l5 = _asof_before(sides[["match_id", "side", "team_id", "date"]], weighted, ["afp_rating_l5"], max_age)
 
-    # Each player's rated appearances (date order) for "rating as of a date".
-    by_player: dict[int, tuple[list[Any], np.ndarray]] = {}
-    for player, g in rated.sort_values("date", kind="mergesort").groupby("player", sort=False):
-        by_player[int(player)] = (list(g["date"].values), np.concatenate([[0.0], np.cumsum(g["rating"].to_numpy())]))
+    # Each player's rated appearances (date order) for "rating as of a date": the days, and the ratings summed up.
+    by_player: dict[int, tuple[list[int], list[float]]] = {}
+    ordered = rated.sort_values("date", kind="mergesort")
+    for player, day, value in zip(ordered["player"].astype(int).tolist(), _day_numbers(ordered["date"]),
+                                  ordered["rating"].astype(float).tolist(), strict=True):
+        days, cum = by_player.setdefault(player, ([], [0.0]))
+        days.append(day)
+        cum.append(cum[-1] + value)
     n_last, weight = settings["player_matches"], settings["prior_weight"]
 
-    def player_rating(player: int, day: Any) -> float:
-        dates, cum = by_player.get(player, ([], np.zeros(1)))
-        i = bisect_left(dates, day)
+    def player_rating(player: int, day: int, prior: float) -> float:
+        """The average rating of the player's last matches before the day, pulled towards `prior` (prior_at the day)."""
+        days, cum = by_player.get(player, ([], [0.0]))
+        i = bisect_left(days, day)
         j = max(0, i - n_last)
-        prior = prior_at(day)
-        if np.isnan(prior):
-            return float((cum[i] - cum[j]) / (i - j)) if i > j else np.nan
-        return float((cum[i] - cum[j] + prior * weight) / (i - j + weight))
+        if prior != prior:  # no rating at all before that day
+            return (cum[i] - cum[j]) / (i - j) if i > j else np.nan
+        return (cum[i] - cum[j] + prior * weight) / (i - j + weight)
 
     # The regulars after each team match: most minutes over the team's last `regular_matches` matches.
-    team_matches = players.groupby(["team_id", "fixture", "date"]).apply(
-        lambda g: dict(zip(g["player"].astype(int), g["minutes"], strict=True)), include_groups=False
-    ).reset_index(name="mins").sort_values(["team_id", "date"], kind="mergesort")
+    by_match: dict[tuple[Any, ...], dict[int, float]] = {}
+    known = players.dropna(subset=["team_id", "fixture", "date"])
+    for team, fixture, day, player, minutes in zip(*(known[c].tolist() for c in ("team_id", "fixture", "date")),
+                                                   known["player"].astype(int).tolist(), known["minutes"].tolist(),
+                                                   strict=True):
+        by_match.setdefault((team, fixture, day), {})[player] = minutes
+    team_matches = pd.DataFrame([(*key, mins) for key, mins in sorted(by_match.items(), key=lambda kv: kv[0])],
+                                columns=["team_id", "fixture", "date", "mins"]).sort_values(["team_id", "date"],
+                                                                                            kind="mergesort")
     regulars_rows = []
     for team, g in team_matches.groupby("team_id", sort=False):
         window: deque = deque(maxlen=settings["regular_matches"])
         for day, mins in zip(g["date"], g["mins"], strict=True):
             window.append(mins)
-            total: Counter = Counter()
+            total: dict[int, float] = {}
             for m in window:
-                total.update(m)
-            regulars_rows.append({"team_id": team, "date": day, "regulars": total.most_common()})
+                for player, minutes in m.items():
+                    total[player] = total.get(player, 0) + minutes
+            ranking = sorted(total.items(), key=itemgetter(1), reverse=True)  # ties: who appeared first
+            regulars_rows.append({"team_id": team, "date": day, "regulars": ranking})
     regulars = _asof_before(sides[["match_id", "side", "team_id", "date"]], pd.DataFrame(regulars_rows), ["regulars"],
                             max_age)
 
@@ -332,22 +350,23 @@ def _af_player_features(sides: pd.DataFrame, players: pd.DataFrame, missing: pd.
     size = settings["xi_size"]
     names = ("afp_squad_rating", "afp_avail_rating", "afp_missing_share", *AF_ABSENCE_FEATURES, *AF_LINEUP_FEATURES)
     values: dict[str, list[float]] = {name: [] for name in names}
-    for match_id, team, day, ranked in zip(regulars["match_id"], regulars["team_id"], regulars["date"],
-                                           regulars["regulars"], strict=True):
+    priors = {day: prior_at(np.datetime64(day, "ns")) for day in regulars["date"].unique()}
+    for match_id, team, date, day, ranked in zip(regulars["match_id"], regulars["team_id"], regulars["date"],
+                                                 _day_numbers(regulars["date"]), regulars["regulars"], strict=True):
         row = dict.fromkeys(names, np.nan)
         if isinstance(ranked, list) and ranked:
-            day64 = np.datetime64(day, "ns")
+            prior = priors[date]
             out_players = missing_by.get((match_id, team), set())
             top = ranked[:size]
-            rating = {p: player_rating(p, day64) for p, _ in top}
+            rating = {p: player_rating(p, day, prior) for p, _ in top}
             available = [p for p, _ in ranked if p not in out_players][:size]
             top_minutes = sum(m for _, m in top)
             row["afp_squad_rating"] = float(np.mean(list(rating.values())))
-            row["afp_avail_rating"] = np.mean([player_rating(p, day64) for p in available]) if available else np.nan
+            row["afp_avail_rating"] = np.mean([rating[p] if p in rating else player_rating(p, day, prior)
+                                               for p in available]) if available else np.nan
             lost = sum(m for p, m in top if p in out_players)
             row["afp_missing_share"] = lost / top_minutes if top_minutes else np.nan
             if match_id in covered:  # absences: who the missing regulars are (rating above the average, playing time)
-                prior = prior_at(day64)
                 gone = [(p, m) for p, m in top if p in out_players]
                 row["afa_missing_n"] = float(len(gone))
                 row["afa_doubtful_n"] = float(sum(p in doubtful_by.get((match_id, team), set()) for p, _ in top))
@@ -356,7 +375,7 @@ def _af_player_features(sides: pd.DataFrame, players: pd.DataFrame, missing: pd.
                 row["afa_best_missing"] = float(max((rating[p] - prior for p, _ in gone), default=0.0))
             xi = starters_by.get((match_id, team))
             if xi:  # the announced starting XI vs the usual one
-                row["afl_xi_rating"] = float(np.mean([player_rating(p, day64) for p in xi]))
+                row["afl_xi_rating"] = float(np.mean([player_rating(p, day, prior) for p in xi]))
                 row["afl_xi_vs_usual"] = row["afl_xi_rating"] - row["afp_squad_rating"]
                 row["afl_regulars_benched"] = float(sum(p not in xi for p, _ in top))
         for name in names:

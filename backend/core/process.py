@@ -12,12 +12,16 @@ No extra package: Windows is asked through its own API (OpenProcess / GetProcess
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import os
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
+from backend.core.config import PROJECT_ROOT
 from backend.core.settings import cfg
 
 log = logging.getLogger("sportsanalyzer.runs")
@@ -104,3 +108,74 @@ def kill_run(pid: int | None, run_started: datetime | None) -> bool:
         log.warning("could not stop process %s: %s: %s", pid, type(exc).__name__, exc)
         return False
     return True
+
+
+# --------------------------------------------------------------------------- heavy work beside the pages
+
+def background_flags() -> int:
+    """How long jobs are started: no window, and at low priority, so the pages (and a game) come first."""
+    return subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else 0
+
+
+async def run_module(module: str) -> Any:
+    """Run `python -m module` in the background, wait for it and return the JSON on its last line. It is stopped with
+    the task that waits for it (a step that takes too long). Raises when it fails, with the last line it wrote."""
+    process = subprocess.Popen([sys.executable, "-m", module], cwd=PROJECT_ROOT, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=background_flags())
+    try:
+        out, errors = await asyncio.to_thread(process.communicate)
+    except asyncio.CancelledError:
+        await asyncio.to_thread(kill_run, process.pid, None)  # ends the thread that waits for it too
+        raise
+    if process.returncode:
+        said = errors.decode(errors="replace").strip().splitlines()
+        raise RuntimeError(f"{module} stopped with exit code {process.returncode}: {said[-1] if said else 'no message'}")
+    return json.loads(out.decode().strip().splitlines()[-1])
+
+
+def gpu_in_use() -> float | None:
+    """How busy the graphics card is in percent, averaged over a few looks (one look can catch a pause). None without
+    an NVIDIA card."""
+    looks, pause = cfg("training.wait.gpu_looks"), cfg("training.wait.gpu_look_seconds")
+    try:
+        done = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits",
+                               f"--loop={pause}"], capture_output=True, text=True, timeout=looks * pause,
+                              creationflags=background_flags(), check=False)
+        out = done.stdout
+    except subprocess.TimeoutExpired as exc:  # --loop runs until it is stopped: this is the normal end
+        out = exc.stdout.decode() if isinstance(exc.stdout, bytes) else exc.stdout or ""
+    except OSError:
+        return None
+    seen = [float(line) for line in out.split() if line.replace(".", "", 1).isdigit()]
+    return sum(seen) / len(seen) if seen else None
+
+
+def free_memory_gb() -> float | None:
+    """Memory a new program can still get, page file included. None where Windows can't be asked."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class Status(ctypes.Structure):
+        _fields_ = [("length", wintypes.DWORD), ("load", wintypes.DWORD), *(
+            (name, ctypes.c_ulonglong) for name in ("total", "free", "total_page", "free_page", "total_virtual",
+                                                    "free_virtual", "free_extended"))]
+
+    status = Status(length=ctypes.sizeof(Status))
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        return None
+    return status.free_page / 1024**3
+
+
+def computer_busy() -> str | None:
+    """Why a training run should wait: a game or another program is using the graphics card, or memory is short (the run
+    would slow the game down, or fail). None = go ahead."""
+    limits = cfg("training.wait")
+    memory = free_memory_gb()
+    if memory is not None and memory < limits["min_free_memory_gb"]:
+        return f"{memory:.0f} GB of memory free, a run needs {limits['min_free_memory_gb']:g}"
+    gpu = gpu_in_use()
+    if gpu is not None and gpu >= limits["max_gpu_percent"]:
+        return f"another program uses {gpu:.0f}% of the graphics card"
+    return None

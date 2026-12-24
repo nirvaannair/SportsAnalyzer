@@ -19,6 +19,8 @@ from backend.database.models import TrainingRun
 router = APIRouter(prefix="/api/training")
 
 MODEL_INFO = {
+    "reg": {"label": "Regression",
+            "description": "Two simple regressions held back firmly, averaged: one straight to each market's chance, one through each side's expected goals. Trains in seconds on the processor."},
     "xgb": {"label": "XGBoost (gradient-boosted trees)",
             "description": "Five boosted-tree models (home/draw/away, Over/Under 2.5, BTTS, home and away goals). GPU via CUDA."},
     "nn": {"label": "Neural net (PyTorch)",

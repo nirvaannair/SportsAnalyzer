@@ -38,6 +38,17 @@ async def test_the_learning_card_reports_every_feedback_loop(db_session) -> None
     assert data["correction"]["live_weight"] == cfg("picks.live_weight")
     assert data["training"]["every_days"] == cfg("training.retrain_every_days")
     assert data["bets"]["legs"] == data["bets"]["slips"] == {"real": {}, "paper": {}}
+    assert data["training"]["waits_for"] is None
+
+
+@pytest.mark.db
+async def test_the_learning_card_says_why_a_due_run_waits(db_session) -> None:
+    from backend.database.models import AppSetting
+    from backend.evaluation.learning import learning_status
+
+    db_session.add(AppSetting(key="automation", value={"last_cycle": {"retrain_waits_for": "a game is on"}}))
+    await db_session.flush()
+    assert (await learning_status(db_session))["training"]["waits_for"] == "a game is on"
 
 
 def test_the_card_has_a_route() -> None:

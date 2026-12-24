@@ -63,7 +63,8 @@ function LearningCard({ data }: { data?: Learning }) {
       s.gain! > 0 ? `More accurate (log loss −${s.gain!.toFixed(4)})` : `Less accurate (log loss +${(-s.gain!).toFixed(4)})`,
       `${s.n.toLocaleString('en-IN')} settled; fitted on the back-test, scored on these`]),
     ['3 · Model training', t.last_run ? `Run #${t.last_run} ${ago(t.finished_at)} · ${t.results_since ?? 0} new results since` : 'Not trained yet',
-      `Retrains every ${t.every_days} days${t.next_by ? ` (next by ${t.next_by.slice(0, 10)})` : ''}, or after ${t.after_new_results} new results`],
+      t.waits_for ? `A new run is due and starts by itself once the computer is free: ${t.waits_for}`
+        : `Retrains every ${t.every_days} days${t.next_by ? ` (next by ${t.next_by.slice(0, 10)})` : ''}, or after ${t.after_new_results} new results`],
   ]
   return (
     <Card>

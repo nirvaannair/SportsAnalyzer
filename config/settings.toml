@@ -232,7 +232,7 @@ command_timeout_seconds = 660   # the driver gives up on an answer after this lo
 cycle_minutes = 15          # settle bets, run strategies, keep the scraper going
 refresh_hours = 6           # refresh fixtures and re-predict upcoming matches
 refresh_after_new_results = 1  # ... or in the next cycle once this many new final scores are in (0 = off): new form, ratings and tables go into the predictions before strategies bet
-refresh_after_results_gap_minutes = 60  # ... but at most this often (a refresh takes about 7 minutes; match days bring scores every couple of hours)
+refresh_after_results_gap_minutes = 60  # ... but at most this often (a refresh takes minutes; match days bring scores every couple of hours)
 refresh_retry_minutes = 15  # after a failed refresh, try again this much later, doubling per failure in a row (at most refresh_hours)
 startup_delay_seconds = 20  # wait after the API starts before the first cycle
 # New code on disk (a git pull) is loaded by itself: between cycles the API exits and its keep-running window starts it
@@ -1676,7 +1676,7 @@ auto_select_min_coverage = 0.2  # share of the tested matches that must have the
 auto_select_recent_days = 28
 auto_select_min_live_ratio = 0.5
 # Groups are tested with the families the live ensemble is made of ("live"; the inputs should suit the model that
-# predicts), or with one family ("xgb" / "nn"). auto_select_overrides apply to those test fits only: each test already
+# predicts), or with one family ("reg" / "xgb" / "nn"). auto_select_overrides apply to those test fits only: each test already
 # averages auto_select_seeds seeds, so the neural net trains one net per seed instead of training.nn.seeds.
 auto_select_family = "live"
 auto_select_overrides = { nn = { seeds = 1 } }
@@ -1692,6 +1692,11 @@ retrain_on_stop_min_upcoming = 20
 retrain_every_days = 7          # the app retrains itself this often (0 = never automatically)
 retrain_after_new_results = 200 # ... or sooner, once this many matches have finished since the last run (0 = off)
 retrain_after_new_details = 200 # ... or once the newest seasons' API-Football match details are all in and this many detail batches (20 matches each) arrived since the last run (0 = off)
+# A run that is due waits while the computer is needed for something else: a game or another program using this much of
+# the graphics card (averaged over gpu_looks looks, gpu_look_seconds apart), or less than this much memory free (a run
+# needs about 6 GB). It is checked again every cycle, and longest_days after the weekly date the run starts all the
+# same. The Start button on the Training page never waits.
+wait = { max_gpu_percent = 20, gpu_looks = 5, gpu_look_seconds = 1, min_free_memory_gb = 8.0, longest_days = 2 }
 # Self-healing: a run whose process is gone (app restart, crash, PC off) is marked failed by the automation loop and
 # started again after this many minutes, doubling after each failure in a row (capped at retrain_every_days).
 retry_after_failed_minutes = 30
@@ -1802,6 +1807,18 @@ default = false
 label = "Team match stats"
 about = "Recent possession, passing, tackles, interceptions and expected goals (xG) for and against."
 
+[training.reg]
+# Regression model (backend/models/regression.py). ridge: how firmly the weights of each part are pulled towards zero
+# (per training match, on standardised inputs; higher = closer to the average match), found on 2019/20-2022/23 and as
+# good on the later seasons. calibration_ridge: the same for the small regressions that turn expected goals into
+# chances. min_chance: chances are kept at least this far from 0 and 1 before taking a logarithm.
+ridge = { 1x2 = 0.17, over25 = 0.11, btts = 0.17, goals = 0.3 }
+calibration_ridge = 0.00001
+max_iter = 300
+tolerance = 0.001
+goals_tolerance = 0.0001
+min_chance = 0.000001
+
 [training.xgb]
 rounds = 2000
 patience = 100
@@ -1866,7 +1883,14 @@ refine_scale = 0.15             # ... within this share of each range (of its lo
 # One try (2 seasons, global model) took 9-11 s for XGBoost and 7-11 s for the neural net on the GPU (2026-12-09).
 xgb = { trials = 60, max_minutes = 20 }
 nn = { trials = 60, max_minutes = 20 }
+reg = { trials = 40, max_minutes = 10 }     # about 9 s a try, on the processor
 search_overrides = { nn = { seeds = 1 } }  # tries use one net instead of training.nn.seeds; checks use all of them
+
+[tuning.space.reg]
+"ridge.1x2" = { low = 0.03, high = 1.0, log = true }
+"ridge.over25" = { low = 0.03, high = 1.0, log = true }
+"ridge.btts" = { low = 0.03, high = 1.0, log = true }
+"ridge.goals" = { low = 0.05, high = 3.0, log = true }
 
 [tuning.space.xgb]
 # Ranges searched; log = drawn evenly in log terms. eta's low end keeps early stopping under training.xgb.rounds.
@@ -1906,6 +1930,17 @@ rating_tier_start = { 1 = 0.0, 2 = -0.25 }
 rating_start_goals = 1.3
 rating_start_shots_on_target = 4.2
 rating_home_advantage_start = 0.2
+# Chances created (backend/models/chances.py): what each side's attempts in a match were worth in goals. The value of a
+# shot on target and of a big chance is learned from our own results, each season from earlier seasons only (at least
+# min_rows team matches). Measured xG, where there is some, is averaged in with xg_share. The models use weight x that
+# number + the rest x the goals scored. stats: our name -> the stat names in team_match_stats, the first with a value
+# wins (football-data's own shots on target come before all of them).
+# Tested 2026-12-24 on 28,446 matches (2019/20 on), ratings alone: 1X2 log loss 1.0251 on goals and shots on target,
+# 1.0215 with these, gained in 2019-22 (where the values were chosen) and as much in 2023-26 (never used to choose).
+chances = { weight = 0.7, xg_share = 0.5, min_rows = 500, stats = { on_target = ["af_shots_on_goal", "bz_shots_on_target"], big_chances = ["bz_big_chances"], xg = ["bz_xg", "af_expected_goals"] } }
+# Team ratings on chances created, one set of inputs per name: k = how fast a rating follows results (as rating_k),
+# summer_pull = share of the way back to the division's starting level at the first match of a new season.
+created_ratings = { cre = { k = 0.03, summer_pull = 0.1, about = "chances created" }, cre_slow = { k = 0.015, summer_pull = 0.0, about = "chances created, long run" }, cre_fast = { k = 0.05, summer_pull = 0.1, about = "chances created, lately" } }
 head_to_head_meetings = 6
 team_stats_window = 5           # matches averaged for the team-stats features
 league_goals_min_matches = 20   # "league goals per game this season" stays blank until this many are played
@@ -2003,7 +2038,7 @@ tiers = []
 xi_size = 11                    # players in a starting XI
 match_minutes = 90              # a match's length before stoppage time
 unknown_goal_minute = 45        # a goal whose minute isn't known counts at this minute
-table_file = "data/players_table.pkl"   # last built player table, served at start-up while a new one builds
+table_file = "data/players_table.pkl"   # the player table, built with every prediction refresh; the pages read it from here
 shrink_90s = 8.0                # ratings need ~this many full matches on and off to move halfway
 half_life_days = 365            # older matches fade with this half-life
 regular_window_matches = 6      # "regulars" = 11 most-used players over this many matches
@@ -2014,7 +2049,6 @@ list_min_minutes = 900          # Players page: most minutes a player needs to b
 list_min_share = 0.25           # ...or this share of the most minutes anyone has in the season shown, if lower
                                 # (so the list isn't empty early in a season)
 formation = { GK = 1, DEF = 4, MID = 3, FWD = 3 }
-cache_seconds = 600
 store_batch = 2000              # rows per insert when the player-to-club map (player_teams) is rewritten
 impact_highlight = 0.15         # Players page: impact above/below this is coloured
 
@@ -2053,9 +2087,9 @@ paper_price_sources = ["odds_api", "fdcuk"]
 reference_price_max_age_hours = 30
 # Real money: a Stake price is only bet if it passes every check in backend/execution/bettable.py, when the
 # slip is built and again right before the helper sends it.
-# The model new strategies bet with and the Matches / Value bets / Forward test pages show first. ML ensemble
-# (average of XGBoost auto and neural net auto) has the lowest backtest log loss on 1X2, Over/Under 2.5 and BTTS
-# (31,884 matches, 2018/19 on). Each strategy can pick its own model on the Overview page.
+# The model new strategies bet with and the Matches / Value bets / Forward test pages show first. ML ensemble = the
+# average of the models that a training run's back-test keeps (the regression, XGBoost and the neural net are tried): the
+# lowest back-test log loss on 1X2, Over/Under 2.5 and BTTS. Each strategy can pick its own model on the Overview page.
 default_model = "ml_ensemble"
 
 # Multi bets ("Bet type: multi" on a strategy). With a target-odds value the app searches every

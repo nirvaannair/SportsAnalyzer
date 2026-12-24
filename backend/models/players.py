@@ -29,8 +29,9 @@ A later "back" report cancels an earlier "out". NaN before news collection start
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -42,18 +43,18 @@ LINEUP_PLAYER_FEATURES: tuple[str, ...] = tuple(f"lu_{f}" for f in PLAYER_FEATUR
 NEWS_PLAYER_FEATURES: tuple[str, ...] = ("news_out_n", "news_out_impact")
 
 
-@dataclass
+@dataclass(slots=True)
 class _PlayerState:
     on_gd: float = 0.0
     on_90s: float = 0.0
     off_gd: float = 0.0
     off_90s: float = 0.0
     minutes: float = 0.0  # decayed minutes played
-    last: pd.Timestamp | None = None
+    last: int | None = None  # day number of the latest match
 
-    def decay(self, day: pd.Timestamp) -> None:
+    def decay(self, day: int, half_life: float) -> None:
         if self.last is not None:
-            factor = 0.5 ** (max(0, (day - self.last).days) / cfg("players.half_life_days"))
+            factor = 0.5 ** (max(0, day - self.last) / half_life)
             self.on_gd *= factor
             self.on_90s *= factor
             self.off_gd *= factor
@@ -61,12 +62,12 @@ class _PlayerState:
             self.minutes *= factor
         self.last = day
 
+    def impact_with(self, shrink: float) -> float:
+        return self.on_gd / (self.on_90s + shrink) - self.off_gd / (self.off_90s + shrink)
+
     @property
     def impact(self) -> float:
-        shrink = cfg("players.shrink_90s")
-        on = self.on_gd / (self.on_90s + shrink)
-        off = self.off_gd / (self.off_90s + shrink)
-        return on - off
+        return self.impact_with(cfg("players.shrink_90s"))
 
 
 @dataclass
@@ -83,23 +84,21 @@ class PlayerRatings:
 
 def _assign_goals(matches: pd.DataFrame, goals: pd.DataFrame) -> dict[int, list[tuple[int, float]]]:
     """match_id -> [(team that scored, minute)], own goals credited to the team the score says is short."""
-    score = matches.set_index("match_id")[["home_id", "away_id", "home_goals", "away_goals"]]
+    score = {match_id: {int(home): home_goals, int(away): away_goals} for match_id, home, away, home_goals, away_goals in zip(
+        *(matches[c].tolist() for c in ("match_id", "home_id", "away_id", "home_goals", "away_goals")), strict=True)}
+    unknown = float(cfg("players.unknown_goal_minute"))
+    kinds = goals["kind"].tolist() if "kind" in goals else [None] * len(goals)
     out: dict[int, list[tuple[int, float]]] = defaultdict(list)
-    for match_id, events in goals.groupby("match_id"):
-        if match_id not in score.index:
-            continue
-        s = score.loc[match_id]
-        need = {int(s.home_id): s.home_goals, int(s.away_id): s.away_goals}
-        normal = events[events["kind"] != "own_goal"] if "kind" in events else events
-        own = events[events["kind"] == "own_goal"] if "kind" in events else events.iloc[0:0]
-        counts: dict[int, int] = defaultdict(int)
-        for e in normal.itertuples(index=False):
-            out[match_id].append((int(e.team_id), float(e.minute if pd.notna(e.minute) else cfg("players.unknown_goal_minute"))))
-            counts[int(e.team_id)] += 1
-        for e in own.itertuples(index=False):
-            short = [t for t, n in need.items() if pd.notna(n) and counts[t] < n]
-            team = short[0] if short else int(e.team_id)
-            out[match_id].append((team, float(e.minute if pd.notna(e.minute) else cfg("players.unknown_goal_minute"))))
+    own: dict[int, list[tuple[int, float]]] = defaultdict(list)
+    for match_id, team, minute, kind in zip(goals["match_id"].tolist(), goals["team_id"].tolist(),
+                                            goals["minute"].tolist(), kinds, strict=True):
+        if match_id in score:
+            (own if kind == "own_goal" else out)[match_id].append((int(team), unknown if pd.isna(minute) else float(minute)))
+    for match_id, events in own.items():  # after the match's other goals: they show which side is short
+        counts = Counter(team for team, _ in out[match_id])
+        for scorer, minute in events:
+            team = next((t for t, n in score[match_id].items() if pd.notna(n) and counts[t] < n), scorer)
+            out[match_id].append((team, minute))
             counts[team] += 1
     return out
 
@@ -137,8 +136,7 @@ class _NewsReports:
         return self._latest
 
 
-@dataclass(frozen=True)
-class _Appearance:
+class _Appearance(NamedTuple):
     player_id: int
     started: bool
     minute_on: float | None
@@ -149,11 +147,11 @@ def _lineups_by_match(lineups: pd.DataFrame) -> dict[int, dict[int, list[_Appear
     """match -> team -> appearances, built in one pass (code review M10: filtering the lineup table per match and
     side took over 5 minutes on 1.1M rows)."""
     out: dict[int, dict[int, list[_Appearance]]] = defaultdict(lambda: defaultdict(list))
-    columns = [lineups[c].to_numpy() for c in ("match_id", "team_id", "player_id", "started", "minute_on",
-                                               "minute_off")]
-    for match_id, team_id, player_id, started, on, off in zip(*columns, strict=True):
-        out[int(match_id)][int(team_id)].append(_Appearance(
-            int(player_id), bool(started), None if pd.isna(on) else float(on), None if pd.isna(off) else float(off)))
+    minutes = (pd.to_numeric(lineups[c]).astype(float).tolist() for c in ("minute_on", "minute_off"))
+    columns = (lineups[c].tolist() for c in ("match_id", "team_id", "player_id", "started"))
+    for match_id, team_id, player_id, started, on, off in zip(*columns, *minutes, strict=True):
+        out[int(match_id)][int(team_id)].append(_Appearance(  # x == x: not missing (NaN)
+            int(player_id), bool(started), on if on == on else None, off if off == off else None))
     return out
 
 
@@ -179,6 +177,7 @@ def player_features(matches: pd.DataFrame, lineups: pd.DataFrame, goals: pd.Data
     ratings = ratings_out or PlayerRatings()
     reports = _NewsReports(news_players, news_since)
     doubt_weight = cfg("news.availability.doubt_weight")
+    size, shrink, half_life = cfg("players.xi_size"), cfg("players.shrink_90s"), cfg("players.half_life_days")
     rows = []
 
     def ranked(team: int) -> list[int]:
@@ -189,11 +188,8 @@ def player_features(matches: pd.DataFrame, lineups: pd.DataFrame, goals: pd.Data
                 total[player] += minutes
         return [p for p, _ in sorted(total.items(), key=lambda kv: -kv[1])]
 
-    def regulars(team: int) -> list[int]:
-        return ranked(team)[:cfg("players.xi_size")]
-
     def impact(player: int) -> float:
-        return state[player].impact if player in state else 0.0
+        return state[player].impact_with(shrink) if player in state else 0.0
 
     def side_features(feats: dict[str, float], prefix: str, starters: list[int], regs: list[int]) -> None:
         missing = [p for p in regs if p not in set(starters)] if regs else []
@@ -208,6 +204,7 @@ def player_features(matches: pd.DataFrame, lineups: pd.DataFrame, goals: pd.Data
         known = bool(lineup)
         feats: dict[str, float] = {"match_id": m.match_id}
         day = pd.Timestamp(m.date)
+        day_number = day.toordinal()
         news_on = reports.active(day)
         reported = reports.latest(day) if news_on else {}
         for side, team in (("home", m.home_id), ("away", m.away_id)):
@@ -221,9 +218,10 @@ def player_features(matches: pd.DataFrame, lineups: pd.DataFrame, goals: pd.Data
                 continue  # no player history for this team yet: no expected XI
             if m.status != "scheduled" and not known:
                 continue  # finished match with no lineup data
-            regs = regulars(team)
+            by_minutes = ranked(team)
+            regs = by_minutes[:size]
             # Expected XI (what is known before kickoff): the most-used players the news doesn't report out.
-            side_features(feats, f"{side}_", [p for p in ranked(team) if reported.get(p) != "out"][:cfg("players.xi_size")], regs)
+            side_features(feats, f"{side}_", [p for p in by_minutes if reported.get(p) != "out"][:size], regs)
             actual = [p.player_id for p in (lineup or {}).get(team, []) if p.started]
             if actual:  # the real XI, for the report-only group
                 side_features(feats, f"{side}_lu_", actual, regs)
@@ -244,25 +242,25 @@ def player_features(matches: pd.DataFrame, lineups: pd.DataFrame, goals: pd.Data
                 off = min(p.minute_off if p.minute_off is not None else length, length)
                 minutes = max(0.0, off - on)
                 to_end = off >= length  # still on at the final whistle: a goal in the last minute counts
-
-                def during(minute: float, on: float = on, off: float = off, to_end: bool = to_end) -> bool:
-                    return on <= minute < off or (to_end and minute == off)
-
-                on_gd = sum(1 for t, mi in scored if t == team and during(mi)) - \
-                    sum(1 for t, mi in scored if t == opponent and during(mi))
-                s = state.setdefault(int(p.player_id), _PlayerState())
-                s.decay(day)
+                on_gd = 0
+                for scorer, minute in scored:
+                    if on <= minute < off or (to_end and minute == off):
+                        on_gd += (scorer == team) - (scorer == opponent)
+                s = state.get(p.player_id)
+                if s is None:
+                    s = state[p.player_id] = _PlayerState()
+                s.decay(day_number, half_life)
                 s.on_gd += on_gd
                 s.on_90s += minutes / 90
                 s.off_gd += match_gd - on_gd
                 s.off_90s += (length - minutes) / 90
                 s.minutes += minutes
-                appearance.append((int(p.player_id), minutes))
-                ratings.team_of[int(p.player_id)] = int(team)
-                ratings.apps[int(p.player_id)] += 1
-                ratings.starts[int(p.player_id)] += int(bool(p.started))
-                ratings.total_minutes[int(p.player_id)] += minutes
-                ratings.last_played[int(p.player_id)] = day
+                appearance.append((p.player_id, minutes))
+                ratings.team_of[p.player_id] = int(team)
+                ratings.apps[p.player_id] += 1
+                ratings.starts[p.player_id] += int(p.started)
+                ratings.total_minutes[p.player_id] += minutes
+                ratings.last_played[p.player_id] = day
             recent[team].append(appearance)
     ratings.players = state
     return pd.DataFrame(rows).reindex(columns=columns)

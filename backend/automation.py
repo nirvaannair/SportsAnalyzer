@@ -2,7 +2,8 @@
 
 Every 15 minutes: load final scores (ESPN; football-data.co.uk every few hours; Stake via the
 helper, backend/results.py), settle finished bets, apply drawdown stops, let enabled strategies place bets.
-Every 6 hours (and at start-up): refresh upcoming fixtures and re-predict them; sooner, in the same cycle, once
+Every 6 hours (and at start-up): refresh upcoming fixtures and re-predict them (backend/refresh.py, own process);
+sooner, in the same cycle, once
 automation.refresh_after_new_results new final scores are in, so strategies never bet on form, ratings, tables or
 stakes from before the latest results.
 Every cycle: retrain the ML models if the last run is older than training.retrain_every_days, or
@@ -27,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.dialects.postgresql import insert
@@ -121,16 +122,10 @@ async def _save(state: dict[str, Any]) -> None:
 
 
 async def refresh_fixtures_and_predictions() -> dict[str, Any]:
-    from backend.api.routes_players import refresh_table
-    from backend.ingestion.fdcuk import import_fixtures
-    from backend.pipeline import predict_and_store
+    """Minutes of heavy work, so in a process of its own (backend/refresh.py): the pages stay fast meanwhile."""
+    from backend.core.process import run_module
 
-    counts = await import_fixtures(AsyncSessionFactory)
-    async with AsyncSessionFactory() as session:
-        predicted = await predict_and_store(session, date.today())
-        await session.commit()
-    players = await refresh_table()  # keeps the Players page and match analysis window fast
-    return {"fixtures": sum(counts.values()), "predicted": predicted, "players": int(len(players))}
+    return await run_module("backend.refresh")
 
 
 async def results_cycle() -> dict[str, Any]:
@@ -223,7 +218,8 @@ def retry_wait(runs: list, days: float, base_key: str = "training.retry_after_fa
 async def retrain_cycle() -> dict[str, Any]:
     """Start a training run (all models, auto-selected data) when the last one is older than
     training.retrain_every_days, or earlier once training.retrain_after_new_results matches have
-    finished since it. Runs in its own process; one at a time."""
+    finished since it. Runs in its own process; one at a time. It waits while the computer is needed for something else
+    (training.wait), but never longer than training.wait.longest_days after the weekly date."""
     from sqlalchemy import select
 
     from backend import training
@@ -242,9 +238,10 @@ async def retrain_cycle() -> dict[str, Any]:
         return {"retrain": f"run #{runs[0].id} stopped{' (process gone)' if dead else ''}; "
                            f"starting it again after {wait:%Y-%m-%d %H:%M} UTC"}
     last = next((r for r in runs if r.status == "finished"), None)
-    reason = "first run"
+    reason, can_wait = "first run", False  # without a trained model there is nothing to bet with
     if last:
         since = last.finished_at or last.created_at
+        can_wait = datetime.now(UTC) - since < timedelta(days=days + cfg("training.wait.longest_days"))
         new_results = await finished_since(since)
         enough = cfg("training.retrain_after_new_results")
         new_data = await backfill_finished_since(since)
@@ -259,8 +256,11 @@ async def retrain_cycle() -> dict[str, Any]:
             return {"retrain": f"next after {(since + timedelta(days=days)).date()}"
                                f" ({new_results} new results since the last run)"}
         reason = new_data or f"{new_results} new results since run #{last.id}"
+    from backend.core.process import computer_busy
     from backend.models.ml import ML_MODELS
 
+    if can_wait and (busy := await asyncio.to_thread(computer_busy)):
+        return {"retrain": f"due ({reason}), waiting until the computer is free: {busy}", "retrain_waits_for": busy}
     run_id = await asyncio.to_thread(training.create_run, list(ML_MODELS))
     await asyncio.to_thread(training.launch, run_id)
     return {"retrain": f"started training run #{run_id} ({reason})"}

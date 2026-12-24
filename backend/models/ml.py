@@ -1,12 +1,13 @@
-"""Trained machine-learning match models: XGBoost (GPU) and a PyTorch neural net (GPU).
+"""Trained machine-learning match models: a regression (backend/models/regression.py), XGBoost (GPU) and a PyTorch
+neural net (GPU).
 
-Both learn from backend.models.features only (football data, never odds) and predict
+All learn from backend.models.features only (football data, never odds) and predict
 home/draw/away, Over/Under 2.5, both-teams-to-score and each side's expected goals.
 
 Global + per-league
-    Each family first trains one GLOBAL model on all leagues (teams from different leagues
+    Each family trains one GLOBAL model on all leagues (teams from different leagues
     meet, and promoted/relegated teams move between them, so strength must share one scale).
-    Then a copy is FINE-TUNED on each league's own matches (XGBoost: extra trees grown on the
+    XGBoost and the neural net are then FINE-TUNED on each league's own matches (XGBoost: extra trees grown on the
     league; neural net: a few more epochs on the league at a lower learning rate).
     The "auto" variant picks, per league, whichever of global/league predicted better on
     earlier seasons (never on the season being predicted).
@@ -22,8 +23,7 @@ from __future__ import annotations
 
 import copy
 import json
-import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -33,7 +33,17 @@ import numpy as np
 import pandas as pd
 
 from backend.core.settings import cfg
-from backend.models.features import FEATURE_COLUMNS, LEAGUE_CODES, assert_features_odds_free
+from backend.models.features import FEATURE_COLUMNS, assert_features_odds_free
+from backend.models.ml_base import (
+    OUTPUT_COLUMNS,
+    Preprocessor,
+    Progress,
+    empty_predictions,
+    known_features,
+    merge_meta,
+    noop,
+)
+from backend.models.regression import RegressionMatchModel
 from backend.models.uncertainty import interval, market_match_losses, paired
 
 # Added to training.seed by `seed_offset` (model review ML 3: input groups are judged over several seeds, since the
@@ -53,14 +63,9 @@ def seed_offset(offset: int) -> Iterator[None]:
     finally:
         _offset_var.reset(token)
 
-Progress = Callable[[dict[str, Any]], None]
-ML_MODELS = ("xgb", "nn")
+
+ML_MODELS = ("reg", "xgb", "nn")
 VARIANTS = ("global", "league", "auto")
-OUTPUT_COLUMNS = ("p_home", "p_draw", "p_away", "p_over25", "p_btts", "exp_home_goals", "exp_away_goals")
-
-
-def _noop(_: dict[str, Any]) -> None:
-    pass
 
 
 def stored_name(family: str, variant: str) -> str:
@@ -116,23 +121,9 @@ def _x(frame: pd.DataFrame, columns: list[str] | None = None) -> np.ndarray:
     return frame[columns].to_numpy(dtype=np.float32)
 
 
-def known_features(saved: list[str], kind: str) -> list[str]:
-    """A saved model's input columns, if today's features still include them all. Models keep the column
-    list they were trained on, so adding new features never breaks a saved model: it simply doesn't use
-    them until the next retrain."""
-    missing = [c for c in saved if c not in FEATURE_COLUMNS]
-    if missing:
-        raise ValueError(f"Saved {kind} uses features that no longer exist ({', '.join(missing[:3])}); retrain it.")
-    return list(saved)
-
-
 def _tuned_leagues(train: pd.DataFrame) -> list[str]:
     counts = train["league"].value_counts()
     return sorted(str(lg) for lg, n in counts.items() if n >= cfg("training.min_league_rows"))
-
-
-def _empty_predictions() -> pd.DataFrame:
-    return pd.DataFrame(columns=["match_id", *OUTPUT_COLUMNS])
 
 
 # ---------------------------------------------------------------------------
@@ -184,7 +175,7 @@ class XGBMatchModel:
         return {**cfg("training.xgb.params"), "objective": objective, "eval_metric": metric, "device": self.device, "seed": run_seed(),
                 **({"num_class": 3} if objective.startswith("multi") else {}), **extra}
 
-    def fit(self, train: pd.DataFrame, progress: Progress = _noop, per_league: bool = True,
+    def fit(self, train: pd.DataFrame, progress: Progress = noop, per_league: bool = True,
             refit: bool = False) -> XGBMatchModel:
         """Early stopping on the latest training.validation_share. With `refit` (the final fit for live predictions,
         code review M7) the models are then grown again on every row with the rounds found, so the newest matches
@@ -271,12 +262,26 @@ class XGBMatchModel:
 
     def predict(self, frame: pd.DataFrame, variant: str = "global") -> pd.DataFrame:
         if frame.empty:
-            return _empty_predictions()
+            return empty_predictions()
         if variant == "global":
             return self._run(self.boosters, frame)
         parts = [self._run(self.league_boosters.get(str(league), self.boosters), rows)
                  for league, rows in frame.groupby("league")]
         return pd.concat(parts, ignore_index=True)
+
+    def contributions(self, row: pd.DataFrame, league_choice: dict[str, str] | None = None) -> tuple[
+            str, list[str], dict[str, np.ndarray]]:
+        """How far each input moves one match away from the average match, in log odds (XGBoost's own SHAP values):
+        (variant used, input names, market -> one column per input and a last one for the average match). The rows
+        of "1x2" are home, draw and away."""
+        import xgboost as xgb
+
+        league = str(row["league"].iloc[0])
+        tuned = (league_choice or {}).get(league) == "league" and league in self.league_boosters
+        boosters = self.league_boosters[league] if tuned else self.boosters
+        matrix = xgb.DMatrix(_x(row, self.features), missing=np.nan)
+        return "league" if tuned else "global", list(self.features), {
+            task: np.asarray(boosters[task].predict(matrix, pred_contribs=True))[0] for task in ("1x2", "over25", "btts")}
 
     def save(self, folder: Path) -> None:
         folder.mkdir(parents=True, exist_ok=True)
@@ -287,7 +292,7 @@ class XGBMatchModel:
             for task, booster in boosters.items():
                 booster.save_model(str(folder / league / f"{task}.ubj"))
         meta = {"rounds": self.rounds, "league_rounds": self.league_rounds, "features": list(self.features)}
-        _merge_meta(folder, meta)
+        merge_meta(folder, meta)
 
     @classmethod
     def load(cls, folder: Path) -> XGBMatchModel:
@@ -314,61 +319,6 @@ class XGBMatchModel:
 # ---------------------------------------------------------------------------
 # Neural net (PyTorch)
 # ---------------------------------------------------------------------------
-
-
-
-class _Preprocessor:
-    """Median-impute, add missing flags, standardise; one-hot the league. Fitted on training data only."""
-
-    def __init__(self, numeric: list[str] | None = None) -> None:
-        self.numeric = list(numeric) if numeric is not None else [c for c in FEATURE_COLUMNS if c != "league_code"]
-        self.medians: np.ndarray | None = None
-        self.means: np.ndarray | None = None
-        self.stds: np.ndarray | None = None
-        self.flag_columns: list[int] = []
-        self.dead: list[int] = []  # no spread in the fitting part: always 0 (code review M6)
-
-    @property
-    def width(self) -> int:
-        return len(self.numeric) + len(self.flag_columns) + len(LEAGUE_CODES) + 1
-
-    def fit(self, frame: pd.DataFrame) -> _Preprocessor:
-        x = frame[self.numeric].to_numpy(dtype=np.float64)
-        with warnings.catch_warnings():  # all-NaN columns (stats a league never had) -> 0
-            warnings.simplefilter("ignore", RuntimeWarning)
-            self.medians = np.nan_to_num(np.nanmedian(x, axis=0), nan=0.0)
-        self.flag_columns = [i for i in range(x.shape[1]) if np.isnan(x[:, i]).any()]
-        filled = np.where(np.isnan(x), self.medians, x)
-        spread = filled.std(axis=0)
-        # A column with no spread in the fitting part (all missing, e.g. an early walk-forward fold before
-        # lineups or xG start, or constant): its weights never learned anything, so any later value would only be
-        # noise scaled to the clip limit. It is fed as 0; the missing-value flag still says whether it was there.
-        self.dead = [i for i in range(x.shape[1]) if spread[i] <= cfg("training.nn.min_std")]
-        self.means, self.stds = filled.mean(axis=0), np.where(spread > cfg("training.nn.min_std"), spread, 1.0)
-        return self
-
-    def transform(self, frame: pd.DataFrame) -> np.ndarray:
-        x = frame[self.numeric].to_numpy(dtype=np.float64)
-        flags = np.isnan(x[:, self.flag_columns]).astype(np.float64)
-        clip = cfg("training.nn.clip_std")
-        filled = np.clip((np.where(np.isnan(x), self.medians, x) - self.means) / self.stds, -clip, clip)
-        filled[:, self.dead] = 0.0
-        league = frame["league_code"].to_numpy()
-        onehot = np.zeros((len(frame), len(LEAGUE_CODES) + 1))
-        onehot[np.arange(len(frame)), np.where(league >= 0, league, len(LEAGUE_CODES)).astype(int)] = 1
-        return np.hstack([filled, flags, onehot]).astype(np.float32)
-
-    def state(self) -> dict[str, Any]:
-        return {"medians": self.medians.tolist(), "means": self.means.tolist(), "stds": self.stds.tolist(),
-                "flag_columns": self.flag_columns, "numeric": self.numeric, "dead": self.dead}
-
-    @classmethod
-    def from_state(cls, state: dict[str, Any]) -> _Preprocessor:
-        p = cls(known_features(state["numeric"], "neural net"))
-        p.medians, p.means, p.stds = (np.array(state[k]) for k in ("medians", "means", "stds"))
-        p.flag_columns = state["flag_columns"]
-        p.dead = list(state.get("dead", []))  # models saved before M6 keep their old behaviour
-        return p
 
 
 def net_shape(state: dict[str, Any]) -> dict[str, int]:
@@ -420,7 +370,7 @@ class NeuralMatchModel:
 
     def __init__(self, device: str | None = None) -> None:
         self.device = device or ("cuda" if cuda_available() else "cpu")
-        self.pre = _Preprocessor()
+        self.pre = Preprocessor()
         # One net per random seed (training.nn.seeds), predictions averaged (model review ML 6)
         self.nets: list[Any] = []
         self.league_nets: dict[str, list[Any]] = {}
@@ -571,7 +521,7 @@ class NeuralMatchModel:
             tuned[league] = copied
         return net, tuned, found
 
-    def fit(self, train: pd.DataFrame, progress: Progress = _noop, per_league: bool = True,
+    def fit(self, train: pd.DataFrame, progress: Progress = noop, per_league: bool = True,
             refit: bool = False) -> NeuralMatchModel:
         """Early stopping on the latest training.validation_share; with `refit` (the final fit, code review M7) the
         nets are then trained again on every row for the epochs found. Repeated for training.nn.seeds random seeds
@@ -581,7 +531,7 @@ class NeuralMatchModel:
         leagues = _tuned_leagues(train) if per_league else []
         self.nets, self.league_nets, self.member_epochs = [], {lg: [] for lg in leagues}, []
         if refit:
-            fitting = _Preprocessor(self.pre.numeric).fit(train)
+            fitting = Preprocessor(self.pre.numeric).fit(train)
         for k in range(seeds):
             tag = f" · seed {k + 1}/{seeds}" if seeds > 1 else ""
             with seed_offset(k):
@@ -625,7 +575,7 @@ class NeuralMatchModel:
 
     def predict(self, frame: pd.DataFrame, variant: str = "global") -> pd.DataFrame:
         if frame.empty:
-            return _empty_predictions()
+            return empty_predictions()
         if variant == "global":
             return self._run_all(self.nets, frame)
         parts = [self._run_all(self.league_nets.get(str(league)) or self.nets, rows)
@@ -642,7 +592,7 @@ class NeuralMatchModel:
         torch.save({**{f"{k}:global": state(net) for k, net in enumerate(self.nets)},
                     **{f"{k}:{lg}": state(net) for lg, nets in self.league_nets.items() for k, net in enumerate(nets)}},
                    folder / "nets.pt")
-        _merge_meta(folder, {"pre": self.pre.state(), "epochs": self.epochs, "member_epochs": self.member_epochs,
+        merge_meta(folder, {"pre": self.pre.state(), "epochs": self.epochs, "member_epochs": self.member_epochs,
                              "members": len(self.nets), "leagues": sorted(self.league_nets),
                              "features": [*self.pre.numeric, "league_code"]})
 
@@ -652,7 +602,8 @@ class NeuralMatchModel:
 
         meta = json.loads((folder / "meta.json").read_text())
         model = cls(device="cpu")
-        model.pre = _Preprocessor.from_state(meta["pre"])
+        known_features(meta["pre"]["numeric"], "neural net")
+        model.pre = Preprocessor.from_state(meta["pre"])
         states = torch.load(folder / "nets.pt", weights_only=True, map_location="cpu")
 
         def make(state):
@@ -673,21 +624,20 @@ class NeuralMatchModel:
         return model
 
 
-MODEL_CLASSES: dict[str, type] = {"xgb": XGBMatchModel, "nn": NeuralMatchModel}
+MODEL_CLASSES: dict[str, type] = {"reg": RegressionMatchModel, "xgb": XGBMatchModel, "nn": NeuralMatchModel}
 
 
-def _merge_meta(folder: Path, values: dict[str, Any]) -> None:
-    path = folder / "meta.json"
-    meta = json.loads(path.read_text()) if path.exists() else {}
-    path.write_text(json.dumps({**meta, **values}))
+def has_league_models(family: str) -> bool:
+    """Whether this family also trains a copy per league. The regression is one model for all of them."""
+    return "league" in getattr(MODEL_CLASSES[family], "variants", VARIANTS)
 
 
 def save_league_choice(folder: Path, choice: dict[str, str]) -> None:
-    _merge_meta(folder, {"league_choice": choice})
+    merge_meta(folder, {"league_choice": choice})
 
 
 def save_feature_groups(folder: Path, groups: dict[str, bool]) -> None:
-    _merge_meta(folder, {"feature_groups": groups})
+    merge_meta(folder, {"feature_groups": groups})
 
 
 def load_feature_groups(folder: Path) -> dict[str, bool]:
@@ -763,7 +713,7 @@ def compose_auto(variant_preds: dict[str, pd.DataFrame], frame: pd.DataFrame,
                  choice: dict[str, str]) -> pd.DataFrame:
     """Per league, take the rows of the chosen variant."""
     if frame.empty:
-        return _empty_predictions()
+        return empty_predictions()
     league_of = frame.set_index("match_id")["league"]
     parts = []
     for variant in ("global", "league"):
@@ -771,6 +721,15 @@ def compose_auto(variant_preds: dict[str, pd.DataFrame], frame: pd.DataFrame,
         chosen = preds["match_id"].map(lambda m, v=variant: choice.get(str(league_of.get(m)), "global") == v)
         parts.append(preds[chosen.to_numpy()])
     return pd.concat(parts, ignore_index=True)
+
+
+def predict_variants(family: str, model: Any, rows: pd.DataFrame, choice: dict[str, str]) -> dict[str, pd.DataFrame]:
+    """A fitted model's predictions per variant it has (global; per league and auto too where it has league copies)."""
+    preds = {"global": model.predict(rows, "global")}
+    if has_league_models(family):
+        preds["league"] = model.predict(rows, "league")
+        preds["auto"] = compose_auto(preds, rows, choice)
+    return preds
 
 
 def clearly_helps(gain: dict[str, Any]) -> bool:
@@ -822,7 +781,7 @@ def ensemble(parts: list[pd.DataFrame]) -> pd.DataFrame:
     """Average of several models' predictions on the matches they all cover."""
     parts = [p for p in parts if not p.empty]
     if not parts:
-        return _empty_predictions()
+        return empty_predictions()
     common = set(parts[0]["match_id"])
     for p in parts[1:]:
         common &= set(p["match_id"])
@@ -838,18 +797,20 @@ def ensemble(parts: list[pd.DataFrame]) -> pd.DataFrame:
 # Walk-forward
 # ---------------------------------------------------------------------------
 
-def walk_forward(feats: pd.DataFrame, family: str, first_test_season: int, progress: Progress = _noop,
+def walk_forward(feats: pd.DataFrame, family: str, first_test_season: int, progress: Progress = noop,
                  device: str | None = None, per_league: bool = True
                  ) -> tuple[dict[str, pd.DataFrame], LeagueChooser]:
     """Predictions for every finished match from `first_test_season` on, for each variant.
 
     Each season is predicted by models trained only on earlier seasons. Returns the
-    predictions per variant (global, league, auto) and the chooser with per-league scores.
+    predictions per variant (global, league, auto; the regression has only global) and the
+    chooser with per-league scores.
     """
     rows = training_rows(feats)
     seasons = sorted(int(s) for s in rows["season"].unique() if s >= first_test_season)
     chooser = LeagueChooser()
-    out: dict[str, list[pd.DataFrame]] = {v: [] for v in VARIANTS}
+    variants = VARIANTS if has_league_models(family) else ("global",)
+    out: dict[str, list[pd.DataFrame]] = {v: [] for v in variants}
     for i, season in enumerate(seasons, start=1):
         train, test = rows[rows["season"] < season], rows[rows["season"] == season]
         if len(train) < cfg("training.min_train_rows") or test.empty:
@@ -859,8 +820,11 @@ def walk_forward(feats: pd.DataFrame, family: str, first_test_season: int, progr
             progress({**event, "fold": i, "folds": len(seasons), "season": season})
 
         model = MODEL_CLASSES[family](device=device).fit(train, fold_progress, per_league=per_league)
-        preds = {"global": model.predict(test, "global"),
-                 "league": model.predict(test, "league") if per_league else model.predict(test, "global")}
+        preds = {"global": model.predict(test, "global")}
+        if "league" not in variants:
+            out["global"].append(preds["global"])
+            continue
+        preds["league"] = model.predict(test, "league") if per_league else preds["global"]
         choice = {lg: chooser.choice(lg) for lg in test["league"].unique()}  # from earlier seasons only
         preds["auto"] = compose_auto(preds, test, choice)
         # Judged on the markets the strategies bet (training.league_switch_markets), since the choice applies to all
@@ -872,9 +836,9 @@ def walk_forward(feats: pd.DataFrame, family: str, first_test_season: int, progr
         for league, part in both.groupby("league"):
             chooser.update(str(league), "global", part["loss_global"].to_numpy())
             chooser.update(str(league), "league", part["loss_league"].to_numpy())
-        for variant in VARIANTS:
+        for variant in variants:
             out[variant].append(preds[variant])
-    return ({v: pd.concat(parts, ignore_index=True) if parts else _empty_predictions() for v, parts in out.items()},
+    return ({v: pd.concat(parts, ignore_index=True) if parts else empty_predictions() for v, parts in out.items()},
             chooser)
 
 

@@ -58,7 +58,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-24)
+## Project handover (last updated 2026-12-25)
 
 Read this first in a new chat. Newest changes come first under the status table, each with its reason, evidence and tests.
 
@@ -124,7 +124,7 @@ Read this first in a new chat. Newest changes come first under the status table,
 | Strategies, compounding (reinvest %), paper/approve/auto, Overview controls, Bet ledger | ✅ (3 starter strategies, all off and in paper mode) | `backend/strategies/`, `backend/api/routes_strategies.py`, Overview + Bet ledger pages |
 | Automation loop in the API: every 15 min settle + strategy bets; every 6 h fixtures + predictions | ✅ | `backend/automation.py` |
 | Betting upgrades: confidence band per strategy, multi strategies (2–6 legs), approval threshold, In-play card (estimated total payout), Your Stake bets with cash-out | ✅ built; **needs three Learn-mode captures** (learned and verified: 4 own bets, ₹254.98 potential payout shown) | `backend/strategies/core.py`, `backend/execution/orders.py`, `routes_stake.py`, extension v0.1.2 |
-| **Trained ML models**: XGBoost (CUDA) + residual neural net (PyTorch CUDA), each global + per-league fine-tuned + "auto" (best per league) + ensemble; Training page with live loss curves | ✅ (see "ML models" below) | `backend/models/features.py`, `backend/models/ml.py`, `backend/training.py`, Training page |
+| **Trained ML models**: a regression on chances created (since 2026-12-25 the best, see "A better model" below), XGBoost (CUDA) + residual neural net (PyTorch CUDA), each global + per-league fine-tuned + "auto" (best per league), and the ensemble of the ones that help; Training page with live loss curves | ✅ (see "ML models" below) | `backend/models/regression.py`, `chances.py`, `features.py`, `ml.py`, `backend/training.py`, Training page |
 | **Free-plan API collector**: on/off switch per provider, daily budgets, quota meters, persistent queue | ✅ running: API-Football (injuries, then xG per match, 90 requests/day; player stats queued on hold), OpenLigaDB, TheSportsDB, football-data.org (key added 2026-11-26) | `backend/collector/`, Data sources page |
 | Cross-league strength (European cups / domestic cups data) | ⏳ partly: ratings carry across divisions; Champions League matches now collected from football-data.org | |
 | Player pages + player impact model (with/without), per-club per-season stats, current clubs (lineups + football-data.org squad lists) | ✅ (player vs opponent style ⏳) | `backend/models/player_stats.py`, Players page |
@@ -155,6 +155,77 @@ Read this first in a new chat. Newest changes come first under the status table,
 | **Flows** (owner, 2026-12-11): "Slips per day" became **Slips per flow**, the most slips one compounding flow makes before it stops and banks its winnings, plus **Flows per day**, how many new flows may start a day. Every slip knows its step (`strategy_bets.flow_step`) | ✅ (see "Flows" below) | `flows_started_today`, `_unrolled_wins`, `plan` in `backend/strategies/engine.py`, `ladder_position` in `core.py`, `[strategies.flows]`, `tests/test_flows.py` |
 | **Stop everything** button (owner, 2026-12-11) at the bottom of the dashboard's sidebar: after a confirmation it stops the API, dashboard, automation, training, the Stake helper's work, the log window, the database and Docker Desktop. Start again with the desktop shortcut | ✅ (see "Stop everything" below) | `backend/api/routes_system.py`, `backend/core/shutdown.py`, `stop.ps1 -Everything`, `StopButton.tsx`, `[stop_button]` |
 | **Inputs known days before kick-off** (2026-12-09, model review §3.2/§8): three new input groups from the API-Football Pro data, **squad strength** (the match-day squad rated on last season's player stats), **squad changes** (signed / gone since last season) and **last season's quality** (final table, xG, promoted / relegated). Off by default; auto-selection decides | ✅ built (see "Pre-kickoff inputs" below) | `backend/models/prekickoff.py`, `[features] squad` / `team_quality`, `tests/test_prekickoff.py` |
+
+### A better model from data we already had, and the betting rule checked (2026-12-25)
+
+Owner: "decide on what metrics to use for the betting ... go through the model trainings and analytics and formulas ...
+consider all the data you already have ... make better utilization of whatever resources you have".
+
+**1. Chances created** (`backend/models/chances.py`). The models learned mostly from goals, which are few and partly luck.
+We had shots on target, big chances and measured xG for most matches, but only as extra inputs. Now they become one number
+per side and match: what its chances were worth in goals. What a shot on target and a big chance are worth is learned from
+our own results, for each season from earlier seasons only. The models use 70% of that number and 30% of the goals scored
+(`features.chances`). Two things rest on it:
+- **Team ratings at three speeds** (`features.created_ratings`): normal, long run and lately, next to the older ones.
+- **Dixon-Coles** fits its attack and defence strengths on it (the low-score correction still comes from real scores).
+
+**2. A simple model beats the big ones** (`backend/models/regression.py`, name `reg`, "Regression"). Two regressions on every
+input, firmly held back (ridge), averaged: one goes straight to the chances, the other to each side's goals and from there
+to the chances. It trains in seconds on the processor. Same inputs, 28,446 matches from 2019/20 on, every season predicted
+from earlier ones only; log loss, lower is better:
+
+| Model | 1X2 | Over/under 2.5 | Both teams score |
+|---|---|---|---|
+| **Regression (new)** | **1.0169** | **0.6761** | **0.6847** |
+| ML ensemble until now (XGBoost + neural net) | 1.0195 | 0.6776 | 0.6853 |
+| XGBoost with the new ratings | 1.0200 | 0.6784 | 0.6857 |
+| Eight neural nets with the new ratings (GPU) | 1.0191 | 0.6773 | 0.6855 |
+| A network that reads each team's match history in order (GPU, 16 variants averaged) | 1.0196 | 0.6795 | 0.6865 |
+| Dixon-Coles until now / on chances created | 1.0272 / 1.0254 | 0.6845 / 0.6793 | 0.6906 / 0.6869 |
+
+- **The gain is clear:** 0.0017 a match averaged over the three markets [0.0012, 0.0022], and 0.0014 [0.0007, 0.0021] on
+  the seasons since 2023, whose results set none of its settings. An input group counts from 0.0003.
+- XGBoost and the neural net are still trained. The ML ensemble (the betting model) keeps a model only while it makes the
+  ensemble better, which each training run decides. In these seasons that left the regression alone.
+- Every page shows the new model, and "why" on Live analysis and Bet slips now explains the model that bets.
+- Its settings tune themselves like the others' (`[tuning.space.reg]`), on the processor.
+
+**What it is worth against the prices:** on 1X2 still nothing the prices don't know already. On over/under it now adds a
+little to the early price (weight 0.23 ±0.14 next to the price, 0.11 ±0.12 before), nothing to the closing price.
+
+**3. The betting rule: kept, now with a reason.** Wins and losses are too noisy to choose a rule by, so rules were compared
+by the **value of the price taken against the closing price**, margin removed. One slip a day, 2020-2026, average
+bookmaker prices, value at 0%+ by the corrected chance unless noted; loss per slip:
+
+| Rule | 2 matches, odds up to 3.0 | 3 matches, odds up to 4.5 (Compounder) |
+|---|---|---|
+| **Value on every leg, then the best chance (in use)** | **-3.1% ±0.7 (377 slips)** | **-5.2% ±1.3 (203)** |
+| The same, higher odds preferred | -3.2% (375) | -5.1% (202) |
+| Value by the uncorrected chance | -3.7% (872) | -5.6% (587) |
+| No value rule | -4.7% (1,363) | -7.4% (1,219) |
+| The rule in use, with the old model | -4.4% ±1.5 (110) | -6.2% ±4.5 (21) |
+
+- **Nothing beats the rule in use, and no rule makes a profit** at average prices. The better model helps (a smaller loss
+  and more slips that pass), and so do **fewer matches a slip**: a third match costs about 2 points.
+- **The picks that pass are still too optimistic**, at odds up to 3.0: 1X2 says 51.2% and 47.2% win (4.0 ±3.4 points; 5.9
+  before), over/under says 59.6% and 55.1% win (4.5 ±2.0; 2.8 ±3.3 before, on far fewer picks). Against the closing price
+  a passing leg now loses 1.7% in 1X2 (2.8% before) and 2.6% in over/under (3.2%). See also the sections below.
+
+**4. The computer.**
+- **The prediction refresh runs in a process of its own**, at low priority (`backend/refresh.py`). It ran inside the API, 7
+  minutes in the median and 14 at most, five times a day, and every page was slow meanwhile. The player inputs also take
+  28 seconds instead of 95, with exactly the same numbers. Pages read the players table from its file and never build it.
+- **An automatic training run waits while the computer is busy**: a game or another program on the graphics card, or little
+  memory free (`training.wait`), at most `longest_days` past the weekly date. The Overview ("Learning from results") says
+  what it waits for. Training and pattern runs have low priority too. The Start button never waits.
+- **The GPU** trains XGBoost and the neural nets. The new model doesn't need it, and the larger GPU models tried so far
+  predicted unseen seasons worse, so nothing found yet is worth running on it between training runs.
+
+**Tested and not used:** the other collected data groups on top of the new model (nothing or worse), averaging the regression
+with XGBoost or the nets (slightly worse) or with the match-history network (0.0000 ±0.0004), ranking picks by value, Kelly
+share or a mix (none better than the best chance).
+
+Tests: `tests/test_chances_and_regression.py`, `tests/test_refresh_process.py`.
 
 ### The correction is refitted before strategies bet (2026-12-24, night)
 
@@ -502,7 +573,7 @@ and the Overview page now shows all three in a **Learning from results** card
    tables and "what's at stake" from every final score. Until now that happened only every 6 hours, so a strategy could
    bet on form from before the latest results. Now the automation cycle collects scores *first* and re-predicts as
    soon as `automation.refresh_after_new_results` (1) new scores are in, at most once per
-   `automation.refresh_after_results_gap_minutes` (60; a refresh takes about 7 minutes).
+   `automation.refresh_after_results_gap_minutes` (60; a refresh takes minutes).
 2. **Chance correction (every 15-minute cycle).** Every settled bet leg and forward-test pick refits the pick
    correction (`backend/evaluation/picks.py`), and so does a training run; since 2026-12-24 right before strategies bet.
    Each live pick is worth `picks.live_weight` (10) back-test picks. In a market
@@ -1165,7 +1236,8 @@ safely, self-healing), and scraper run #164 (espn_matches) failed because the ap
   **opponent-adjusted attack/defence ratings** on goals and on shots on target (online, carried across divisions so
   promoted/relegated teams stay on one scale); finishing rate; head-to-head; league, tier, month, season progress.
   No odds: `assert_features_odds_free`, and `tests/test_odds_firewall.py` scans the code.
-- **Families** (`backend/models/ml.py`): XGBoost (5 boosters: 1X2, O/U 2.5, BTTS, home goals, away goals; CUDA) and a
+- **Families** (`backend/models/ml.py`): since 2026-12-25 a regression (`backend/models/regression.py`, one model for all
+  leagues, see "A better model" near the top), XGBoost (5 boosters: 1X2, O/U 2.5, BTTS, home goals, away goals; CUDA) and a
   residual MLP with a head per market (Poisson goal rates; CUDA).
 - **Per league:** each family trains a *global* model on all leagues, then fine-tunes a copy per league (XGBoost: extra
   trees at a lower learning rate; NN: extra epochs at a lower learning rate). **Auto** picks global or league per league

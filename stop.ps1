@@ -68,9 +68,9 @@ foreach ($port in $s.api_port, $s.dashboard_port) {
         Log 'info' "stopped the process on port $port (pid $id)"
     }
 }
-# Anything left: uvicorn's parent process, a scrape or training run
+# Anything left: uvicorn's parent process, a scrape, a training or pattern run, a prediction refresh
 Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
-    Where-Object { $_.CommandLine -match 'backend\.api\.main|backend\.scraping\.run|backend\.training|backend\.patterns' } |
+    Where-Object { $_.CommandLine -match 'backend\.api\.main|backend\.scraping\.run|backend\.training|backend\.patterns|backend\.refresh' } |
     ForEach-Object { taskkill /PID $_.ProcessId /T /F *> $null }
 
 if ($Everything) {  # the log window (salog follow) and its PowerShell window

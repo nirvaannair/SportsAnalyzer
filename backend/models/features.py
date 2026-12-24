@@ -11,14 +11,17 @@ output columns are listed in FEATURE_COLUMNS and checked again by assert_feature
 from __future__ import annotations
 
 import logging
+import math
 import re
 from collections import defaultdict
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from backend.core.settings import cfg
-from backend.models.data import OddsLeakError, assert_odds_free
+from backend.models.chances import add_created
+from backend.models.data import CREATED_COLUMNS, OddsLeakError, assert_odds_free
 from backend.models.elo import pre_match_ratings
 from backend.models.extra_inputs import (
     EXTRA_GROUPS,
@@ -51,6 +54,8 @@ SIDE_FEATURES: tuple[str, ...] = (
     "rest_days", "played_season", "played_total", "elo",
     # opponent-adjusted ratings (see _strength_ratings) and finishing
     "att", "def", "sot_att", "sot_def", "finishing_l10",
+    # the same ratings on chances created (backend/models/chances.py), at several speeds
+    *(f"{name}_{part}" for name in cfg("features.created_ratings") for part in ("att", "def")),
     # from lineups (backend/models/players.py); NaN where no lineup data yet. The expected XI (known before
     # kickoff), and the real XI in the report-only group players_lineup (code review M2)
     *PLAYER_FEATURES,
@@ -247,6 +252,7 @@ def _news_features(matches: pd.DataFrame, news: pd.DataFrame, days: int | None =
 MATCH_FEATURES: tuple[str, ...] = (
     "elo_diff", "tier", "season_progress", "month", "league_code",
     "rating_xg_home", "rating_xg_away", "rating_sot_home", "rating_sot_away",
+    *(f"rating_{name}_{part}" for name in cfg("features.created_ratings") for part in ("home", "away", "gap")),
     "h2h_n", "h2h_gd", "h2h_goals",
     *EXTRA_MATCH_FEATURES,
     "league_goals_season",  # season context group: the league's goals per game so far this season
@@ -257,7 +263,8 @@ FEATURE_COLUMNS: tuple[str, ...] = (
     *(f"away_{f}" for f in SIDE_FEATURES),
     *MATCH_FEATURES,
 )
-TARGET_COLUMNS: tuple[str, ...] = ("y_1x2", "y_over25", "y_btts", "home_goals", "away_goals")
+# What a model may learn to predict: results, goals and chances created. Never inputs of the same match.
+TARGET_COLUMNS: tuple[str, ...] = ("y_1x2", "y_over25", "y_btts", "home_goals", "away_goals", *CREATED_COLUMNS)
 # What build_features returns besides the inputs and targets: which match it is (code review M11: nothing else).
 ID_COLUMNS: tuple[str, ...] = ("match_id", "date", "season", "league", "status")
 LEAGUE_CODES = tuple(lg["code"] for lg in cfg("leagues"))
@@ -299,68 +306,90 @@ def _rolling_prior(grouped, column: str, window: int) -> pd.Series:
     return grouped[column].transform(lambda s: s.shift(1).rolling(window, min_periods=1).mean())
 
 
-def _strength_ratings(matches: pd.DataFrame, home_col: str, away_col: str, prefix: str) -> pd.DataFrame:
-    """Online attack/defence ratings on a count (goals or shots on target), opponent-adjusted.
+def _strength_ratings(matches: pd.DataFrame, home_col: str, away_col: str, prefix: str, *, label: str | None = None,
+                      start_level: float | None = None, k: float | None = None,
+                      summer_pull: float = 0.0) -> pd.DataFrame:
+    """Online attack/defence ratings on a count (goals, shots on target or chances created), opponent-adjusted.
 
     log E[home count] = mu[league] + home_adv[league] + att[home] - def[away]
     log E[away count] = mu[league] + att[away] - def[home]
     Updated after each match in date order, so the values recorded for a match only reflect
     earlier matches. Teams carry their ratings across divisions (promotion/relegation), which
     keeps one strength scale across leagues.
+
+    `k`: how fast a rating follows results (default features.rating_k). `summer_pull`: at a team's first match of a new
+    season its ratings move this share of the way back to its division's starting level, since squads change.
     """
-    att: dict[int, float] = {}
-    dfn: dict[int, float] = {}
-    mu: dict[str, float] = {}
-    home_adv: dict[str, float] = {}
-    k, k_mu = cfg("features.rating_k"), cfg("features.rating_k_mu")
+    k, k_mu = cfg("features.rating_k") if k is None else k, cfg("features.rating_k_mu")
     tier_start = {int(t): float(v) for t, v in cfg("features.rating_tier_start").items()}
     lowest = min(tier_start.values())
-    start_level = cfg("features.rating_start_goals") if prefix == "" else cfg("features.rating_start_shots_on_target")
+    if start_level is None:
+        start_level = cfg("features.rating_start_goals") if prefix == "" else cfg("features.rating_start_shots_on_target")
     home_start = cfg("features.rating_home_advantage_start")
+    # Error relative to expectation, scaled so big counts (shots) and small (goals) move alike.
+    floor = cfg("features.rating_min_expected")
     ordered = matches.sort_values(["date", "match_id"])
     n = len(ordered)
     out = {f"home_{prefix}att": np.empty(n), f"home_{prefix}def": np.empty(n),
            f"away_{prefix}att": np.empty(n), f"away_{prefix}def": np.empty(n),
            "exp_home": np.empty(n), "exp_away": np.empty(n)}
+    columns = [out[c] for c in out]
     hv, av = ordered[home_col].to_numpy(dtype=float), ordered[away_col].to_numpy(dtype=float)
+    counted = ((ordered["status"] == "finished").to_numpy() & np.isfinite(hv) & np.isfinite(av)).tolist()
     dates = ordered["date"].to_numpy()
+    new_day = [False, *(dates[1:] != dates[:-1]).tolist()]
+    ratings: dict[str, dict[Any, float]] = {"att": {}, "def": {}, "mu": {}, "home": {}}
+    att, dfn, mu, home_adv = ratings.values()
+    last_season: dict[int, int] = {}
     # One day's results change the ratings only after every match of that day is recorded, so a 12:30 match never
     # sees a 17:30 result through the league average or home advantage (code review M8).
     pending: dict[tuple[str, object], float] = defaultdict(float)
-
-    def apply_day() -> None:
-        for (kind, key), step in pending.items():
-            {"att": att, "def": dfn, "mu": mu, "home": home_adv}[kind][key] += step
-        pending.clear()
-
-    for i, row in enumerate(ordered.itertuples(index=False)):
-        if i and dates[i] != dates[i - 1]:
-            apply_day()
-        league = row.league
-        start = tier_start.get(row.tier, lowest)
-        for team in (row.home_id, row.away_id):
-            att.setdefault(team, start)
-            dfn.setdefault(team, start)
+    seasons = ordered["season"].tolist() if summer_pull else [None] * n
+    rows = zip(ordered["league"].tolist(), ordered["tier"].tolist(), seasons, ordered["home_id"].tolist(),
+               ordered["away_id"].tolist(), hv.tolist(), av.tolist(), strict=True)
+    for i, (league, tier, season, home, away, home_count, away_count) in enumerate(rows):
+        if new_day[i]:
+            for (kind, key), step in pending.items():
+                ratings[kind][key] += step
+            pending.clear()
+        start = tier_start.get(tier, lowest)
+        for team in (home, away):
+            if team not in att:
+                att[team] = dfn[team] = start
+            elif summer_pull and last_season[team] != season:
+                att[team] += summer_pull * (start - att[team])
+                dfn[team] += summer_pull * (start - dfn[team])
+            last_season[team] = season
         m = mu.setdefault(league, float(np.log(start_level)))
         h = home_adv.setdefault(league, home_start)
-        a_h, d_h, a_a, d_a = att[row.home_id], dfn[row.home_id], att[row.away_id], dfn[row.away_id]
-        exp_h, exp_a = np.exp(m + h + a_h - d_a), np.exp(m + a_a - d_h)
-        out[f"home_{prefix}att"][i], out[f"home_{prefix}def"][i] = a_h, d_h
-        out[f"away_{prefix}att"][i], out[f"away_{prefix}def"][i] = a_a, d_a
-        out["exp_home"][i], out["exp_away"][i] = exp_h, exp_a
-        if row.status == "finished" and np.isfinite(hv[i]) and np.isfinite(av[i]):
-            # Error relative to expectation, scaled so big counts (shots) and small (goals) move alike.
-            floor = cfg("features.rating_min_expected")
-            err_h, err_a = (hv[i] - exp_h) / max(exp_h, floor), (av[i] - exp_a) / max(exp_a, floor)
-            pending["att", row.home_id] += k * err_h
-            pending["def", row.away_id] -= k * err_h
-            pending["att", row.away_id] += k * err_a
-            pending["def", row.home_id] -= k * err_a
+        a_h, d_h, a_a, d_a = att[home], dfn[home], att[away], dfn[away]
+        exp_h, exp_a = math.exp(m + h + a_h - d_a), math.exp(m + a_a - d_h)
+        for column, value in zip(columns, (a_h, d_h, a_a, d_a, exp_h, exp_a), strict=True):
+            column[i] = value
+        if counted[i]:
+            err_h, err_a = (home_count - exp_h) / max(exp_h, floor), (away_count - exp_a) / max(exp_a, floor)
+            pending["att", home] += k * err_h
+            pending["def", away] -= k * err_h
+            pending["att", away] += k * err_a
+            pending["def", home] -= k * err_a
             pending["mu", league] += k_mu * (err_h + err_a) / 2
             pending["home", league] += k_mu * (err_h - err_a) / 2
     frame = pd.DataFrame({"match_id": ordered["match_id"].to_numpy(), **out})
-    label = "xg" if prefix == "" else "sot"
+    label = label or ("xg" if prefix == "" else "sot")
     return frame.rename(columns={"exp_home": f"rating_{label}_home", "exp_away": f"rating_{label}_away"})
+
+
+def _created_ratings(matches: pd.DataFrame) -> pd.DataFrame:
+    """The ratings on chances created (features.created_ratings: one set per speed), and for each how far apart the two
+    sides' expected chances are (log scale, home - away)."""
+    out = matches[["match_id"]]
+    for name, settings in cfg("features.created_ratings").items():
+        part = _strength_ratings(matches, *CREATED_COLUMNS, prefix=f"{name}_", label=name,
+                                 start_level=cfg("features.rating_start_goals"), k=settings["k"],
+                                 summer_pull=settings["summer_pull"])
+        part[f"rating_{name}_gap"] = np.log(part[f"rating_{name}_home"]) - np.log(part[f"rating_{name}_away"])
+        out = out.merge(part, on="match_id")
+    return out
 
 
 def _head_to_head(matches: pd.DataFrame) -> pd.DataFrame:
@@ -393,9 +422,12 @@ def build_features(matches: pd.DataFrame, lineups: pd.DataFrame | None = None,
     `lineups`/`goal_events` come from backend.models.data.load_lineups; without them the player
     features are all missing. `news_players` (load_news_players) are the players the news reports
     out / doubtful / back: they feed news_out_n / news_out_impact and take reported-out players out of
-    the expected XI of upcoming matches.
+    the expected XI of upcoming matches. `matches` normally comes from backend.models.chances.load_rated_matches; the
+    chances created are worked out from its own shots on target and goals when they aren't there.
     """
     assert_odds_free(matches.columns)
+    if not set(CREATED_COLUMNS) <= set(matches.columns):
+        matches = add_created(matches)
     long = _team_long(matches)
     by_team = long.groupby("team", sort=False)
 
@@ -423,11 +455,12 @@ def build_features(matches: pd.DataFrame, lineups: pd.DataFrame | None = None,
     away = away.rename(columns={c: f"away_{c}" for c in away.columns if c != "match_id"})
 
     elo = pre_match_ratings(matches).rename(columns={"elo_home": "home_elo", "elo_away": "away_elo"})
-    out = matches[["match_id", "date", "season", "league", "tier", "status", "home_goals", "away_goals"]] \
+    out = matches[["match_id", "date", "season", "league", "tier", "status", "home_goals", "away_goals", *CREATED_COLUMNS]] \
         .merge(home, on="match_id").merge(away, on="match_id").merge(elo, on="match_id")
     goals = _strength_ratings(matches, "home_goals", "away_goals", prefix="")
     sot = _strength_ratings(matches, "home_shots_target", "away_shots_target", prefix="sot_")
-    out = out.merge(goals, on="match_id").merge(sot, on="match_id").merge(_head_to_head(matches), on="match_id")
+    out = out.merge(goals, on="match_id").merge(sot, on="match_id").merge(_created_ratings(matches), on="match_id") \
+        .merge(_head_to_head(matches), on="match_id")
     if lineups is not None and not lineups.empty:
         news_since = news["published_at"].min() if news is not None and not news.empty else None
         players = player_features(matches, lineups, goal_events if goal_events is not None else pd.DataFrame(
