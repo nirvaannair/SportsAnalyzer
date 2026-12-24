@@ -118,7 +118,7 @@ const Td = ({ children, left = false, dim = false }: { children: ReactNode; left
   <td className={`whitespace-nowrap px-4 py-2 tabular ${left ? 'text-left' : 'text-right'} ${dim ? 'text-zinc-500' : 'text-zinc-200'}`}>{children}</td>
 )
 
-/** One group of bets: how many, profit, the ROI range, what the model claimed, hit rate against what it said. */
+/** One group of bets: how many, profit, the ROI range, what they were worth at the closing price, what the model claimed, hit rate against what it said. */
 function BetRow({ label, b, roiScale, money = false }: { label: ReactNode; b: PerfBets; roiScale: number; money?: boolean }) {
   return (
     <tr className={b.enough === false ? 'opacity-60' : ''}>
@@ -126,13 +126,15 @@ function BetRow({ label, b, roiScale, money = false }: { label: ReactNode; b: Pe
       <Td>{count(b.n)}</Td>
       <Td>{b.profit == null ? '—' : money ? `${b.profit < 0 ? MINUS : b.profit > 0 ? '+' : ''}₹${Math.abs(b.profit).toFixed(2)}` : signed(b.profit, 2, ' u')}</Td>
       <Td><Range iv={b.roi} scale={roiScale} format={(v) => spct(v, 0)} /></Td>
+      <Td><Range iv={b.at_close} scale={WORTH_SCALE} format={(v) => spct(v)} /></Td>
       <Td>{spct(b.claimed_roi)}</Td>
       <Td>{pct(b.hit_rate)} <span className="text-zinc-500">vs {pct(b.said)}</span></Td>
     </tr>
   )
 }
 
-const BET_HEAD = ['', 'Settled', 'Profit', 'Return per unit staked (range)', 'Model claimed', 'Won vs model said']
+const BET_HEAD = ['', 'Settled', 'Profit', 'Return per unit (range)', 'Worth at the close (range)', 'Model claimed', 'Won vs model said']
+const WORTH_SCALE = 0.3
 
 // One line under a table whose ranges were widened for the number of groups checked together (performance.family_z).
 function LuckNote({ f }: { f?: PerfFamily }) {
@@ -165,7 +167,11 @@ function Headline({ r }: { r: PerformanceReport }) {
     const word = roi.state === 'better' ? 'made money, clear of luck' : roi.state === 'worse' ? 'lost money, clear of luck' : "can't yet be told from break-even"
     lines.push(<>Its {count(roi.n)} pretend value bets returned <b>{spct(roi.roi)}</b> per unit (range {spct(roi.low, 0)} to {spct(roi.high, 0)}): {word}. The model claimed {spct(roi.claimed)}{roi.needed ? <>; telling a {pct(r.detect?.roi, 0)} return from zero takes about {count(roi.needed)} such bets</> : null}.</>)
   }
-  if (v.clv && v.clv.n) lines.push(<>Against the closing price, its value bets got <b>{spct(v.clv.mean)}</b> on average and beat the close {pct(v.clv.beat_close, 0)} of the time{v.clv.state === 'worse' ? ', clearly worse: the prices taken were usually beaten later' : v.clv.state === 'better' ? ', clearly better: a good early sign' : ''}.</>)
+  const worth = v.at_close
+  if (worth?.n) {
+    const word = worth.state === 'better' ? 'good bets in the long run' : worth.state === 'worse' ? 'losing bets in the long run, whatever their results so far' : "can't yet be told from break-even"
+    lines.push(<>Judged by the bookmakers&apos; last price before kick-off, those bets were <b>worth {spct(worth.mean)}</b> per unit (range {spct(worth.low)} to {spct(worth.high)}): {word}.{worth.needed ? <> This measure needs only about {count(worth.needed)} bets to show a {pct(r.detect?.roi, 0)} return.</> : null}</>)
+  }
   return (
     <Card className="mb-6">
       <CardHeader title="Bottom line" aside={<span>{count(r.settled_matches)} settled matches · {r.first_match} to {r.last_match}</span>} />
@@ -197,7 +203,7 @@ export default function Performance() {
   const roiScale = 1
   const s1 = stateWord(v?.vs_market_1x2?.state ?? null, 'ahead of bookmakers', 'behind bookmakers')
   const sRoi = stateWord(v?.value_roi?.state ?? null, 'profitable', 'losing')
-  const sClv = stateWord(v?.clv?.state ?? null, 'beats the close', 'beaten by the close')
+  const sWorth = stateWord(v?.at_close?.state ?? null, 'good bets', 'losing bets')
   const backWorse = Object.values(v?.vs_backtest ?? {}).includes('worse')
 
   return (
@@ -207,6 +213,7 @@ export default function Performance() {
         { title: 'Log loss', body: 'How surprised the model was by what happened: lower is better. It rewards giving the right result a high chance and punishes being confidently wrong. Gaps of a few thousandths matter.' },
         { title: 'Against the bookmakers', body: "Each match is scored twice: with the model's chances and with the bookmakers' closing prices, their margin removed. A positive gap means the model was closer to what happened. Beating the closing price over many matches is the clearest sign of an edge; the prices are only used here to score, never as model inputs." },
         { title: 'The ranges', body: 'Each bar is the likely range of the true figure (about 95%). Green: all of it above zero. Red: all below. Grey: it crosses zero, so the result could be luck. Small samples give wide ranges; they narrow as matches settle. Where a table checks many rows at once (leagues, bands, models), each range is widened for how many there are, so one lucky row out of many is not shown as a clear result.' },
+        { title: 'Worth at the closing price', body: "What a bet should return in the long run, judged by the bookmakers' last price before kick-off with their margin removed: the bet's price × that chance − 1. That last price is the best estimate of the real chance there is, so this shows whether bets can make money after a few dozen of them; wins and losses need thousands. A slip multiplies its matches. Only bets whose matches had a closing price count." },
         { title: 'Model claimed vs got', body: 'For every bet the model claims a return (its chance × the price − 1). If bets it claims +15% on return about 0%, its chances are too bold where it disagrees with the market.' },
         { title: 'Pretend bets', body: 'The forward test places one-unit pretend bets on every upcoming match: "value" when the model sees an edge of at least the forward-test threshold, "favourite" on its most likely result. They need no money and cover every match, so they settle far faster than real slips.' },
       ]} />
@@ -219,8 +226,8 @@ export default function Performance() {
               hint={<span className="flex flex-wrap items-center gap-1.5"><VerdictBadge verdict={backWorse ? 'bad' : 'good'} label={backWorse ? 'below promise' : 'as promised'} />run #{r.backtest_run}</span>} />
         <Stat label="Value bets, return per unit" value={spct(v?.value_roi?.roi)}
               hint={<span className="flex flex-wrap items-center gap-1.5"><VerdictBadge {...sRoi} />{count(v?.value_roi?.n)} bets · model claimed {spct(v?.value_roi?.claimed)}</span>} />
-        <Stat label="Closing-line value" value={spct(v?.clv?.mean)}
-              hint={<span className="flex flex-wrap items-center gap-1.5"><VerdictBadge {...sClv} />beat the close {pct(v?.clv?.beat_close, 0)} of {count(v?.clv?.n)}</span>} />
+        <Stat label="Value bets, worth at the closing price" value={spct(v?.at_close?.mean)}
+              hint={<span className="flex flex-wrap items-center gap-1.5"><VerdictBadge {...sWorth} />{count(v?.at_close?.n)} bets · {pct(v?.at_close?.beat_close, 0)} had a better price than the close</span>} />
       </Stats>
 
       <Card className="mb-6">
@@ -326,19 +333,15 @@ export default function Performance() {
         </Card>
       )}
 
-      <div className="mb-6 grid gap-6">
+      <div className="mb-6 grid gap-6 *:min-w-0">
         <Card>
           <CardHeader title="Your strategies' slips" aside={<span>paper and real money</span>} />
           {(['real', 'paper'] as const).map((kind) => {
             const group = r.slips?.[kind]
-            const clv = r.legs_clv?.[kind]
             if (!group) return null
             return (
               <div key={kind} className="border-b border-zinc-800 last:border-b-0">
-                <div className="flex items-center justify-between px-5 pb-1 pt-3 text-xs">
-                  <span className="font-medium text-zinc-300">{kind === 'real' ? 'Real money (₹)' : 'Paper (₹, pretend)'}</span>
-                  {clv && clv.n > 0 && <span className="text-zinc-500">legs vs closing price: <Range iv={clv} scale={0.1} format={(n) => spct(n)} /></span>}
-                </div>
+                <div className="px-5 pb-1 pt-3 text-xs font-medium text-zinc-300">{kind === 'real' ? 'Real money (₹)' : 'Paper (₹, pretend)'}</div>
                 <Table head={BET_HEAD}>
                   <BetRow label={<b className="font-medium">All</b>} b={group.all} roiScale={roiScale} money />
                   {group.strategies.rows.map((b) => <BetRow key={b.key} label={b.key} b={b} roiScale={roiScale} money />)}
@@ -348,6 +351,7 @@ export default function Performance() {
           })}
           <p className="px-5 py-3 text-xs text-zinc-500">
             &ldquo;Model claimed&rdquo; is the model&apos;s own chance for the whole slip × its total odds − 1. A negative figure means the slip was placed even though the model expected it to lose on average.
+            &ldquo;Worth at the close&rdquo;: what a slip should return in the long run, judged by the last prices before kick-off. It counts slips whose every match had one ({count(r.slips?.real?.all.at_close?.n ?? 0)} real, {count(r.slips?.paper?.all.at_close?.n ?? 0)} different paper ones); each match costs the slip a bit more.
             <LuckNote f={r.slips?.real?.strategies.family ?? r.slips?.paper?.strategies.family} />
           </p>
         </Card>

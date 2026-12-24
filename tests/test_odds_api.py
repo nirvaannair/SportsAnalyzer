@@ -2,6 +2,7 @@
 
 from datetime import UTC, date, datetime, timedelta
 
+import numpy as np
 import pytest
 from sqlalchemy import select
 
@@ -17,6 +18,7 @@ from backend.database.models import (
     Season,
     Team,
 )
+from backend.evaluation.metrics import remove_margin
 from backend.evaluation.reference_prices import closing_values, clv, fair_chances, reference
 
 
@@ -118,9 +120,15 @@ def test_quota_and_key_errors() -> None:
 # --------------------------------------------------------------------------- CLV maths
 
 def test_fair_chances_and_clv() -> None:
-    fair = fair_chances({"home": 2.0, "draw": 4.0, "away": 4.0}, "1x2")
-    assert fair == pytest.approx({"home": 0.5, "draw": 0.25, "away": 0.25})
-    assert fair_chances({"over": 1.9}, "ou25") is None
+    fair = fair_chances({7: ("1x2", {"home": 2.0, "draw": 4.0, "away": 4.0}), 8: ("ou25", {"over": 1.9}),
+                         9: ("ou25", {"over": 1.9, "under": 1.9}), 10: ("corners", {"over": 1.9})})
+    assert set(fair) == {7, 9}  # an incomplete market has no fair chance, and neither has one we don't bet
+    assert fair[7] == pytest.approx({"home": 0.5, "draw": 0.25, "away": 0.25})
+    assert fair[9] == pytest.approx({"over": 0.5, "under": 0.5})
+    # The margin goes the way the models are compared with the bookmakers (evaluation.margin_method).
+    prices = {"home": 1.5, "draw": 4.2, "away": 7.0}
+    assert list(fair_chances({1: ("1x2", prices)})[1].values()) == pytest.approx(
+        remove_margin(np.array([list(prices.values())]))[0])
     assert clv(2.2, 2.0) == pytest.approx(0.1) and clv(None, 2.0) is None
 
 

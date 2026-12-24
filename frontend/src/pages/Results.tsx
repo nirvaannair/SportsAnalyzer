@@ -78,11 +78,12 @@ function ClosingLine({ clv }: { clv: ClvTotals }) {
         <Stat label="Average CLV" value={clv.mean == null ? '—' : `${clv.mean >= 0 ? '+' : ''}${pct(clv.mean)}`}
           hint="price taken ÷ closing price − 1: above 0 = we beat the market's final price" />
         <Stat label="Beat the close" value={pct(clv.beat_close, 0)} hint="share of legs priced better than the close" />
-        <Stat label="Value at the close" value={clv.mean_fair == null ? '—' : `${clv.mean_fair >= 0 ? '+' : ''}${pct(clv.mean_fair)}`}
+        <Stat label="Worth at the closing price" value={clv.mean_fair == null ? '—' : `${clv.mean_fair >= 0 ? '+' : ''}${pct(clv.mean_fair)}`}
           hint="price × the closing chance with the bookmaker's margin removed − 1: the expected return if the closing line is right" />
       </Stats>
       <p className="px-5 py-3 text-xs text-zinc-500">
-        Win/loss records need thousands of bets to tell skill from luck; beating the closing line shows it much sooner.
+        Win/loss records need thousands of bets to tell skill from luck; the closing price shows it much sooner.
+        The Performance report gives what the bets were worth there with its range, per strategy, price, market and league.
         Consistently negative CLV means the picks are taking worse prices than the market settles on: no edge yet.
       </p>
     </Card>

@@ -597,7 +597,7 @@ export type PerfBets = {
   n: number; staked?: number; profit?: number; roi?: PerfInterval; claimed_roi?: number | null; won?: number
   hit_rate?: number; hit_low?: number | null; hit_high?: number | null; said?: number | null; hit_z?: number | null
   mean_price?: number | null; needed?: number | null; key?: string; enough?: boolean
-  clv?: PerfInterval & { beat_close: number | null }
+  at_close?: PerfInterval  // what the bets were worth at the closing price, its margin removed (those that have one)
 }
 export type PerfMarket = {
   logloss: number | null; low: number | null; high: number | null; n: number; backtest: number | null
@@ -618,7 +618,6 @@ export type PerformanceReport = {
   leagues?: { league: string; matches: number; logloss: number | null; vs_market: PerfInterval; enough: boolean }[]
   leagues_family?: PerfFamily
   slips?: Partial<Record<'real' | 'paper', { all: PerfBets; strategies: PerfSplit }>>
-  legs_clv?: Partial<Record<'real' | 'paper', PerfInterval & { beat_close: number | null; legs: number }>>
   agreement?: PerfSplit  // picks every model agreed on ("agreed") against picks one of them disputed ("disputed")
   verdict?: {
     matches: number
@@ -626,7 +625,7 @@ export type PerformanceReport = {
     vs_market_ou25?: { state: PerfState; gap: number | null; needed: number | null; n: number | null }
     vs_backtest: Record<string, 'worse' | 'better' | 'in_line' | null>
     value_roi?: { state: PerfState; roi: number | null; low: number | null; high: number | null; claimed: number | null; n: number; needed: number | null }
-    clv?: { state: PerfState; mean: number | null; n: number | null; beat_close: number | null }
+    at_close?: { state: PerfState; mean: number | null; low: number | null; high: number | null; n: number; needed: number | null; beat_close: number | null }
     calibration: { error: number | null; clear_bins: number | null; bins: number }
   }
 }
