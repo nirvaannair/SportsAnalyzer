@@ -1,10 +1,14 @@
 """Chances created, the team ratings on them, and the regression model that learns from them (2026-12-24)."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
 import pytest
+from fastapi import HTTPException
 from scipy.stats import poisson
 
+from backend.api import routes_live
 from backend.models import chances, ml, regression, tuning
 from backend.models.data import CREATED_COLUMNS, OddsLeakError
 from backend.models.dixon_coles import DixonColesModel
@@ -192,6 +196,14 @@ def test_the_regression_explains_what_it_says(few_rows) -> None:
         assert np.atleast_1d(pushes.sum(axis=-1)) == pytest.approx(said, abs=1e-5)
     assert describe("home_cre_slow_att") == {"side": "home", "base": "cre_slow_att", "kind": "Team strength",
                                              "label": "attack rating, chances created, long run"}
+
+
+def test_inputs_older_than_the_model_say_so_instead_of_failing(monkeypatch) -> None:
+    """Seen on 2026-12-25: the first run with the new ratings, explained from inputs saved before they existed."""
+    model = SimpleNamespace(features=["elo_diff", "rating_cre_home"])
+    monkeypatch.setattr(routes_live, "_explainer", lambda: {"family": "reg", "model": model, "groups": {}, "choice": {}})
+    with pytest.raises(HTTPException, match="older than the trained model"):
+        routes_live.explain_row(pd.DataFrame({"match_id": [1], "elo_diff": [120.0]}))
 
 
 def test_a_model_without_league_copies_has_one_set_of_predictions(few_rows) -> None:

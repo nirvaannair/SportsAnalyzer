@@ -452,6 +452,9 @@ def explain_row(row: pd.DataFrame) -> dict[str, Any]:
     cache = _explainer()
     if cache is None:
         raise HTTPException(409, "No trained model yet (train one on the Training page).")
+    if any(feature not in row.columns for feature in cache["model"].features):
+        raise HTTPException(409, "The saved inputs of the upcoming matches are older than the trained model. "
+                                 "The next prediction refresh renews them.")
     rows = apply_feature_groups(row, cache["groups"])  # exactly what the live model saw
     variant, features, contrib = cache["model"].contributions(rows, cache["choice"])
     out = []
