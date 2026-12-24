@@ -33,6 +33,11 @@ matches, chosen by the same value rule as the forward test at football-data.co.u
 it is confirmed live: the map fitted on the back-test picks must beat the model's own chance on the later live picks
 by picks.min_logloss_gain (`judge`). Every chance it sees is the model's own, before the pattern corrector and the
 forward-test temperature (ML 12), so the three layers never stack on a betting decision.
+
+Known limit (measured 2026-12-24, README): the map is about right on value picks as a whole, not on those that pass the
+value rule after it (1X2: said 33.0%, won 28.5%). Fitting on the passing picks doesn't fix that: the rule then takes new
+ones that are over-claimed again, because the chance never sees the price. Repeated until it settles, the map fails
+`judge` on the live picks, which would switch the correction off.
 """
 
 from __future__ import annotations

@@ -251,6 +251,11 @@ input would have to use only fixtures published by the match date.
    on a bet. It is applied **per selection**, so after correction home/draw/away no longer add up to 100%. That
    is expected.
 
+   **What it can't do** (tested 2026-12-24, README): be right on the picks that pass the value rule. It is about right on
+   value picks as a whole, but the rule then keeps those with the highest prices, where the model is wrong most often.
+   In held-out seasons they were said to win 33.0% and won 28.5% in 1X2, 44.7% and 37.2% in over/under. Fitting on
+   those picks only moves the problem to the next ones, because the chance may never see the price.
+
 ### 4.4 Value, and what a claimed edge is really worth
 `value = corrected chance × Stake price − 1`. A strategy bets when value ≥ its `min_edge`.
 
@@ -339,7 +344,8 @@ Prices are used here only to score and to pay out, never as model inputs. Settin
      are **at or under** the maximum with the **highest chance of winning** by the model. If no slip of that many
      matches stays under it, nothing is bet. Total odds 0 = no limit: the likeliest pick of each match. **Value on every
      leg** (owner, 2026-12-19): only picks whose corrected chance x price - 1 is at least
-     `strategies.simple.min_leg_value` (0 = fair value) can go on a slip; the best chance decides among them. Before
+     `strategies.simple.min_leg_value` (0 = fair value by that chance; in past seasons such legs still lost 8-13%, see
+     4.3) can go on a slip; the best chance decides among them. Before
      that there was no value rule, and by the app's own corrected chances each slip was expected to lose 25-37% of its
      stake. Each slip uses matches not already on an open slip.
    - Stake size: flat, Kelly or compounding from the strategy's pot (`reinvest_pct` of each win goes back in).

@@ -2117,6 +2117,8 @@ target_odds_max = 1000
 # Value on every leg (owner, 2026-12-19): a pick may go on a slip only when its corrected chance x price - 1 is at
 # least this (0 = fair value or better); the best chance still decides among those picks. -1 switches the rule off
 # (until 2026-12-19 there was none, and by the corrected chances each slip was expected to lose 25-37% of its stake).
+# A filter, not a promise: in held-out seasons the picks that pass still lost 8% (1X2) and 13% (over/under) a leg, and
+# a higher floor did no better (measured 2026-12-24, README).
 min_leg_value = 0.0
 min_legs = 2
 max_legs = 12                   # 10x odds from 1.3 picks needs about 9 matches

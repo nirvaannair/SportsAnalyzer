@@ -156,6 +156,49 @@ Read this first in a new chat. Newest changes come first under the status table,
 | **Stop everything** button (owner, 2026-12-11) at the bottom of the dashboard's sidebar: after a confirmation it stops the API, dashboard, automation, training, the Stake helper's work, the log window, the database and Docker Desktop. Start again with the desktop shortcut | ✅ (see "Stop everything" below) | `backend/api/routes_system.py`, `backend/core/shutdown.py`, `stop.ps1 -Everything`, `StopButton.tsx`, `[stop_button]` |
 | **Inputs known days before kick-off** (2026-12-09, model review §3.2/§8): three new input groups from the API-Football Pro data, **squad strength** (the match-day squad rated on last season's player stats), **squad changes** (signed / gone since last season) and **last season's quality** (final table, xG, promoted / relegated). Off by default; auto-selection decides | ✅ built (see "Pre-kickoff inputs" below) | `backend/models/prekickoff.py`, `[features] squad` / `team_quality`, `tests/test_prekickoff.py` |
 
+### Can the pick correction be made honest on the picks that pass? Tested: no (2026-12-24, night)
+
+Strategies bet only picks whose corrected chance x price - 1 is at least 0. In past seasons those picks won less often
+than the corrected chance says, so "0%+ value on every leg" was on average a losing leg. Several fixes were tested.
+**None works, so no code and no betting rule changed.** This section is here so nobody tries the same again.
+
+**How:** the stored back-test (`ml_ensemble`, 32,314 matches, football-data.co.uk's prices, odds 1.2-6.0). Each season
+from 2019/20 on was scored by a correction fitted on earlier seasons only. Fixes were compared on 2019-2022, then
+confirmed on 2023-2026. ± is the 95% range. Both-teams-score has no back-test prices, so it wasn't measured.
+
+| Picks that pass | 1X2: said / won | Return a leg | Over/under: said / won | Return a leg |
+|---|---|---|---|---|
+| Today's correction | 33.0% / 28.5% (3,210) | -7.6% ±5.2 | 44.7% / 37.2% (1,469) | -12.6% ±5.9 |
+| Plus an offset fitted on the passing picks | 34.1% / 28.2% (616) | -12.2% ±11.8 | 43.1% / 35.0% (460) | -13.9% ±11.0 |
+| The same, repeated until it settles | only 11 picks left | | 41.2% / 32.0% (244) | -19.6% ±15.2 |
+
+- At the real limit (odds up to 3.0) today's correction said 49.1% and 43.5% won in 1X2, 47.2% and 40.0% in over/under.
+  (The 1X2 figures of the section below, 46.6% and 37.2%, came from a slice that wasn't written down.)
+- **All 16 season-and-market groups** since 2019/20 lost money and won less often than said.
+- **A margin on `min_leg_value`** learned from earlier seasons: none ever qualified in over/under. In 1X2 one did for
+  2020-2022 only, and its picks then lost 14-20% a leg. Picks claiming 5%+ value did no better than those claiming 0%+.
+- **A cap on claimed value** (0-6% only) still lost 4-10% a leg. **Our other models as a second opinion** (Dixon-Coles,
+  Elo, XGBoost, neural net) changed the log loss by 0.0000.
+
+**Why no correction can do it:** the chance never sees the price (the odds-free rule), and the value rule then takes
+the matches where the price is highest for that chance. Lowering every chance only moves the line: whatever still passes
+is again 5-16 points over-claimed, until almost nothing passes. On the passing picks the bookmakers' margin-free chance
+was about right (1X2 28.9% for 28.5% won, over/under 39.3% for 37.2%), and next to it our own chance added nothing.
+Passing needs a chance above break-even (30.7% and 42.4%). So an honest chance would let almost nothing pass.
+(Bookmakers' chances were used for scoring only.)
+
+**Live picks agree** (since 27 November): those that pass said 32.9% and 23.8% won (508 picks of all models, 157
+matches). The offset scored better on those (log loss 0.014 ±0.014 lower) but 0.004 ±0.008 worse over all live picks.
+The settled map was 0.107 worse than the raw chance: the app's own check (`judge`) would have switched the correction
+off, and strategies would have bet on raw chances. **Don't fit `picks.fit_all` on passing picks only.**
+
+**What it means for betting:**
+- Value by the corrected chance is a filter, not a promise of profit. Expect passing legs to lose on average.
+- Real slips are rare anyway: with the Compounder's settings (3 matches, legs to 3.0, total odds to 4.5) the rule would
+  have allowed about 16 slips in 7½ seasons at these prices, both-teams-score left out. With the offset: none.
+- The way forward is better models. Measure this again when a retrain clearly improves the back-test. Whether real slips
+  should pause until passing picks break even in past seasons is the owner's decision.
+
 ### No bets on 24 December: why, and what was fixed (2026-12-24, evening)
 
 Owner: "No bets have been made the entire day through the application", then "make other improvements to the project if
@@ -204,7 +247,8 @@ matches) the picks this rule removes did no worse than the ones it keeps (1X2 up
 results from here on aren't directly comparable with earlier ones. Set it to 0.10 to undo.
 
 **What the data says about the pick correction:** on picks that pass the value rule the corrected chance is still too
-high (1X2: said 46.6%, won 37.2%; over/under: 47.4% and 40.0%). Live legs beat the closing price 30% of the time, -1.5%
+high (1X2: said 46.6%, won 37.2%; over/under: 47.4% and 40.0%; re-measured with ranges in the section above, and no
+correction fixes it). Live legs beat the closing price 30% of the time, -1.5%
 on average. So quiet days are saving money, and more bets need better chances, not looser rules.
 
 **Tests in half a minute:** `scripts/run_tests.py` runs the suite in parts at the same time (1,534 tests in about 32 s).
@@ -492,7 +536,7 @@ value after the pick correction, and none of them passes the other rules (models
 strategy makes a slip**. Without the rule the same strategies would have bet slips worth −17% to −41% by those
 chances. The pick correction lowers every chance by 5–9 points on average (1X2 6.8, O/U 9.2, BTTS 5.0): it is fitted
 on value picks, the very picks this rule selects, and it agrees with the edge reality check (no edge band made money in
-the back-test). Checked on 2026-12-24: it still isn't strict enough on them (they won 7–9 points less often than it says). Slips will start again by themselves when the models
+the back-test). Checked on 2026-12-24: it still isn't strict enough on them (they won 4–8 points less often than it says, and no correction can fix that: see "Can the pick correction be made honest on the picks that pass?"). Slips will start again by themselves when the models
 improve (the weekly retrain, new input groups) or a price is generous enough.
 
 Watch: the live likeliest-pick legs settled so far won more often than the corrected chance in 1X2 (55% vs 47%) and
@@ -2170,7 +2214,9 @@ at epoch 2; `nn_auto` is worse than `nn`; the stored `xgb` backtest is 203 rows 
    picks beat the market. Watch the credits on the Data sources page (500 a month on the free plan).
 0. **Must every model agree?** Once a few hundred paper picks that a model disputed have settled, read that card on the
    Performance report. Changing the rule for real slips is the owner's decision.
-0. **Pick correction:** fit it on the picks that pass every rule (it is still 7–9 points too generous on those).
+0. **Pick correction on the picks that pass: tested on 2026-12-24, no fix works** (see
+   "Can the pick correction be made honest on the picks that pass?"). It needs better models, not another correction.
+   Measure it again when a retrain clearly improves the back-test.
 1. Nothing to do by hand: the weekly retrain re-tests players, injuries, team stats, European games and (new)
    player ratings and coach as their data grows (lineups now 27k matches). **Once the API-Football back-fill is done (about a day), start a
    training run with auto-selection** so the new groups and the full xG history are tested straight away. This now
