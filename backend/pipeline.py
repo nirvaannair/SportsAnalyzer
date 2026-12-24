@@ -65,8 +65,9 @@ async def _store(session: AsyncSession, model: str, kind: str, preds: pd.DataFra
         for row in preds.to_dict("records")
     ]
     # Model review ML 14: a stored back-test once held 203 fewer rows than its own metrics were computed on, with no
-    # error. The rows are counted back after every store; on a shortfall they are written once more, and a second
-    # shortfall fails the store (the transaction rolls back, so the previous run stays).
+    # error. The cause was found on 2026-12-25 and is gone (backend/core/eventloop.py). As a check the rows are still
+    # counted back after every store; on a shortfall they are written once more, and a second shortfall fails the store
+    # (the transaction rolls back, so the previous run stays).
     expected = max(len(records), int(metrics.get("n") or 0))
     for attempt in (1, 2):
         batch = int(cfg("training.store_batch"))

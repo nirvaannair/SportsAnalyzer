@@ -27,6 +27,7 @@ from typing import Any
 import pandas as pd
 from sqlalchemy import select, update
 
+from backend.core import eventloop
 from backend.core.config import PROJECT_ROOT
 from backend.core.settings import cfg, data_file
 from backend.database.models import TrainingRun
@@ -686,14 +687,12 @@ def execute(run_id: int) -> None:
     if not claimed:
         log.warning("training run #%s is no longer queued; not starting it", run_id)
         return
-    if sys.platform == "win32":
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     try:
         first = int((run.args or {}).get("first_test_season") or default_first_test_season())
         groups = dict((run.args or {}).get("feature_groups") or {})
         auto = bool((run.args or {}).get("auto_select"))
         tune = bool((run.args or {}).get("tune"))
-        results = asyncio.run(_run_async(run_id, list(run.models), first, groups, auto, tune))
+        results = eventloop.run(_run_async(run_id, list(run.models), first, groups, auto, tune))
         _set(run_id, status="finished", finished_at=datetime.now(UTC), results=results,
              message="Trained, backtested and predicting upcoming matches")
         log.info("training run #%s finished", run_id)

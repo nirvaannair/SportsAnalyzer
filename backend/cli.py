@@ -13,13 +13,13 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import sys
 from datetime import date
 
 from dotenv import load_dotenv
 from sqlalchemy import func, select
 
+from backend.core import eventloop
 from backend.core.config import ENV_FILE
 from backend.core.leagues import LEAGUES, LEAGUES_BY_CODE
 from backend.database.engine import AsyncSessionFactory, dispose_database_engine
@@ -179,9 +179,7 @@ def main() -> None:
         finally:
             await dispose_database_engine()
 
-    if sys.platform == "win32":
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    asyncio.run(run())
+    eventloop.run(run())
 
 
 if __name__ == "__main__":
