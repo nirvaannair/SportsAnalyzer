@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import {
-  Activity, Bot, Brain, Bug, CalendarDays, FlaskConical, Database, Gauge, GitMerge, GraduationCap, LayoutDashboard,
+  Activity, BellRing, Bot, Brain, Bug, CalendarDays, FlaskConical, Database, Gauge, GitMerge, GraduationCap, LayoutDashboard,
   Link2, Newspaper, Power, Receipt, ReceiptText, ScanSearch, ScrollText, Settings, Sparkles, Target, Users, Wallet,
 } from 'lucide-react'
 import type { ComponentType } from 'react'
@@ -11,6 +11,7 @@ import StopButton from './components/StopButton'
 import { StatusDot } from './components/ui'
 import { api } from './lib/api'
 import ApiFootballData from './pages/ApiFootballData'
+import Approvals from './pages/Approvals'
 import Autopilot from './pages/Autopilot'
 import BetSlips from './pages/BetSlips'
 import DataSources from './pages/DataSources'
@@ -46,6 +47,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
     section: 'Betting',
     items: [
       { to: '/', label: 'Overview', icon: LayoutDashboard },
+      { to: '/approvals', label: 'Approvals', icon: BellRing },
       { to: '/live', label: 'Live analysis', icon: Activity },
       { to: '/slips', label: 'Bet slips', icon: ReceiptText },
       { to: '/flows', label: 'Flows', icon: Link2 },
@@ -84,8 +86,12 @@ const NAV: { section: string; items: NavItem[] }[] = [
 function Sidebar() {
   const health = useQuery({ queryKey: ['health'], queryFn: api.health })
   const summary = useQuery({ queryKey: ['summary'], queryFn: api.summary })
-  const reviewCount = summary.data?.identity_review ?? 0
   const stake = useQuery({ queryKey: ['stake', 'status'], queryFn: api.stakeStatus, refetchInterval: refresh('medium') })
+  // Pages with something for you to answer show how many beside their name
+  const waiting: Record<string, { count: number; what: string }> = {
+    '/approvals': { count: stake.data?.orders_by_status.pending_approval ?? 0, what: 'waiting for your approval' },
+    '/identity': { count: summary.data?.identity_review ?? 0, what: 'to review' },
+  }
   const dbTone = health.isError ? 'bad' : health.data?.database.ok ? 'ok' : health.isLoading ? 'off' : 'bad'
   const dbLabel = health.isError
     ? 'API offline'
@@ -124,8 +130,11 @@ function Sidebar() {
                   >
                     <Icon className="size-4 shrink-0" />
                     <span className="flex-1">{label}</span>
-                    {to === '/identity' && reviewCount > 0 && (
-                      <span className="tabular rounded-md bg-amber-400/10 px-1.5 text-[11px] font-medium text-amber-300">{reviewCount}</span>
+                    {(waiting[to]?.count ?? 0) > 0 && (
+                      <span title={`${waiting[to].count} ${waiting[to].what}`}
+                            className="tabular rounded-md bg-amber-400/10 px-1.5 text-[11px] font-medium text-amber-300">
+                        {waiting[to].count}<span className="sr-only"> {waiting[to].what}</span>
+                      </span>
                     )}
                   </NavLink>
                 </li>
@@ -170,6 +179,7 @@ export default function App() {
           <ErrorBoundary key={pathname} page={pathname}>
           <Routes>
             <Route path="/" element={<Overview />} />
+            <Route path="/approvals" element={<Approvals />} />
             <Route path="/live" element={<LiveAnalysis />} />
             <Route path="/slips" element={<BetSlips />} />
             <Route path="/flows" element={<Flows />} />

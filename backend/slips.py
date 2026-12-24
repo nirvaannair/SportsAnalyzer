@@ -355,7 +355,7 @@ def _mode_text(s: Strategy, execution_on: bool, mode: str | None, chain_from: in
     if mode == "paper":
         return rolled + "paper: recorded as a pretend bet, never sent to Stake"
     if mode == "approve":
-        return rolled + "approve: real money, waits for your click on the Stake page"
+        return rolled + "approve: real money, waits for your click on the Approvals page"
     return (rolled + "auto: real money, sent by the Stake helper without a click (bets above the approval amount "
             "still wait)" + ("" if execution_on else "; Stake execution is OFF, so nothing goes out until you switch it on"))
 

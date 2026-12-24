@@ -12,7 +12,7 @@ import { oddsRange } from '../lib/odds'
 const rupees = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`
 const MODES: { value: StrategyRow['mode']; label: string; hint: string }[] = [
   { value: 'paper', label: 'Paper', hint: 'Simulated bets only' },
-  { value: 'approve', label: 'Approve', hint: 'Real bets, each waits for your click on the Stake page' },
+  { value: 'approve', label: 'Approve', hint: 'Real bets, each waits for your click on the Approvals page' },
   { value: 'auto', label: 'Auto', hint: 'Real bets sent straight to Stake (within the caps, while Execution is ON)' },
 ]
 

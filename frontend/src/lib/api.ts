@@ -815,6 +815,26 @@ export type SlipsView = {
   correction: { active: boolean; picks: number }; tracked_leagues: { code: string; name: string }[]; window_days: number
 }
 
+// --------------------------------------------------------------------------- Approvals page (GET /api/approvals)
+
+export type ApprovalLeg = {
+  match: string; pick: string; price: number | null; price_now: number | null; p: number | null
+  kickoff_at: string | null; seen_at: string | null
+}
+export type ApprovalItem = {
+  id: number; created_at: string; status: string; status_detail: string | null; kind: string; amount: number
+  description: string; strategy: string | null; strategy_mode: string | null; flow: number | null; flow_step: number | null
+  max_slips: number | null; price: number | null; legs: ApprovalLeg[]; chance: number | null; above_limit: boolean
+  decide_by: string | null
+  // only while it waits: at Stake's price now, with what would stop it from going out
+  price_now?: number | null; pays?: number | null; value?: number | null; problems?: string[]; can_go_later?: boolean
+}
+export type ApprovalsView = {
+  generated_at: string; waiting: ApprovalItem[]; on_the_way: ApprovalItem[]; approval_above: number | null
+  approve_mode_strategies: string[]; execution_enabled: boolean; wallet: { available: number | null; fresh: boolean }
+  minutes_before_kickoff: number
+}
+
 // --------------------------------------------------------------------------- Flows page (GET /api/flows)
 
 export type FlowCheck = { name: 'stake' | 'odds' | 'payout' | 'result' | 'roll'; status: 'ok' | 'wait' | 'note' | 'bad'; detail: string }
@@ -918,6 +938,7 @@ export const api = {
     request<StakeOutcome[]>(`/api/stake/outcomes?q=${encodeURIComponent(q)}&main_markets=${mainMarkets}`),
   stakeOrders: () => request<StakeOrder[]>('/api/stake/orders'),
   stakeCreateOrder: (outcome_id: string, amount: number) => post<StakeOrder>('/api/stake/orders', { outcome_id, amount }),
+  approvals: () => request<ApprovalsView>('/api/approvals'),
   stakeApprove: (id: number) => post(`/api/stake/orders/${id}/approve`),
   stakeReject: (id: number) => post(`/api/stake/orders/${id}/reject`),
   strategies: () => request<StrategyRow[]>('/api/strategies'),
