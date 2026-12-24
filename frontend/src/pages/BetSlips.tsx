@@ -7,7 +7,7 @@ import MatchAnalysisDialog from '../components/MatchAnalysis'
 import { Badge, Card, CardHeader, EmptyState, PageHeader, SignedRupees } from '../components/ui'
 import { rupees } from '../lib/format'
 import { api, type SlipBet, type SlipLegView, type SlipStrategy, type SlipsView } from '../lib/api'
-import { modelLabel } from '../lib/models'
+import { explainedBy, modelLabel } from '../lib/models'
 import { oddsRange } from '../lib/odds'
 import { setting } from '../lib/settings'
 
@@ -223,7 +223,7 @@ function WhyLeg({ leg, onOpen }: { leg: SlipLegView; onOpen: () => void }) {
         ))}
       </ul>
       <div>
-        <div className="mb-1 text-[11px] font-medium text-zinc-500">What pushed the model {reasons?.variant ? `(XGBoost, ${reasons.variant === 'league' ? 'league-tuned' : 'global'})` : ''}</div>
+        <div className="mb-1 text-[11px] font-medium text-zinc-500">What pushed the model {reasons?.model ? `(${explainedBy(reasons)})` : ''}</div>
         {!reasons || reasons.error ? (
           <p className="text-xs text-zinc-500">{reasons?.error ?? 'No explanation available.'}</p>
         ) : (

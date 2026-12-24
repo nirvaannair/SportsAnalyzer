@@ -92,17 +92,17 @@ async def load_predictions(session, model: str) -> pd.DataFrame:
 async def build_all_features(session) -> pd.DataFrame:
     """Every match's point-in-time features (all input groups, unblanked): what the facets read."""
     from backend.collector.fdorg_matches import load_europe
+    from backend.models.chances import load_rated_matches
     from backend.models.data import (
         load_injuries,
         load_lineups,
-        load_matches,
         load_news_mentions,
         load_news_players,
         load_team_stats,
     )
     from backend.models.features import build_features
 
-    matches = await load_matches(session)
+    matches = await load_rated_matches(session)
     lineups, goal_events = await load_lineups(session)
     news, news_players = await load_news_mentions(session), await load_news_players(session)
     team_stats, injuries, europe = await load_team_stats(session), await load_injuries(session), await load_europe(session)
@@ -297,8 +297,12 @@ def execute(run_id: int) -> None:
 
 
 def launch(run_id: int) -> int:
+    from backend.core.process import background_flags
+
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    flags = background_flags()
+    if sys.platform == "win32":
+        flags |= subprocess.CREATE_NEW_PROCESS_GROUP
     with open(log_path(run_id), "ab") as log:
         process = subprocess.Popen([sys.executable, "-m", "backend.patterns", "--run-id", str(run_id)],
                                    cwd=PROJECT_ROOT, stdout=log, stderr=subprocess.STDOUT, creationflags=flags)

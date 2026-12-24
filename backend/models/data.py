@@ -20,12 +20,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database.models import Competition, Match, Season
 
+# Chances created per side, in goals: worked out from the pitch stats by backend/models/chances.py, not loaded.
+CREATED_COLUMNS: tuple[str, str] = ("home_created", "away_created")
 # Every column a model may ever see.
 ALLOWED_COLUMNS: frozenset[str] = frozenset({
     "match_id", "date", "league", "country", "tier", "season",
     "home_id", "away_id", "status", "home_goals", "away_goals",
     "home_shots", "away_shots", "home_shots_target", "away_shots_target",
-    "home_corners", "away_corners", "home_red", "away_red",
+    "home_corners", "away_corners", "home_red", "away_red", *CREATED_COLUMNS,
 })
 
 _ODDS_PATTERN = re.compile(r"odd|price|implied|market|bookmaker|b365|pinnacle|closing|margin", re.I)
@@ -75,7 +77,7 @@ async def load_matches(session: AsyncSession) -> pd.DataFrame:
             record[column] = value if isinstance(value, int) else None
         records.append(record)
 
-    frame = pd.DataFrame.from_records(records, columns=sorted(ALLOWED_COLUMNS))
+    frame = pd.DataFrame.from_records(records, columns=sorted(ALLOWED_COLUMNS - set(CREATED_COLUMNS)))
     assert_odds_free(frame.columns)
     return frame
 

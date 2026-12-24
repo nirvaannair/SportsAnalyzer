@@ -88,10 +88,12 @@ def create_run(models: list[str], first_test_season: int | None = None,
 
 
 def launch(run_id: int) -> int:
+    from backend.core.process import background_flags
+
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    flags = 0
+    flags = background_flags()
     if sys.platform == "win32":
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        flags |= subprocess.CREATE_NEW_PROCESS_GROUP
     with open(log_path(run_id), "ab") as log:
         process = subprocess.Popen([sys.executable, "-m", "backend.training", "--run-id", str(run_id)],
                                    cwd=PROJECT_ROOT, stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
@@ -202,8 +204,8 @@ async def previous_selection(session: Any, run_id: int) -> dict[str, Any] | None
 
 def selection_families(models: list[str] | None) -> list[str]:
     """The model families input groups are tested with (training.auto_select_family): "live" = the families the live
-    ensemble is made of (the inputs should suit the model that predicts), else that one family. Falls back to XGBoost
-    (or the first family trained) when nothing is saved yet."""
+    ensemble is made of (the inputs should suit the model that predicts), else that one family. Falls back to the first
+    family trained when nothing is saved yet."""
     from backend.models.ml import ML_MODELS, load_ensemble
 
     trained = list(models or ML_MODELS)
@@ -212,7 +214,6 @@ def selection_families(models: list[str] | None) -> list[str]:
         live = [f for f in (load_ensemble(MODEL_DIR) or []) if f in trained]
         if live:
             return live
-        choice = "xgb"
     return [choice] if choice in trained else trained[:1]
 
 
@@ -453,10 +454,10 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
                  feature_groups: dict[str, bool], auto_select: bool = False, tune: bool = False) -> dict[str, Any]:
     from backend.database.engine import AsyncSessionFactory
     from backend.evaluation.metrics import evaluate, load_prices
+    from backend.models.chances import load_rated_matches
     from backend.models.data import (
         load_injuries,
         load_lineups,
-        load_matches,
         load_news_mentions,
         load_news_players,
         load_team_stats,
@@ -465,8 +466,9 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
     from backend.models.ml import (
         MODEL_CLASSES,
         choose_members,
-        compose_auto,
         ensemble,
+        has_league_models,
+        predict_variants,
         save_ensemble,
         save_feature_groups,
         save_league_choice,
@@ -486,7 +488,7 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
 
         # How the live models' bets and picks did up to now (kept with the run, for comparison).
         results["evidence"] = await evidence(session)
-        matches = await load_matches(session)
+        matches = await load_rated_matches(session)
         lineups, goal_events = await load_lineups(session)
         news = await load_news_mentions(session)
         news_players = await load_news_players(session)
@@ -544,9 +546,9 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
     members_live: dict[str, pd.DataFrame] = {}
     for family in models:
         started = time.monotonic()
-        report.stage(family, "backtest",
-                     f"Walk-forward backtest from {first_test_season}/{(first_test_season + 1) % 100:02d}: "
-                     "global model + per-league fine-tunes for every season")
+        what = "global model + per-league fine-tunes" if has_league_models(family) else "one model for all leagues"
+        report.stage(family, "backtest", f"Walk-forward backtest from {first_test_season}/"
+                     f"{(first_test_season + 1) % 100:02d}: {what}, for every season")
         preds, chooser = walk_forward(feats, family, first_test_season, report)
         report.finish_model()
         scores = {}
@@ -554,23 +556,22 @@ async def _train(run_id: int, models: list[str], first_test_season: int, as_of: 
             metrics = await store(stored_name(family, variant), "backtest", frame,
                                   {"family": family, "variant": variant, "first_test_season": first_test_season})
             scores[variant] = _score(metrics)
-        members_backtest[family] = preds[member]
+        members_backtest[family] = preds.get(member, preds["global"])
 
-        report.stage(family, "final", "Final fit on every finished match (global + per league)")
+        report.stage(family, "final", "Final fit on every finished match")
         model = MODEL_CLASSES[family]().fit(training_rows(feats), report, refit=cfg("training.refit_on_all_rows"))
         report.finish_model()
         choice = chooser.all_choices()
         model.save(MODEL_DIR / family)
         save_league_choice(MODEL_DIR / family, choice)
         save_feature_groups(MODEL_DIR / family, feature_groups)
-        live = {"global": model.predict(upcoming, "global"), "league": model.predict(upcoming, "league")}
-        live["auto"] = compose_auto(live, upcoming, choice)
+        live = predict_variants(family, model, upcoming, choice)
         for variant, frame in live.items():
             await store(stored_name(family, variant), "live", frame, {})
-        members_live[family] = live[member]
+        members_live[family] = live.get(member, live["global"])
 
         results[family] = {**results.get(family, {}), "variants": scores, "leagues": chooser.summary(),
-                           "live_predictions": int(len(live["auto"])),
+                           "live_predictions": int(len(live["global"])),
                            "seconds": round(time.monotonic() - started, 1)}
         print(f"[{family}] done: " + ", ".join(
             f"{v} {s['logloss_1x2']:.4f}" for v, s in scores.items()), flush=True)
@@ -728,11 +729,11 @@ async def ml_live_predictions(matches: pd.DataFrame, as_of: date,
     from backend.models.features import apply_feature_groups, build_features
     from backend.models.ml import (
         MODEL_CLASSES,
-        compose_auto,
         ensemble,
         load_ensemble,
         load_feature_groups,
         load_league_choice,
+        predict_variants,
         stored_name,
         upcoming_rows,
     )
@@ -755,11 +756,10 @@ async def ml_live_predictions(matches: pd.DataFrame, as_of: date,
                       exc, extra={"component": "training"})
             continue
         rows = apply_feature_groups(upcoming, load_feature_groups(MODEL_DIR / family))  # as it was trained
-        preds = {v: await asyncio.to_thread(model.predict, rows, v) for v in ("global", "league")}
-        preds["auto"] = compose_auto(preds, rows, load_league_choice(MODEL_DIR / family))
+        preds = await asyncio.to_thread(predict_variants, family, model, rows, load_league_choice(MODEL_DIR / family))
         for variant, frame in preds.items():
             out[stored_name(family, variant)] = frame
-        parts[family] = preds[cfg("training.ensemble_variant")]
+        parts[family] = preds.get(cfg("training.ensemble_variant"), preds["global"])
     # The families the last training run kept in the ensemble (model review ML 6); every saved one before that
     chosen = load_ensemble(MODEL_DIR)
     members = [f for f in chosen if f in saved] if chosen is not None else saved
@@ -781,9 +781,11 @@ async def ml_live_predictions(matches: pd.DataFrame, as_of: date,
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train the ML models (XGBoost, neural net) with live progress")
+    from backend.models.ml import ML_MODELS
+
+    parser = argparse.ArgumentParser(description="Train the ML models (regression, XGBoost, neural net) with live progress")
     parser.add_argument("--run-id", type=int, help="run a job created by the API")
-    parser.add_argument("--models", default="xgb,nn", help="comma-separated: xgb,nn")
+    parser.add_argument("--models", default=",".join(ML_MODELS), help=f"comma-separated: {','.join(ML_MODELS)}")
     parser.add_argument("--first-test-season", type=int, help="default: derived from the data (see settings)")
     parser.add_argument("--players", action=argparse.BooleanOptionalAction, help="use the lineup/player features")
     parser.add_argument("--news", action=argparse.BooleanOptionalAction, help="use the news features")

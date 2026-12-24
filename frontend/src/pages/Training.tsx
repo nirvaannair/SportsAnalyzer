@@ -10,7 +10,7 @@ import { refresh, setting } from '../lib/settings'
 const STATUS_TONE: Record<TrainingRun['status'], 'ok' | 'warn' | 'off' | 'bad'> = {
   queued: 'off', running: 'warn', finished: 'ok', failed: 'bad', stopped: 'off',
 }
-const FAMILY: Record<string, string> = { xgb: 'XGBoost', nn: 'Neural net', ml_ensemble: 'Ensemble', data: 'Data' }
+const FAMILY: Record<string, string> = { reg: 'Regression', xgb: 'XGBoost', nn: 'Neural net', ml_ensemble: 'Ensemble', data: 'Data' }
 const VARIANT: Record<string, string> = {
   global: 'Global (all leagues)', league: 'Per-league fine-tuned', auto: 'Auto (best per league)',
 }
@@ -26,6 +26,7 @@ const SETTING_LABEL: Record<string, string> = {
   'params.subsample': 'Rows per tree', 'params.colsample_bytree': 'Inputs per tree', 'params.lambda': 'L2 penalty',
   learning_rate: 'Learning rate', width: 'Width', blocks: 'Blocks', dropout: 'Dropout', weight_decay: 'Weight decay',
   batch: 'Batch size',
+  'ridge.1x2': 'Restraint, 1X2', 'ridge.over25': 'Restraint, O/U 2.5', 'ridge.btts': 'Restraint, BTTS', 'ridge.goals': 'Restraint, goals',
 }
 const settingValue = (v: number | undefined) => (v === undefined ? '—' : String(Number(v.toPrecision(3))))
 const signedGain = (gain: number) => `${gain > 0 ? '−' : '+'}${Math.abs(gain).toFixed(4)}`  // gain > 0: lower log loss
@@ -232,7 +233,7 @@ function Progress({ run }: { run: TrainingRun }) {
             <div><div className="text-xs text-zinc-500">{p.stage === 'final' ? 'Stage' : 'Season fold'}</div>
               <div className="tabular font-medium">{p.stage === 'final' ? 'Final fit' : p.season ? `${p.season}/${String((p.season + 1) % 100).padStart(2, '0')} (${p.fold}/${p.folds})` : '—'}</div></div>
             <div><div className="text-xs text-zinc-500">Training</div><div className="font-medium">{p.task}</div></div>
-            <div><div className="text-xs text-zinc-500">{p.model === 'nn' ? 'Epoch' : 'Round'}</div><div className="tabular font-medium">{p.step} / {p.steps}</div></div>
+            <div><div className="text-xs text-zinc-500">{p.model === 'nn' ? 'Epoch' : p.model === 'reg' ? 'Fit' : 'Round'}</div><div className="tabular font-medium">{p.step} / {p.steps}</div></div>
           </div>
         )}
         {isActive(run) && <LossChart curve={p.curve ?? []} />}
@@ -260,7 +261,7 @@ function ScoreRow({ label, sub, s, best }: { label: string; sub?: string; s: Tra
 /** Which families the ensemble averages (model review ML 6: one is left out when it lifts it by too little). */
 function ensembleLabel(run: TrainingRun): string {
   const e = run.results.ml_ensemble
-  if (!e?.members) return 'Ensemble (XGBoost + neural net)'
+  if (!e?.members) return 'Ensemble'
   const variant = e.variant ? ` ${VARIANT[e.variant] ?? e.variant}` : ''
   return `Ensemble (${e.members.map((m) => FAMILY[m] ?? m).join(' + ')}${variant})`
 }
@@ -282,7 +283,7 @@ function Results({ run }: { run: TrainingRun }) {
     const variants = run.results[family]?.variants
     if (!variants) continue
     for (const [variant, s] of Object.entries(variants)) {
-      rows.push({ key: `${family}-${variant}`, label: family === 'ml_ensemble' ? ensembleLabel(run) : `${FAMILY[family]} · ${VARIANT[variant]}`,
+      rows.push({ key: `${family}-${variant}`, label: family === 'ml_ensemble' ? ensembleLabel(run) : Object.keys(variants).length === 1 ? FAMILY[family] : `${FAMILY[family]} · ${VARIANT[variant]}`,
                   sub: family === 'ml_ensemble' ? ensembleNote(run) : undefined, s })
     }
   }
@@ -358,7 +359,7 @@ function Results({ run }: { run: TrainingRun }) {
   const tuningCard = run.results.tuning?.ran ? <TuningCard report={run.results.tuning} /> : null
   if (rows.length === 0) return <>{selectionCard}{tuningCard}</>
   const best = Math.min(...rows.map((r) => r.s.logloss_1x2))
-  const leagueFamilies = run.models.filter((m) => run.results[m]?.leagues)
+  const leagueFamilies = run.models.filter((m) => Object.keys(run.results[m]?.leagues ?? {}).length > 0)
 
   return (
     <>

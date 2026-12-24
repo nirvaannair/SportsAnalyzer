@@ -31,6 +31,15 @@ def _no_tuned_settings(tmp_path_factory, monkeypatch):
     settings_module._cache["stamp"] = None
 
 
+@pytest.fixture(autouse=True)
+def _computer_is_free(monkeypatch):
+    """A training run that is due waits while a game runs or memory is short (core/process.computer_busy): tests of the
+    retraining must not depend on what this computer is doing."""
+    from backend.core import process
+
+    monkeypatch.setattr(process, "computer_busy", lambda: None)
+
+
 def _database_reachable(url: str) -> bool:
     parsed = urlparse(url.replace("+asyncpg", ""))
     try:

@@ -75,12 +75,12 @@ def test_a_last_minute_winner_counts_for_the_players_on_the_pitch() -> None:
 
 def test_inputs_with_no_spread_in_training_are_fed_as_zero() -> None:
     frame = pd.DataFrame({"home_elo": [1.0, 2.0, 3.0, 4.0], "away_elo": [np.nan] * 4, "league_code": [0.0] * 4})
-    pre = ml._Preprocessor(["home_elo", "away_elo"]).fit(frame)
+    pre = ml.Preprocessor(["home_elo", "away_elo"]).fit(frame)
     assert pre.dead == [1]
     later = pd.DataFrame({"home_elo": [2.5], "away_elo": [1000.0], "league_code": [0.0]})
     x = pre.transform(later)
     assert x[0, 1] == 0.0  # not scaled to the clip limit
-    restored = ml._Preprocessor.from_state(pre.state())
+    restored = ml.Preprocessor.from_state(pre.state())
     assert restored.dead == [1] and np.allclose(restored.transform(later), x)
 
 

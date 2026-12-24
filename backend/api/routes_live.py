@@ -100,7 +100,7 @@ _WORDS = {
 _KINDS: tuple[tuple[str, str], ...] = (
     (r"^eu_", "European games"), (r"^afp_", "Player ratings"), (r"^coach_", "Coach"), (r"^ce_", "ClubElo"), (r"^news_", "News"), (r"^injured_", "Injuries"), (r"^ts_", "Team match stats"),
     (r"^(xi_|regulars_)", "Players & lineups"), (r"^venue_", "Home / away form"),
-    (r"^(elo|att|def|sot_att|sot_def|rating_)", "Team strength"), (r"^h2h_", "Head to head"),
+    (r"^(elo|att|def|sot_att|sot_def|rating_|cre_)", "Team strength"), (r"^h2h_", "Head to head"),
     (r"^(rest_days|played_|season_progress|month)", "Schedule"), (r"^(tier|league_code)", "League"),
     (r"^(promoted|relegated|league_goals_season)", "Season context"),
     (r"^stk_", "What's at stake"), (r"^sq_", "Squad strength"), (r"^sqc_", "Squad changes"), (r"^tq_", "Last season's quality"),
@@ -116,10 +116,21 @@ def _base(feature: str) -> tuple[str | None, str]:
     return None, feature
 
 
+def _created_label(base: str) -> str | None:
+    """The ratings on chances created (features.created_ratings), each with its own words from the settings."""
+    for name, rating in cfg("features.created_ratings").items():
+        label = {f"{name}_att": "attack rating", f"{name}_def": "defence rating",
+                 f"rating_{name}_home": "expected home goals", f"rating_{name}_away": "expected away goals",
+                 f"rating_{name}_gap": "expected goal gap (home - away)"}.get(base)
+        if label:
+            return f"{label}, {rating['about']}"
+    return None
+
+
 def describe(feature: str) -> dict[str, Any]:
     """{side, base, label, kind} for a model input name."""
     side, base = _base(feature)
-    label = _WORDS.get(base)
+    label = _WORDS.get(base) or _created_label(base)
     if label is None:
         if m := re.fullmatch(r"(\w+?)_l(\d+)", base):
             stat, n = m.groups()
@@ -403,55 +414,57 @@ def _match_patterns(record: dict[str, Any], match_id: int, model: str) -> dict[s
             "items": sorted(entry.get("patterns", []), key=lambda p: -abs(p.get("effect", 0)))}
 
 
-# --------------------------------------------------------------------------- why: XGBoost contributions
+# --------------------------------------------------------------------------- why: each input's push
 
-_xgb_cache: dict[str, Any] = {"mtime": None, "model": None, "groups": None, "choice": None}
+_explainer_cache: dict[str, Any] = {"key": None}
 
 
-def _xgb():
-    from backend.models.ml import XGBMatchModel, load_feature_groups, load_league_choice
+def _explainer() -> dict[str, Any] | None:
+    """The trained model whose reasons are shown: of the models the strategies bet with, the first that can tell how
+    much every input counts. When none of them can (the neural net), the first saved one that can. None = nothing
+    trained yet."""
+    from backend.models.ml import (
+        ML_MODELS,
+        MODEL_CLASSES,
+        load_ensemble,
+        load_feature_groups,
+        load_league_choice,
+    )
     from backend.training import MODEL_DIR
 
-    folder = MODEL_DIR / "xgb"
-    meta = folder / "meta.json"
-    if not meta.exists():
+    betting = load_ensemble(MODEL_DIR) or []
+    able = [f for f in ML_MODELS if hasattr(MODEL_CLASSES[f], "contributions") and (MODEL_DIR / f / "meta.json").exists()]
+    if not able:
         return None
-    mtime = meta.stat().st_mtime
-    if _xgb_cache["mtime"] != mtime:
-        _xgb_cache.update(mtime=mtime, model=XGBMatchModel.load(folder), groups=load_feature_groups(folder),
-                          choice=load_league_choice(folder))
-    return _xgb_cache
+    family = min(able, key=lambda f: f not in betting)
+    folder = MODEL_DIR / family
+    key = (family, (folder / "meta.json").stat().st_mtime)
+    if _explainer_cache["key"] != key:
+        _explainer_cache.update(key=key, family=family, model=MODEL_CLASSES[family].load(folder),
+                                groups=load_feature_groups(folder), choice=load_league_choice(folder))
+    return _explainer_cache
 
 
 def explain_row(row: pd.DataFrame) -> dict[str, Any]:
-    """XGBoost's contribution of every input to this match's prediction (log-odds units)."""
-    import xgboost as xgb
-
+    """What every input did to this match's prediction, in log odds against an average match."""
     from backend.models.features import apply_feature_groups
-    from backend.models.ml import _x
 
-    cache = _xgb()
+    cache = _explainer()
     if cache is None:
-        raise HTTPException(409, "No trained XGBoost model yet (train one on the Training page).")
-    model = cache["model"]
-    league = str(row["league"].iloc[0])
-    use_league = cache["choice"].get(league) == "league" and league in model.league_boosters
-    boosters = model.league_boosters[league] if use_league else model.boosters
+        raise HTTPException(409, "No trained model yet (train one on the Training page).")
     rows = apply_feature_groups(row, cache["groups"])  # exactly what the live model saw
-    matrix = xgb.DMatrix(_x(rows, model.features), missing=np.nan)
-    contrib = {task: np.asarray(boosters[task].predict(matrix, pred_contribs=True))[0]
-               for task in ("1x2", "over25", "btts")}
+    variant, features, contrib = cache["model"].contributions(rows, cache["choice"])
     out = []
     one = rows.iloc[0]
-    for i, feature in enumerate(model.features):
-        c1 = contrib["1x2"][:, i] if contrib["1x2"].ndim == 2 else np.zeros(3)
+    for i, feature in enumerate(features):
+        home, draw, away = contrib["1x2"][:, i] if contrib["1x2"].ndim == 2 else np.zeros(3)
         entry = {"feature": feature, **describe(feature), "value": _num(one.get(feature)),
-                 "home": float(c1[0]), "draw": float(c1[1]), "away": float(c1[2]),
+                 "home": float(home), "draw": float(draw), "away": float(away),
                  "over25": float(contrib["over25"][i]), "btts": float(contrib["btts"][i])}
         entry["weight"] = abs(entry["home"] - entry["away"]) + abs(entry["draw"]) + abs(entry["over25"]) + abs(entry["btts"])
         out.append(entry)
     blanked = [g for g, on in cache["groups"].items() if not on]
-    return {"variant": "league" if use_league else "global", "inputs": out, "groups_off": blanked,
+    return {"model": cache["family"], "variant": variant, "inputs": out, "groups_off": blanked,
             "bias": {"home": float(contrib["1x2"][0, -1]) if contrib["1x2"].ndim == 2 else None,
                      "over25": float(contrib["over25"][-1]), "btts": float(contrib["btts"][-1])}}
 
@@ -484,7 +497,7 @@ async def explain(match_id: int) -> dict[str, Any]:
                                     "over25", "btts")} for e in ranked]
 
     return {
-        "match_id": match_id, "variant": result["variant"], "groups_off": result["groups_off"],
+        "match_id": match_id, "model": result["model"], "variant": result["variant"], "groups_off": result["groups_off"],
         "inputs_total": len(inputs), "inputs_known": len(used), "bias": result["bias"],
         "kinds": sorted(({"kind": k, "share": v["weight"] / total, **v} for k, v in kinds.items()),
                         key=lambda r: -r["share"]),

@@ -19,7 +19,7 @@ from backend.core.settings import cfg
 from backend.database.models import ModelRun, Prediction
 from backend.evaluation.metrics import evaluate, load_prices
 from backend.models.backtest import MODELS, live_predictions, run_backtest
-from backend.models.data import load_matches
+from backend.models.chances import load_rated_matches
 from backend.models.dixon_coles import DixonColesParams
 
 log = logging.getLogger("sportsanalyzer.pipeline")
@@ -90,7 +90,7 @@ async def stored_rows(session: AsyncSession, run_id: int) -> int:
 
 async def backtest_and_store(session: AsyncSession, start: date,
                              progress: Callable[[str], None] = print) -> dict[str, dict[str, Any]]:
-    matches = await load_matches(session)
+    matches = await load_rated_matches(session)
     params = DixonColesParams()
     predictions = run_backtest(matches, pd.Timestamp(start), params, progress)
 
@@ -113,7 +113,7 @@ async def backtest_and_store(session: AsyncSession, start: date,
 
 
 async def predict_and_store(session: AsyncSession, as_of: date) -> dict[str, int]:
-    matches = await load_matches(session)
+    matches = await load_rated_matches(session)
     predictions = live_predictions(matches, pd.Timestamp(as_of))
     counts = {}
     for model in MODELS:

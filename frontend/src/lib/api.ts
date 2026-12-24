@@ -363,7 +363,7 @@ export type Learning = {
   predictions: { last_refresh: string | null; new_results: number | null; every_hours: number
     after_new_results: number; gap_minutes: number }
   training: { last_run: number | null; finished_at: string | null; results_since: number | null
-    every_days: number; after_new_results: number; next_by: string | null }
+    every_days: number; after_new_results: number; next_by: string | null; waits_for: string | null }
   correction: { active: boolean; fitted_at: string | null; live_picks: number; bet_legs: number
     forward_picks: number; backtest_picks: number; live_weight: number; gain: number | null
     by_source: Record<string, { name: string; n: number; gain: number | null }> }
@@ -769,7 +769,7 @@ export type LiveInput = {
   home: number; draw: number; away: number; over25: number; btts: number
 }
 export type LiveExplain = {
-  match_id: number; variant: 'global' | 'league'; groups_off: string[]; inputs_total: number; inputs_known: number
+  match_id: number; model: string; variant: 'global' | 'league'; groups_off: string[]; inputs_total: number; inputs_known: number
   kinds: { kind: string; share: number; home_away: number; draw: number; goals: number; btts: number }[]
   top_1x2: LiveInput[]; top_goals: LiveInput[]; top_btts: LiveInput[]
 }
@@ -797,7 +797,7 @@ export type SlipRow = {
 }
 export type SlipLegView = SlipRow & {
   checks: string[]
-  reasons: { variant?: string; for?: SlipReason[]; against?: SlipReason[]; error?: string } | null
+  reasons: { model?: string; variant?: string; for?: SlipReason[]; against?: SlipReason[]; error?: string } | null
 }
 export type SlipBet = {
   type: 'single' | 'multi'; legs: SlipLegView[]; price: number; p: number; p_raw: number; edge: number

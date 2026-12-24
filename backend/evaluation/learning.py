@@ -39,6 +39,7 @@ async def learning_status(session: AsyncSession) -> dict[str, Any]:
     n_finished, last_result = (await session.execute(finished)).one()
     automation = await session.get(AppSetting, "automation")
     refresh = (automation.value or {}).get("last_refresh") if automation else None
+    cycle = ((automation.value or {}).get("last_cycle") or {}) if automation else {}
 
     run = (await session.execute(select(TrainingRun).where(TrainingRun.status == "finished")
                                  .order_by(TrainingRun.finished_at.desc()).limit(1))).scalars().first()
@@ -62,7 +63,8 @@ async def learning_status(session: AsyncSession) -> dict[str, Any]:
                      "finished_at": None if run is None else run.finished_at,
                      "results_since": since, "every_days": every, "after_new_results": after,
                      "next_by": None if run is None or not every or run.started_at is None
-                     else run.started_at + timedelta(days=every)},
+                     else run.started_at + timedelta(days=every),
+                     "waits_for": cycle.get("retrain_waits_for")},  # a due run waits while the computer is busy
         "correction": {"active": bool(state.get("active")), "fitted_at": state.get("fitted_at"),
                        "live_picks": int(sum(v for k, v in sources.items() if k != "backtest")),
                        "bet_legs": int(sources.get("bets", 0)), "forward_picks": int(sources.get("forward", 0)),

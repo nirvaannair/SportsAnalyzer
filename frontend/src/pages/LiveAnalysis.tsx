@@ -6,7 +6,7 @@ import { Guide } from '../components/Guide'
 import MatchAnalysisDialog from '../components/MatchAnalysis'
 import { Badge, Card, EmptyState, PageHeader } from '../components/ui'
 import { api, type LiveExplain, type LiveInput, type LiveMatch, type LiveSelection, type LiveView, type PatternProbs } from '../lib/api'
-import { modelLabel } from '../lib/models'
+import { explainedBy, modelLabel } from '../lib/models'
 import { setting } from '../lib/settings'
 
 // The six steps of the walk-through, in the order the system works.
@@ -124,7 +124,7 @@ function DataStep({ explain }: { explain: LiveExplain | undefined }) {
         </div>
       ))}
       <p className="pt-1.5 text-[11px] text-zinc-500">
-        Share of the XGBoost model's reasoning ({explain.variant === 'league' ? 'league-tuned' : 'global'} version) by kind of data.
+        Share of the model's reasoning ({explainedBy(explain)}) by kind of data.
         {' '}{explain.inputs_known} of {explain.inputs_total} inputs have a value for this match.
         {explain.groups_off.length > 0 && <> Switched off in the live models (didn't help in testing): {explain.groups_off.join(', ')}.</>}
       </p>
@@ -176,7 +176,7 @@ function ReasonsStep({ explain, match }: { explain: LiveExplain | undefined; mat
       {top.map((t, i) => <Reason key={t.feature} input={t} scale={scale} i={i} match={match} />)}
       <p className="pt-1 text-[11px] leading-snug text-zinc-500">
         {forHome.length} of {top.length} reasons favour {match.home} and {top.length - forHome.length} favour {match.away}; by weight {share}% / {100 - share}%.
-        {' '}These are the XGBoost model&apos;s reasons ({explain.variant === 'league' ? 'league-tuned' : 'global'}), shown against an average match, which already includes home advantage.
+        {' '}These are the reasons of one model ({explainedBy(explain)}), shown against an average match, which already includes home advantage.
       </p>
     </div>
   )
@@ -527,9 +527,9 @@ export default function LiveAnalysis() {
   const view = live.data
   const guide = [
     { title: 'What is this page?', body: 'A live walk-through of the analysis the system runs on every upcoming match the Stake helper has seen and linked to our database. It steps through each match: the data behind the inputs, the strongest reasons, every model\'s chances, the correction and Stake\'s price, and the decision.' },
-    { title: '1. Data', body: 'How much of the XGBoost model\'s reasoning for this match comes from each kind of data (form, strength ratings, news, European games...). Computed with XGBoost\'s own feature contributions (SHAP values), not guessed.' },
+    { title: '1. Data', body: 'How much of the model\'s reasoning for this match comes from each kind of data (form, strength ratings, news, European games...). Worked out from the model itself, not guessed.' },
     { title: '2. Reasons', body: 'The single inputs that moved this prediction most. A blue bar pushes towards a home win, a light grey bar towards an away win. The number on the right is the input\'s value.' },
-    { title: '3. Models', body: 'Every model\'s home / draw / away chances. ★ is the model the strategies bet with (ML ensemble = average of XGBoost auto and neural net auto). None of them ever sees bookmaker odds.' },
+    { title: '3. Models', body: 'Every model\'s home / draw / away chances. ★ is the model the strategies bet with (ML ensemble = average of the trained models that clearly make it better). None of them ever sees bookmaker odds.' },
     { title: '4. Patterns', body: 'Kinds of match where the betting model has been systematically wrong in past seasons and still was in the latest ones (Patterns page). Each line says how much a pattern moves this match\'s chance. A small corrector learned from them is only applied in a market where it beat the model on held-out seasons; elsewhere the change is shown but not used.' },
     { title: '5. Price', body: 'The light bar is the model\'s own chance; the solid bar is the chance after the selected-pick correction (learned from settled picks); the amber line is Stake\'s price turned into a chance (the market average from The Odds API where Stake has none: paper bets only); the blue line is the sharp bookmaker\'s (Pinnacle) fair chance, its price with the margin taken out. Value only exists where the solid bar ends right of the amber line; ending right of the blue line too means the model disagrees with the sharpest price in the market, which is where most claimed edges turn out wrong.' },
     { title: '6. Decision', body: 'Value = chance × price − 1. A pick needs at least the value bar to count; each strategy then applies its own limits (markets, odds range, stake, open bets, only-very-sure mode above ₹5,000).' },

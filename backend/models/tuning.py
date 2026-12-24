@@ -1,4 +1,5 @@
-"""Automatic tuning of the model settings (XGBoost's tree settings, the neural net's size and learning rate).
+"""Automatic tuning of the model settings (XGBoost's tree settings, the neural net's size and learning rate, how firmly
+the regression is held back).
 
 Why: these were set by hand (model review, "settings chosen by hand"). Nothing searched them.
 
@@ -18,7 +19,8 @@ How, for each model family, inside a training run, after the input groups are ch
 
 Adopted settings are written to data/tuned_settings.json (backend/core/settings.py), between settings.toml and the
 owner's own Settings-page changes. A setting the owner changed is never tuned. Tuning runs again when the last one is
-older than tuning.every_days, when the chosen input groups changed since, or when a run asks for it.
+older than tuning.every_days, when the chosen input groups changed since, or when a run asks for it. A model family
+that was never tuned is tuned at the next run, on its own.
 Never uses odds: it scores the same odds-free models on results only.
 """
 
@@ -233,11 +235,13 @@ def due(groups: dict[str, bool], families: list[str], forced: bool = False) -> s
 def run(feats: pd.DataFrame, groups: dict[str, bool], families: list[str], report: Any,
         forced: bool = False) -> dict[str, Any]:
     """Tune every family when due and write what was adopted. Returns the report kept with the training run."""
-    reason = due(groups, families, forced)
+    reason, before = due(groups, families, forced), settings_module.tuned().get("meta") or {}
     if reason is None:
-        meta = settings_module.tuned().get("meta") or {}
-        return {"ran": False, "why": "not due", "last": meta.get("at")}
-    families = [f for f in families if (cfg("tuning.space").get(f))]
+        return {"ran": False, "why": "not due", "last": before.get("at")}
+    tuned_before = before.get("families") or {}
+    # Due only because a family is new: tune that one, and leave the others and their date alone.
+    only_new = tuned_before and not forced and due(groups, [f for f in families if f in tuned_before]) is None
+    families = [f for f in families if cfg("tuning.space").get(f) and not (only_new and f in tuned_before)]
     out: dict[str, Any] = {"ran": True, "why": reason, "families": {}}
     values = settings_module.tuned().get("values") or {}
     for family in families:
@@ -246,8 +250,9 @@ def run(feats: pd.DataFrame, groups: dict[str, bool], families: list[str], repor
         if result.get("adopt"):
             values = settings_module.deep_merge(values, as_patch(family, result["adopt"]))
     report.results.pop(PROGRESS_KEY, None)
-    meta = {"at": datetime.now(UTC).isoformat(), "groups": sorted(g for g, on in groups.items() if on),
-            "families": {f: {"adopted": r.get("adopted", False), "gain": (r.get("winner") or {}).get("gain")}
-                         for f, r in out["families"].items()}}
+    done = {f: {"adopted": r.get("adopted", False), "gain": (r.get("winner") or {}).get("gain")}
+            for f, r in out["families"].items()}
+    meta = {"at": before["at"] if only_new else datetime.now(UTC).isoformat(),
+            "groups": sorted(g for g, on in groups.items() if on), "families": {**tuned_before, **done}}
     settings_module.save_tuned(values, meta)
     return out

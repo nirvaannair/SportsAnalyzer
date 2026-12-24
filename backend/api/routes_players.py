@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from collections import Counter, defaultdict
 from typing import Any
 
@@ -31,7 +30,7 @@ from backend.team_scope import Division, league_in_scope, scope_tiers, team_divi
 
 router = APIRouter(prefix="/api/players")
 log = logging.getLogger("players")
-_cache: dict[str, Any] = {"at": 0.0, "table": None, "task": None, "divisions": None}
+_cache: dict[str, Any] = {"saved_at": None, "table": None, "task": None, "divisions": None}
 ALL_SEASONS = "all"
 # One row per (player, club, season). Player-level columns (rating, current club) repeat on each row.
 TABLE_COLUMNS: tuple[str, ...] = (
@@ -55,26 +54,27 @@ def position_group(code: str | None) -> str | None:
 
 
 async def _table() -> pd.DataFrame:
-    """The player table (see TABLE_COLUMNS).
+    """The player table (see TABLE_COLUMNS), read again whenever a newer one was saved (players.table_file).
 
-    Rebuilding replays every lineup (minutes of CPU), so once a table exists it is served straight away
-    and refreshed in the background when older than players.cache_seconds; the automation loop keeps
-    it warm, and the last table is saved to disk (players.table_file) so a restart doesn't wait either.
-    Only the very first build ever is waited for."""
-    if _cache["table"] is None:
+    Building it replays every lineup, minutes of processor time, so that happens with every prediction refresh, in that
+    refresh's own process (backend/refresh.py). Until 2026-12-24 any page that needed a table older than ten minutes
+    started a rebuild inside the API, which made all pages slow. Only the very first table ever is built here."""
+    stamp = await asyncio.to_thread(_saved_at)
+    if stamp is not None and stamp != _cache["saved_at"]:
         saved = await asyncio.to_thread(_load_saved)
         if saved is not None:
-            _cache.update(table=saved, at=float("-inf"))  # stale: refresh below
-    if _cache["table"] is not None:
-        if time.monotonic() - _cache["at"] >= cfg("players.cache_seconds"):
-            _start_rebuild()
-        return _cache["table"]
-    return await refresh_table()
+            _cache.update(saved_at=stamp, table=saved, divisions=None)
+    return _cache["table"] if _cache["table"] is not None else await build_table()
 
 
 def _table_path():
 
     return data_file("players.table_file")
+
+
+def _saved_at() -> float | None:
+    path = _table_path()
+    return path.stat().st_mtime if path.exists() else None
 
 
 def _load_saved() -> pd.DataFrame | None:
@@ -103,8 +103,8 @@ def _start_rebuild() -> asyncio.Task:
     return task
 
 
-async def refresh_table() -> pd.DataFrame:
-    """Rebuild the player table now (shares a rebuild that is already running)."""
+async def build_table() -> pd.DataFrame:
+    """Build and save the player table now (shares a build that is already running)."""
     return await asyncio.shield(_start_rebuild())
 
 
@@ -139,8 +139,8 @@ async def _rebuild() -> pd.DataFrame:
         log.info("Squad lists: clubs not matched to ours: %s", ", ".join(sorted(unmatched)))
     table = await asyncio.to_thread(_build_table, matches, lineups, goals, names, teams, positions, appearances,
                                     club_season, squads, league_of_team)
-    _cache.update(at=time.monotonic(), table=table, divisions=divisions)
     await asyncio.to_thread(_save, table)
+    _cache.update(saved_at=_saved_at(), table=table, divisions=divisions)
     await _store_player_teams(table, divisions)
     return table
 

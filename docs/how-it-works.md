@@ -17,7 +17,7 @@ flowchart LR
   DB[(Postgres: matches, teams,<br/>players, news, stake_fixtures...)]
   ID[Identity resolution<br/>one team / match / player id]
   FEAT[Point-in-time features<br/>football data only]
-  MODELS[Models: Elo, Dixon-Coles, blend,<br/>XGBoost, neural net, ML ensemble]
+  MODELS[Models: Elo, Dixon-Coles, blend,<br/>regression, XGBoost, neural net, ML ensemble]
   CORR[Calibration + pattern corrector<br/>+ selected-pick correction]
   LIVE[Live analysis page]
   STRAT[Strategies<br/>paper / approve / auto]
@@ -125,7 +125,12 @@ For every match, features are computed only from matches played **before** it. H
 match, so nothing from the match itself or later can leak in. The groups are:
 
 - Form: rolling goals, xG, shots and points.
-- Strength: Elo and Dixon-Coles ratings.
+- Strength: Elo, and attack and defence ratings that allow for the opponent, on goals, on shots on target and on
+  **chances created**, the last at three speeds (`features.created_ratings`: normal, long run, lately).
+- **Chances created** (`backend/models/chances.py`, 2026-12-25): what each side's chances in a match were worth in goals. A
+  score is few goals and much luck; shots on target, big chances and measured xG say more about the next match. What a
+  shot on target and a big chance are worth is learned from our own results, for each season from earlier seasons only.
+  The models use 70% of that number and 30% of the goals scored (`features.chances`).
 - Rest days and schedule.
 - Home and away splits.
 - Head to head.
@@ -184,11 +189,12 @@ tuning searches 0, 1, 2, 4 and 8 years for each model and adopts one only if it 
 | Model | What it is |
 |---|---|
 | Elo | One rating per team across divisions, with home advantage and goal-difference scaling |
-| Dixon-Coles | Attack and defence strengths per team, fitted per country over both divisions, older matches weighted less. Gives the full score grid, so 1X2, O/U 2.5 and BTTS all come from it |
+| Dixon-Coles | Attack and defence strengths per team, fitted per country over both divisions, older matches weighted less; since 2026-12-25 on chances created instead of goals. Gives the full score grid, so 1X2, O/U 2.5 and BTTS all come from it |
 | Blend | Elo and Dixon-Coles combined |
+| **Regression** (2026-12-25) | One model for all leagues, on every input (`backend/models/regression.py`). Two regressions, firmly held back (ridge) and averaged: one goes straight to the chances, the other to each side's chances created, from those to the chance of every score, and from there to the markets. Trains in seconds on the processor and predicts unseen seasons better than XGBoost, the neural net or both |
 | XGBoost (GPU) global / per league / auto | Trained on all features. "Global" learns from all leagues on one scale; "per league" is fine-tuned on one league; "auto" picks whichever did better on earlier seasons |
 | Neural net (GPU) global / per league / auto | The same three variants as XGBoost |
-| **ML ensemble** (default) | Average of the global XGBoost and neural net models (model review ML 6/7); a model is left out unless it clearly lowers the ensemble's back-test log loss: by at least `training.ensemble_min_gain` (0.0003, the input groups' bar) with its interval above zero. Lowest backtest log loss on all three markets |
+| **ML ensemble** (default, the betting model) | Average of the regression and the global XGBoost and neural net models (model review ML 6/7); a model is left out unless it clearly lowers the ensemble's back-test log loss (on 2019/20-2026/27 that left the regression alone): by at least `training.ensemble_min_gain` (0.0003, the input groups' bar) with its interval above zero. Lowest backtest log loss on all three markets |
 
 Validation is **walk-forward by season**: to predict season S, a model is trained only on seasons before S.
 Those out-of-sample predictions (about 32,000 matches) are the backtest that every model is judged on.
@@ -196,8 +202,8 @@ Those out-of-sample predictions (about 32,000 matches) are the backtest that eve
 **How the model settings are chosen: automatic tuning** (`backend/models/tuning.py`, `[tuning]`, since
 2026-12-09). Until then, XGBoost's and the neural net's settings were set by hand and never searched. Now each
 training run tunes them when due: every `tuning.every_days` (28), when the input groups training chose have changed,
-or when the run's "Tune the model settings" box is ticked. It works on the chosen inputs, for each of XGBoost and the
-neural net:
+or when the run's "Tune the model settings" box is ticked. A model that was never tuned is tuned at the next run, on its
+own (the regression, since 2026-12-25: how firmly each part is held back). It works on the chosen inputs, for each model:
 1. **Seasons.** The latest `training.auto_select_holdout_seasons` (3) stay out, as for the input selection, so the
    seasons the app reports on are never the ones the settings were chosen on. Of the seasons before them, tries are
    scored on the `search_seasons` (2), and the best are checked on the next `confirm_seasons` (1).
@@ -223,7 +229,7 @@ Still set by hand: Elo's K = 20 and home advantage, Dixon-Coles' 365-day half-li
 `[features]`. Two values were set by measurement, and the comment beside each in `config/settings.toml` says so: the
 neural net's starting learning rate (0.0003) and the walk-forward refit on every row (about 0.001 log loss).
 
-**Expected goals** are shown for information. XGBoost and the neural net predict them with their own outputs, so
+**Expected goals** are shown for information. The regression, XGBoost and the neural net predict them with their own outputs, so
 they can differ from the same model's Over 2.5 chance (XGBoost: by 2.9 points on average, by more than 7 points in
 6% of matches). Bets only ever use the chances. Each back-test stores the gap as `goals_consistency` (model review
 ML 13). Dixon-Coles derives everything from one score grid, so its gap is 0.
@@ -280,6 +286,12 @@ claimed edge actually did in the backtest, at closing prices between 1.3 and 6.0
 | 20–30% | 4,030 | 39.9% | 28.9% | −10.3% |
 | 30–50% | 2,117 | 38.7% | 24.8% | −13.0% |
 | over 50% | 523 | 39.1% | 21.0% | −9.3% |
+
+**How betting rules are compared** (2026-12-25): by the value of the price taken against the closing price with its margin
+removed (price x fair closing chance - 1). Wins and losses would need tens of thousands of slips to tell two rules apart.
+By that measure "value on every leg, then the best chance" is the best rule tested (-3.1% ±0.7 a slip of 2 matches, -5.2%
+±1.3 of 3 matches, at average bookmaker prices); no rule was above zero. The table and the rules tested are in the README
+("A better model from data we already had").
 
 **No edge level has made money yet, and bigger claimed edges lost more.** A large edge mostly means the model is
 wrong about that match, not that the bookmaker is. These are raw-model numbers: the pick correction above exists
@@ -365,9 +377,14 @@ Prices are used here only to score and to pay out, never as model inputs. Settin
      your click on the Approvals page. **Auto** creates an already-approved order, unless the stake is above the
      approval limit (STAKE_APPROVAL_ABOVE): that one waits for your click too.
    - Above a ₹5,000 wallet, only "very sure" picks are allowed (`strategies.sure_mode`).
-5. Retrains when due, runs the forward test (and refits the pick correction on what that settled), re-mines patterns,
+5. Retrains when due (a run that is due waits while a game or another program uses the graphics card or memory is short,
+   at most `training.wait.longest_days`), runs the forward test (and refits the pick correction on what that settled), re-mines patterns,
    refreshes the edge reality check, and keeps the ESPN scraper going.
-6. Every 6 hours it refreshes fixtures and re-predicts every upcoming match, and sooner (at most hourly) once new final scores are in, so form, ratings and tables include the latest results before strategies bet. The Overview page's "Learning from results" card shows where every score and settled bet goes: predictions, the pick correction (every cycle) and training (weekly).
+6. Every 6 hours it refreshes fixtures and re-predicts every upcoming match, and sooner (at most hourly) once new final
+   scores are in, so form, ratings and tables include the latest results before strategies bet. This takes minutes of
+   heavy work, so since 2026-12-25 it runs in a process of its own at low priority (`backend/refresh.py`): the pages stay
+   fast meanwhile. The Overview page's "Learning from results" card shows where every score and settled bet goes:
+   predictions, the pick correction (every cycle) and training (weekly).
 
 ## 7. How a real bet goes out (and what stops it)
 
@@ -429,7 +446,7 @@ runs whose process died, approved orders that were never sent) or in the **log w
 | Collector | `backend/collector/engine.py`, `providers.py`, `af_details.py` | Data sources |
 | Scraping | `backend/scraping/` | Scraper, Team news |
 | Identity | `backend/identity/` | Identity review |
-| Features and models | `backend/models/` | Models, Training |
+| Features and models | `backend/models/` (chances created: `chances.py`, the betting model: `regression.py`) | Models, Training |
 | Training | `backend/training.py` | Training |
 | Forward test, calibration | `backend/forward.py` | Forward test |
 | Patterns | `backend/patterns.py`, `backend/models/patterns.py` | Patterns |

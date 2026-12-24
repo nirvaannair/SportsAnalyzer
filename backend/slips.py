@@ -299,7 +299,7 @@ def _lean(e: dict[str, Any], market: str, selection: str) -> float:
 
 
 async def _reasons(match_ids: set[int]) -> dict[int, dict[str, Any]]:
-    """XGBoost's input contributions for each match (the Live analysis explanation), or why not."""
+    """Each input's push on the betting model for each match (the Live analysis explanation), or why not."""
     from backend.api.routes_analysis import live_features
     from backend.api.routes_live import explain_row
 
@@ -327,7 +327,7 @@ def leg_reasons(explained: dict[str, Any] | None, market: str, selection: str) -
               for e in explained["inputs"]]
     pro = sorted((x for x in scored if x[1] > 0), key=lambda x: -x[1])[:n]
     con = sorted((x for x in scored if x[1] < 0), key=lambda x: x[1])[:max(1, n // 2)]
-    return {"variant": explained["variant"],
+    return {"model": explained["model"], "variant": explained["variant"],
             "for": [{**e, "push": round(v, 4)} for e, v in pro], "against": [{**e, "push": round(v, 4)} for e, v in con]}
 
 
