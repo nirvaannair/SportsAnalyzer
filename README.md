@@ -190,7 +190,8 @@ from earlier ones only; log loss, lower is better:
 - **Live since run 22 (25 December, 26 minutes).** On the app's own back-test, 32,314 matches from 2018/19 on, the ensemble
   went from 1.0187 / 0.6776 / 0.6853 to **1.0160 / 0.6761 / 0.6846**. It kept only the regression, whose tuning kept the
   settings as they were. The new ratings also helped the neural net (1.0194 to 1.0175 on 1X2), XGBoost (1.0207 to 1.0191),
-  Dixon-Coles (1.0261 to 1.0245) and the blend (1.0245 to 1.0227).
+  Dixon-Coles (1.0261 to 1.0245) and the blend (1.0245 to 1.0227). **Run 23** an hour later, with the faster code below and
+  no tuning due, gave the same scores in 11 minutes and is the one live now (run 21 took 80).
 - Every page shows the new model, and "why" on Live analysis and Bet slips now explains the model that bets. A training run
   also saves the inputs these reasons are worked out from. Until then only the prediction refresh did, so after run 22, the
   first with the new ratings, the reasons failed until the next refresh.
@@ -246,6 +247,8 @@ the pattern search, the scraper and the command line all used it; the API never 
 - **Shown:** on a test table 7 of 800 writes of 3,000 rows lost 204 rows each, and none of 800 on the other way.
 - **Fixed:** all of them now start with `eventloop.run(...)`. **Never start database work with a bare `asyncio.run(...)`**; a
   test checks that nobody does.
+- **Checked for real:** training run 23, a prediction refresh, a news scrape and the command line on the new code; every
+  back-test was stored in full at the first attempt.
 - **No harm left:** every back-test was counted when stored and written again if short, and all eleven are complete, as are
   the live chances and the clubs of all 13,998 players. The other changes those programs make in bulk are marks (scraped
   item loaded, club or match linked, pattern still holds): a lost one is set again by the next run.
