@@ -191,7 +191,8 @@ from earlier ones only; log loss, lower is better:
   went from 1.0187 / 0.6776 / 0.6853 to **1.0160 / 0.6761 / 0.6846**. It kept only the regression, whose tuning kept the
   settings as they were. The new ratings also helped the neural net (1.0194 to 1.0175 on 1X2), XGBoost (1.0207 to 1.0191),
   Dixon-Coles (1.0261 to 1.0245) and the blend (1.0245 to 1.0227). **Run 23** an hour later, with the faster code below and
-  no tuning due, gave the same scores in 11 minutes and is the one live now (run 21 took 80).
+  without choosing inputs or tuning, gave the same scores in 11 minutes and is the one live now. (Run 21 took 80: 50 for
+  choosing inputs and tuning, 30 for the rest, which now takes 10. Part of that may be a freer computer at night.)
 - Every page shows the new model, and "why" on Live analysis and Bet slips now explains the model that bets. A training run
   also saves the inputs these reasons are worked out from. Until then only the prediction refresh did, so after run 22, the
   first with the new ratings, the reasons failed until the next refresh.
