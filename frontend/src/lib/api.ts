@@ -833,6 +833,8 @@ export type ApprovalsView = {
   generated_at: string; waiting: ApprovalItem[]; on_the_way: ApprovalItem[]; approval_above: number | null
   approve_mode_strategies: string[]; execution_enabled: boolean; wallet: { available: number | null; fresh: boolean }
   minutes_before_kickoff: number
+  notify: boolean // a Windows notification when a bet starts waiting ([approvals] notify)
+  windows_off: boolean // the main notifications switch in Windows is off, so none can show
 }
 
 // --------------------------------------------------------------------------- Flows page (GET /api/flows)
@@ -939,6 +941,7 @@ export const api = {
   stakeOrders: () => request<StakeOrder[]>('/api/stake/orders'),
   stakeCreateOrder: (outcome_id: string, amount: number) => post<StakeOrder>('/api/stake/orders', { outcome_id, amount }),
   approvals: () => request<ApprovalsView>('/api/approvals'),
+  testNotification: () => post<{ shown: boolean; why: string | null }>('/api/approvals/test-notification'),
   stakeApprove: (id: number) => post(`/api/stake/orders/${id}/approve`),
   stakeReject: (id: number) => post(`/api/stake/orders/${id}/reject`),
   strategies: () => request<StrategyRow[]>('/api/strategies'),

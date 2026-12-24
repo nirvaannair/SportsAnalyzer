@@ -106,16 +106,16 @@ def test_broken_records_never_raise(make_handler) -> None:
     assert handler.queue.qsize() == 1
 
 
-def test_emit_is_fast_even_when_the_database_is_away(settings_override, make_handler) -> None:
-    settings_override({"logs": {"flush_seconds": 60}})  # the writer thread stays asleep
+def test_emit_is_fast_even_when_the_database_is_away(monkeypatch, make_handler) -> None:
+    # Only the caller's side: the writer thread doesn't run here. It takes a batch as soon as the first event arrives,
+    # so on a busy PC it had sometimes taken 200 of the 500 before they were counted (2026-12-24).
+    monkeypatch.setattr(eventlog.DatabaseHandler, "_run", lambda self: None)
     handler = make_handler()
     started = time.perf_counter()
     for i in range(500):
         handler.emit(record("event %s", (i,)))
-    # Queueing only: no database connection was even made. The time bound is loose on purpose: with 1.0 s it failed
-    # now and then when the full suite kept every core busy (2026-12-19, 2026-12-22), never on its own.
-    assert handler._engine is None
-    assert time.perf_counter() - started < 5.0
+    assert time.perf_counter() - started < 5.0  # queueing only; loose, as the full suite keeps every core busy
+    assert handler._engine is None  # no database connection was even prepared
     assert handler.queue.qsize() == 500
 
 
