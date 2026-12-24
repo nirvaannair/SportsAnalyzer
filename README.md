@@ -211,6 +211,14 @@ bookmaker prices, value at 0%+ by the corrected chance unless noted; loss per sl
 | No value rule | -4.7% (1,363) | -7.4% (1,219) |
 | The rule in use, with the old model | -4.4% ±1.5 (110) | -6.2% ±4.5 (21) |
 
+- **The app now shows this measure** (Performance report, "worth at the closing price", with its range): for the pretend
+  value bets by claimed edge, price, market and league, and for every strategy's slips. It needs about 16 bets to show a
+  3% return; wins and losses need about 13,000. **First reading, all with the old model:** the pretend value bets were
+  worth -7.3% [-8.1, -6.4] (212 bets), as much at a claimed edge of 5-10% as at 20-50%. Real slips -15.8% [-22.8, -8.7]
+  (8 with a closing price for every match), paper -15.8% [-18.6, -13.0] (39 different ones); all but 3 of them are from
+  before every leg needed value (19 December). More matches cost more here too: paper slips with 3 matches were worth
+  -13.7% (29), with 4 matches -24.9% (8). The Results and Live pages now remove the margin the same way as the model
+  comparisons (`evaluation.margin_method`).
 - **Nothing beats the rule in use, and no rule makes a profit** at average prices. The better model helps (a smaller loss
   and more slips that pass), and so do **fewer matches a slip**: a third match costs about 2 points.
 - **The picks that pass are still too optimistic**, at odds up to 3.0: 1X2 says 51.2% and 47.2% win (4.0 ±3.4 points; 5.9
@@ -2701,7 +2709,7 @@ How a team plays **with and without** each player, and how players perform again
 ### 5.6 Validation (the part that decides whether any of this is real)
 - **Walk-forward backtesting** by season and matchweek, using only information available before kickoff.
 - **Primary metrics, judged on real results:** log loss, Brier score, ranked probability score, calibration curves, and **ROI at the prices actually available**.
-- **Secondary diagnostic:** closing line value (whether our price beat the closing price). It is reported, but it is not the yardstick the model is tuned on.
+- **Betting rules** are judged by what their bets were worth at the closing price, its margin removed (since 2026-12-25): it shows in dozens of bets what wins and losses show in thousands. The models are never tuned on it: they learn from results only.
 - A model is **promoted to live betting** only after positive, well-calibrated paper-trading results over a meaningful sample.
 
 > Honest expectation: beating bookmakers is hard, and a model that ignores the market must be well calibrated on its own. Edges, if they exist, tend to sit in **second tiers, team news not yet priced in (injuries, lineups), and totals/BTTS**. The system is built to find out where you have an edge, and to show you clearly when you don't.

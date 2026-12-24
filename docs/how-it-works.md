@@ -336,8 +336,13 @@ result can't be told from luck yet, and the page says so instead of guessing. It
    each group with its range. A group whose range misses the line is clearly off.
 4. **Do the bets make money?** The forward test's pretend value and favourite bets (every match, one unit), and the
    strategies' slips in paper and real money: return per unit staked with its range, the return the model *claimed*
-   (its chance × the price − 1) against what it got, the hit rate against the chance it gave, and the price taken
-   against the closing price (CLV). Split by claimed edge, price, market and league.
+   (its chance × the price − 1) against what it got, and the hit rate against the chance it gave. Split by claimed
+   edge, price, market and league.
+   **Worth at the closing price** (since 2026-12-25) is the measure to judge betting rules by: the price taken × the
+   bookmakers' closing chance, their margin removed, − 1. The last price before kick-off is the best estimate of the real
+   chance there is, so this says what a bet should return in the long run without waiting for luck to even out: a 3%
+   return shows after about 16 bets, by wins and losses after about 13,000. A slip multiplies its matches and counts
+   only if each had a closing price; the same slip of several strategies counts once in the total.
 5. **How long until we can tell?** The matches (or bets) needed before a real gap of `performance.detect_logloss`
    (or a return of `performance.detect_roi`) would clear its range at the spread seen so far.
 

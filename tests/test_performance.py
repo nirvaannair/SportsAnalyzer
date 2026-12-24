@@ -103,6 +103,17 @@ def test_bet_stats_claimed_against_got() -> None:
     assert perf.bet_stats(frame.iloc[:0]) == {"n": 0}
 
 
+def test_what_bets_were_worth_at_the_closing_price(settings_override) -> None:
+    settings_override({"performance": {"min_group": 3}})
+    frame = pd.DataFrame({"league": ["A"] * 4 + ["B"] * 4, "stake": 1.0, "profit": [1.0, -1.0] * 4, "p": 0.5, "price": 2.0,
+                          "at_close": [-0.05, -0.06, -0.07, np.nan, -0.05, -0.06, np.nan, np.nan]})
+    worth = perf.bet_stats(frame)["at_close"]
+    assert worth["n"] == 5 and worth["mean"] == pytest.approx(-0.058) and worth["clear"]  # only bets with a closing price
+    rows = {r["key"]: r["at_close"] for r in perf.breakdown(frame, "league")["rows"]}
+    assert rows["A"]["clear"] and rows["B"]["n"] == 2 and not rows["B"]["clear"]  # two are too few to call clear
+    assert "at_close" not in perf.bet_stats(frame.drop(columns="at_close"))
+
+
 def test_needed_grows_with_the_spread(settings_override) -> None:
     settings_override({"evaluation": {"interval_z": 2.0}})
     assert perf.needed(1.0, 0.1) == 400 and perf.needed(2.0, 0.1) == 1600
@@ -233,6 +244,53 @@ async def test_report_on_a_small_season(db_session, settings_override) -> None:
     assert report["calibration"]["1x2"]["n"] == world["n"] * 3
     assert report["slips"]["paper"]["all"]["n"] == 2 and report["slips"]["real"]["all"]["n"] == 1
     assert report["slips"]["real"]["all"]["profit"] == 1.0
+
+
+async def test_bets_are_judged_by_the_closing_price(db_session, settings_override) -> None:
+    """The same price is worth more or less depending on where the market closed; a slip multiplies its matches, needs a
+    closing price for each of them, and counts once however many strategies made it."""
+    from sqlalchemy import select
+
+    from backend.database.models import BetLeg, ForwardPrediction, OddsQuote, Strategy, StrategyBet
+
+    settings_override({"strategies": {"default_model": "sharp"}, "performance": {"min_group": 2}})
+    await _world(db_session, 8)
+    matches = list(dict.fromkeys((await db_session.execute(select(ForwardPrediction.match_id)
+                                                           .order_by(ForwardPrediction.id))).scalars()))
+    closing = {matches[0]: 2.0, matches[1]: 2.5}  # home; the others have no closing price
+    for match_id, home in closing.items():
+        away = 1 / (1 - 1 / home)  # no margin, so the fair chance is 1 / price
+        for selection, price in (("home", home), ("draw", 2 * away), ("away", 2 * away)):
+            db_session.add(OddsQuote(match_id=match_id, source="odds_api", bookmaker="avg", market="1x2",
+                                     selection=selection, price=price, is_closing=True, captured_at=datetime.now(UTC)))
+    names = {}
+    for name in ("One", "Two"):
+        names[name] = Strategy(name=name, kind="value", bankroll_start=100.0, model="sharp")
+        db_session.add(names[name])
+    await db_session.flush()
+    for name, picks in (("One", matches[:2]), ("Two", matches[:2]), ("Two", matches[1:3])):
+        slip = StrategyBet(strategy_id=names[name].id, match_id=picks[0], market="multi", selection="multi",
+                           mode="paper", p_model=0.2, price=4.84, price_source="stake", edge=0.0, stake=1.0, status="lost", profit=-1.0,
+                           settled_at=datetime.now(UTC))
+        db_session.add(slip)
+        await db_session.flush()
+        for i, match_id in enumerate(picks):
+            db_session.add(BetLeg(strategy_bet_id=slip.id, leg_index=i, legs_total=2, label="Home", mode="paper",
+                                  match_id=match_id, market="1x2", selection="home", price=2.2, p_model=0.5,
+                                  status="lost", slip_status="lost"))
+    await db_session.flush()
+
+    report = await perf.report(db_session)
+    worth = report["value_bets"]["all"]["at_close"]  # pretend bets on home at 2.2 in every match
+    assert worth["n"] == 2 and worth["mean"] == pytest.approx((2.2 / 2.0 - 1 + 2.2 / 2.5 - 1) / 2, abs=1e-3)
+    assert report["value_bets"]["all"]["beat_close"] == 0.5
+    assert report["verdict"]["at_close"]["n"] == 2 and report["verdict"]["at_close"]["state"] == "unclear"
+    slip = 2.2 / 2.0 * 2.2 / 2.5 - 1
+    rows = {r["key"]: r for r in report["slips"]["paper"]["strategies"]["rows"]}
+    assert rows["Two"]["n"] == 2 and rows["Two"]["at_close"]["n"] == 1  # one of its slips has a match without a price
+    assert rows["Two"]["at_close"]["mean"] == pytest.approx(slip, abs=1e-3)  # prices are stored rounded
+    together = report["slips"]["paper"]["all"]["at_close"]
+    assert together["n"] == 1 and together["mean"] == pytest.approx(slip, abs=1e-3)  # the same slip twice
 
 
 async def test_report_with_nothing_settled(db_session) -> None:

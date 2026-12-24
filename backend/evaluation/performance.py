@@ -10,7 +10,9 @@ zero is reported as one that can't be told from chance (model review ML 9). The 
    finished training run's back-test.
 3. Are their chances honest? Calibration: matches the model gave 30-40% should happen about 35% of the time.
 4. Do the bets make money? The forward test's pretend bets (value and favourite rules, one unit each), the strategies'
-   slips (paper and real), the ROI the model claimed against the ROI it got, and closing-line value (CLV).
+   slips (paper and real), the ROI the model claimed against the ROI it got, and what the bets were worth at the
+   closing price (its margin removed). That last one is the yardstick for betting rules: wins and losses need thousands
+   of bets to show what it shows after dozens.
 5. How long until we can tell? Matches or bets needed before an edge of performance.detect_* would stand out.
 
 Prices are read here only to score and to pay out, never fed to a model (README section 5.0). Settings:
@@ -39,6 +41,7 @@ from backend.database.models import (
     StrategyBet,
     TrainingRun,
 )
+from backend.database.sql import any_of
 from backend.evaluation.bet_summary import REAL_MODES, band
 from backend.evaluation.metrics import EPS, load_prices, remove_margin
 from backend.evaluation.reference_prices import closing_values
@@ -238,7 +241,8 @@ def model_calibration(preds: pd.DataFrame, results: pd.DataFrame) -> dict[str, A
 
 def bet_stats(frame: pd.DataFrame, z: float | None = None) -> dict[str, Any]:
     """Settled bets (stake, profit, p, price): count, profit, ROI with its interval, the ROI the model claimed
-    (mean of p x price - 1), and the hit rate against the chance the model gave. `z`: see family_z."""
+    (mean of p x price - 1), the hit rate against the chance the model gave, and what the bets were worth at the
+    closing price (`at_close`, those that have one; see _at_close). `z`: see family_z."""
     if frame.empty:
         return {"n": 0}
     returns = frame["profit"].to_numpy(dtype=float) / frame["stake"].to_numpy(dtype=float)
@@ -257,6 +261,7 @@ def bet_stats(frame: pd.DataFrame, z: float | None = None) -> dict[str, Any]:
         "said": _round(float(np.nanmean(p))) if np.isfinite(p).any() else None,
         "hit_z": round((float(won.sum()) - expected) / math.sqrt(var), 2) if var > 0 else None,
         "mean_price": _round(float(frame["price"].mean()), 2) if frame["price"].notna().any() else None,
+        **({"at_close": spread(frame["at_close"], z)} if "at_close" in frame else {}),
     }
 
 
@@ -272,6 +277,8 @@ def breakdown(frame: pd.DataFrame, by: str) -> dict[str, Any]:
             # Too few to read: 4 bets that all lost have no spread, so their range shrinks to a point and would
             # look certain. Such a row is shown (dimmed) but never called clear.
             row["roi"]["clear"] = False
+        if row.get("at_close", {}).get("n", min_n) < min_n:
+            row["at_close"]["clear"] = False
     return {"rows": sorted(rows, key=lambda r: -r["n"]), "family": together}
 
 
@@ -303,25 +310,33 @@ async def _mock_bets(session: AsyncSession) -> pd.DataFrame:
 
 async def _slips(session: AsyncSession) -> pd.DataFrame:
     rows = (await session.execute(
-        select(Strategy.name, StrategyBet.mode, StrategyBet.market, StrategyBet.p_model, StrategyBet.price,
-               StrategyBet.stake, StrategyBet.profit, StrategyBet.settled_at, StrategyBet.created_at)
+        select(StrategyBet.id, Strategy.name, StrategyBet.mode, StrategyBet.market, StrategyBet.p_model,
+               StrategyBet.price, StrategyBet.stake, StrategyBet.profit, StrategyBet.settled_at, StrategyBet.created_at)
         .join(Strategy, Strategy.id == StrategyBet.strategy_id)
         .where(StrategyBet.status.in_(["won", "lost"]), StrategyBet.stake > 0)
     )).all()
-    frame = pd.DataFrame(rows, columns=["strategy", "mode", "market", "p", "price", "stake", "profit", "settled_at",
-                                        "created_at"])
+    frame = pd.DataFrame(rows, columns=["id", "strategy", "mode", "market", "p", "price", "stake", "profit",
+                                        "settled_at", "created_at"])
     frame["profit"] = frame["profit"].fillna(0.0)
     frame["money"] = np.where(frame["mode"].isin(REAL_MODES), "real", "paper")
     frame["at"] = frame["settled_at"].fillna(frame["created_at"])
-    return frame
+    return await _slips_at_close(session, frame)
 
 
-async def _legs(session: AsyncSession) -> pd.DataFrame:
+async def _slips_at_close(session: AsyncSession, slips: pd.DataFrame) -> pd.DataFrame:
+    """The slips with what each was worth at the closing prices (`at_close`): its legs' (price x closing chance)
+    multiplied, minus 1; its legs are from different matches. Empty unless every leg has a closing price. `picks`
+    names the slip's picks: strategies often make the same slip."""
     rows = (await session.execute(
-        select(BetLeg.mode, BetLeg.match_id, BetLeg.market, BetLeg.selection, BetLeg.price, BetLeg.p_model)
-        .where(BetLeg.status.in_(["won", "lost"]), BetLeg.slip_status != "void", BetLeg.match_id.is_not(None))
-    )).all()
-    return pd.DataFrame(rows, columns=["mode", "match_id", "market", "selection", "price", "p"])
+        select(BetLeg.strategy_bet_id, BetLeg.match_id, BetLeg.market, BetLeg.selection, BetLeg.price)
+        .where(any_of(BetLeg.strategy_bet_id, [int(i) for i in slips["id"]])))).all()
+    legs = await _at_close(session, pd.DataFrame(rows, columns=["slip", "match_id", "market", "selection", "price"]))
+    worth, picks = {}, {}
+    for slip, part in legs.groupby("slip"):
+        worth[slip] = float((1 + part["at_close"]).prod(skipna=False)) - 1
+        picks[slip] = str(sorted(zip(part["match_id"], part["market"], part["selection"], strict=True), key=str))
+    return slips.assign(at_close=np.array([worth.get(i, np.nan) for i in slips["id"]], dtype=float),
+                        picks=[picks.get(i, str(i)) for i in slips["id"]])
 
 
 async def _agreement(session: AsyncSession) -> pd.DataFrame:
@@ -342,9 +357,11 @@ async def _agreement(session: AsyncSession) -> pd.DataFrame:
         if leg.get("models_low") is None:
             continue  # a slip from before the models' views were kept
         picks.setdefault((r.match_id, r.market, r.selection), {
+            "match_id": r.match_id, "market": r.market, "selection": r.selection,
             "views": "agreed" if r.p_used - leg["models_low"] <= limit else "disputed", "p": r.p_used,
             "price": r.price, "stake": 1.0, "profit": r.price - 1 if r.status == "won" else -1.0})
-    return pd.DataFrame(list(picks.values()), columns=["views", "p", "price", "stake", "profit"])
+    return pd.DataFrame(list(picks.values()), columns=["match_id", "market", "selection", "views", "p", "price",
+                                                       "stake", "profit"])
 
 
 async def _latest_backtest(session: AsyncSession) -> tuple[int | None, dict[str, Any] | None]:
@@ -354,14 +371,15 @@ async def _latest_backtest(session: AsyncSession) -> tuple[int | None, dict[str,
     return (row[0], row[1]) if row else (None, None)
 
 
-async def _clv(session: AsyncSession, frame: pd.DataFrame) -> pd.Series:
-    """Each bet's price against the closing price (The Odds API's preferred bookmaker; reference_prices.py)."""
-    if frame.empty:
-        return pd.Series(dtype=float)
-    values = await closing_values(session, [(int(r.match_id), r.market, r.selection,
+async def _at_close(session: AsyncSession, frame: pd.DataFrame) -> pd.DataFrame:
+    """The bets with two columns from the last prices before kickoff (The Odds API; reference_prices.py), empty where a
+    match has none: `clv`, how much better the price was than the closing one, and `at_close`, what the bet was worth
+    then: its price x the closing chance with the bookmaker's margin removed, minus 1."""
+    values = await closing_values(session, [(None if pd.isna(r.match_id) else int(r.match_id), r.market, r.selection,
                                              None if pd.isna(r.price) else float(r.price))
                                             for r in frame.itertuples()])
-    return pd.Series([v["clv"] for v in values], index=frame.index, dtype=float)
+    return frame.assign(clv=np.array([v["clv"] for v in values], dtype=float),
+                        at_close=np.array([v["clv_fair"] for v in values], dtype=float))
 
 
 # --------------------------------------------------------------------------------------------- the report
@@ -370,7 +388,7 @@ async def _clv(session: AsyncSession, frame: pd.DataFrame) -> pd.Series:
 def _week(stamps: pd.Series) -> pd.Series:
     """Monday of each date's week, as YYYY-MM-DD."""
     dates = pd.to_datetime(stamps, utc=True).dt.tz_localize(None).dt.normalize()
-    return (dates - pd.to_timedelta(dates.dt.weekday, unit="D")).dt.strftime("%Y-%m-%d")
+    return (dates - pd.to_timedelta(dates.dt.day_of_week, unit="D")).dt.strftime("%Y-%m-%d")
 
 
 async def report(session: AsyncSession) -> dict[str, Any]:
@@ -436,11 +454,11 @@ async def report(session: AsyncSession) -> dict[str, Any]:
             value["claimed_edge"] = value["p"] * value["price"] - 1
             value["edge_band"] = value["claimed_edge"].map(lambda v: band(v, cfg("performance.edge_bands")))
             value["price_band"] = value["price"].map(lambda v: band(v, cfg("bets.price_bands")))
-            value["clv"] = await _clv(session, value)
+            value = await _at_close(session, value)
             stats = bet_stats(value)
             stats["needed"] = needed((stats["roi"] or {}).get("sd"), detect_roi)
             clv = value["clv"].dropna()
-            stats["clv"] = {**spread(clv.to_numpy()), "beat_close": _round(float((clv > 0).mean())) if len(clv) else None}
+            stats["beat_close"] = _round(float((clv > 0).mean())) if len(clv) else None
             out["value_bets"] = {"all": stats, **{by: breakdown(value, by) for by in
                                                     ("market", "league", "edge_band", "price_band")}}
         out["weekly"] = _weekly(mine, results, market, value if not bets.empty else pd.DataFrame())
@@ -458,21 +476,16 @@ async def report(session: AsyncSession) -> dict[str, Any]:
                                    "enough": enough})
         out["leagues"].sort(key=lambda r: -r["matches"])
 
-    # The strategies' slips, in paper and real money, and the legs' closing-line value.
+    # The strategies' slips, in paper and real money.
     slips = await _slips(session)
-    out["slips"] = {kind: {"all": bet_stats(part), "strategies": breakdown(part, "strategy")}
+    out["slips"] = {kind: {"all": {**bet_stats(part),
+                                   # the same slip of several strategies counts once, or a few would look like many
+                                   "at_close": spread(part.drop_duplicates("picks")["at_close"])},
+                           "strategies": breakdown(part, "strategy")}
                     for kind, part in slips.groupby("money")} if not slips.empty else {}
     picks = await _agreement(session)
     if not picks.empty:
-        out["agreement"] = breakdown(picks, "views")
-    legs = await _legs(session)
-    if not legs.empty:
-        legs["clv"] = await _clv(session, legs)
-        legs["money"] = np.where(legs["mode"].isin(REAL_MODES), "real", "paper")
-        out["legs_clv"] = {kind: {**spread(part["clv"].dropna().to_numpy()),
-                                  "beat_close": _round(float((part["clv"].dropna() > 0).mean()))
-                                  if part["clv"].notna().any() else None, "legs": int(len(part))}
-                           for kind, part in legs.groupby("money")}
+        out["agreement"] = breakdown(await _at_close(session, picks), "views")
     out["verdict"] = verdict(out)
     return out
 
@@ -527,8 +540,10 @@ def verdict(report: dict[str, Any]) -> dict[str, Any]:
         out["value_roi"] = {"state": state(value["roi"]), "roi": value["roi"]["mean"], "low": value["roi"]["low"],
                             "high": value["roi"]["high"], "claimed": value["claimed_roi"], "n": value["n"],
                             "needed": value.get("needed")}
-        clv = value.get("clv") or {}
-        out["clv"] = {"state": state(clv), "mean": clv.get("mean"), "n": clv.get("n"), "beat_close": clv.get("beat_close")}
+        worth = value["at_close"]
+        out["at_close"] = {"state": state(worth), "mean": worth["mean"], "low": worth["low"], "high": worth["high"],
+                           "n": worth["n"], "needed": needed(worth["sd"], report["detect"]["roi"]),
+                           "beat_close": value.get("beat_close")}
     cal = (report.get("calibration") or {}).get("1x2") or {}
     out["calibration"] = {"error": cal.get("error"), "clear_bins": cal.get("clear_bins"), "bins": len(cal.get("bins") or [])}
     return out
