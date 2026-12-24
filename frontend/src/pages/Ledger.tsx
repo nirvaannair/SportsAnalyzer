@@ -16,11 +16,12 @@ export default function Ledger() {
   const [status, setStatus] = useState('')
   const bets = useQuery({ queryKey: ['ledger', status], queryFn: () => api.ledger(status), refetchInterval: refresh('normal') })
   const rows = bets.data ?? []
+  const totals = useQuery({ queryKey: ['ledger', 'totals'], queryFn: api.betTotals, refetchInterval: refresh('normal') })
   // Real and pretend money are never added together.
-  const totals = (['real', 'paper'] as const).map((money) => {
-    const settled = rows.filter((b) => (b.status === 'won' || b.status === 'lost') && (b.mode === 'paper') === (money === 'paper'))
-    return { money, profit: settled.reduce((sum, b) => sum + (b.profit ?? 0), 0), staked: settled.reduce((sum, b) => sum + b.stake, 0) }
-  }).filter((t) => t.staked > 0)
+  const settled = (['real', 'paper'] as const).flatMap((money) => {
+    const total = totals.data?.[money]
+    return total ? [{ money, ...total }] : []
+  })
 
   return (
     <>
@@ -40,12 +41,12 @@ export default function Ledger() {
       />
       <Card>
         <CardHeader
-          title={`${rows.length} bets`}
-          aside={totals.length > 0 && (
+          title={`${rows.length} bets, newest first`}
+          aside={settled.length > 0 && (
             <span className="tabular text-xs text-zinc-500">
-              Settled ones: {totals.map((t, i) => (
+              All settled bets: {settled.map((t, i) => (
                 <Fragment key={t.money}>
-                  {i > 0 && ' · '}{t.money} <SignedRupees value={t.profit} /> ({((t.profit / t.staked) * 100).toFixed(1).replace('-', '−')}% ROI)
+                  {i > 0 && ' · '}{t.bets} {t.money} <SignedRupees value={t.profit} /> ({((t.profit / t.staked) * 100).toFixed(1).replace('-', '−')}% ROI)
                 </Fragment>
               ))}
             </span>

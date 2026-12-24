@@ -192,6 +192,9 @@ was 3.75 odds, 24% corrected chance, -10% value. In the back-test even the picks
   127.0.0.1 (0.008 s) whatever `.env` says.
 - **Dashboard:** strategy cards show the last check and its reason, and keep real and pretend money apart (they were
   added up); a side remark is no longer given as the reason; amounts and losses are written the same way everywhere.
+  The Bet ledger's total covers every settled bet (it added up only the newest 200, so older losses were missing).
+- **A page that can't be drawn loads itself again** (`ErrorBoundary.tsx`): at once, then once a minute. Just after an
+  update an open page has the new code but still the old settings, and somebody had to press "Reload page".
 - **Scraper log:** 182 of the last 200 warnings were Scrapy's own notices about old method signatures.
 
 **Changed on the assistant's judgement, paper only:** paper slips may bet picks that another model disputes

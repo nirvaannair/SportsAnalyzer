@@ -15,7 +15,7 @@ from backend.api.routes_stake import (
     add_price_answer,
     takes_variable,
 )
-from backend.api.routes_strategies import tracker
+from backend.api.routes_strategies import settled_totals, tracker
 from backend.autopilot import _reason, latest, record
 from backend.core.settings import cfg
 from backend.database.models import BetLeg, Match, StakeOperation
@@ -162,6 +162,8 @@ async def test_the_card_never_adds_pretend_money_to_real_money(db_session) -> No
     assert card["staked"] == 3.0 and card["returned"] == 3.6 and card["profit"] == 0.6
     assert card["waiting_to_roll"] == 1 and card["waiting_amount"] == 3.0  # the paper win isn't among them
     assert card["other"]["slips"] == 2 and card["other"]["profit"] == 8.06 and len(card["recent"]) == 3
+    assert await settled_totals(db_session) == {"real": {"bets": 3, "staked": 3.0, "profit": 0.6},
+                                                "paper": {"bets": 2, "staked": 2.0, "profit": 8.06}}
     strategy.mode = "paper"
     card = await tracker(db_session, strategy)
     assert card["money"] == "paper" and card["slips"] == 2 and card["other"]["slips"] == 3
