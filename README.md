@@ -156,6 +156,33 @@ Read this first in a new chat. Newest changes come first under the status table,
 | **Stop everything** button (owner, 2026-12-11) at the bottom of the dashboard's sidebar: after a confirmation it stops the API, dashboard, automation, training, the Stake helper's work, the log window, the database and Docker Desktop. Start again with the desktop shortcut | ✅ (see "Stop everything" below) | `backend/api/routes_system.py`, `backend/core/shutdown.py`, `stop.ps1 -Everything`, `StopButton.tsx`, `[stop_button]` |
 | **Inputs known days before kick-off** (2026-12-09, model review §3.2/§8): three new input groups from the API-Football Pro data, **squad strength** (the match-day squad rated on last season's player stats), **squad changes** (signed / gone since last season) and **last season's quality** (final table, xG, promoted / relegated). Off by default; auto-selection decides | ✅ built (see "Pre-kickoff inputs" below) | `backend/models/prekickoff.py`, `[features] squad` / `team_quality`, `tests/test_prekickoff.py` |
 
+### The correction is refitted before strategies bet (2026-12-24, night)
+
+Found while checking what the pick correction does when the models change. A training run replaces two things at once: the
+model's chances for upcoming matches, and the back-test the correction is learned from. The correction did refit itself,
+but in the forward-test step, which comes after the strategies in every cycle. So the first cycle after a training run bet
+on the new chances with the previous run's correction.
+
+- **Seen:** after run 19 (19 December) strategies ran at 07:42:03 UTC and the correction was refitted at 07:42:16. No slip
+  was built in that cycle, and the correction had moved only about 0.2 points. After runs 20 and 21 it was refitted
+  outside the loop in time, so real slip #245 had the right one.
+- **Why it matters:** after a bigger change to the models the old correction would be 2 to 3.5 points off for every 3 points
+  the model's chances moved, for one cycle, real slips included.
+
+**Fixed** (`fresh_correction` in `backend/strategies/engine.py`, `refresh` in `backend/evaluation/picks.py`): every strategy
+cycle, also from the "Run cycle now" button, refits the correction before any strategy plans a bet, if something it rests
+on has changed: a settled pick, a new back-test run, a `[picks]` or `[forward]` setting, or a start of the app (new code).
+
+- **If that refit fails**, no strategy bets while the stored correction belongs to a replaced back-test. The Autopilot page
+  says why, and the next cycle tries again. What was settled in that cycle stays settled.
+- **Faster:** asking takes under half a second. Before, every cycle read the back-test's 31,000 picks (10 to 14 seconds),
+  and 189 of the 201 checks in the log found nothing new.
+- The value rule, the odds and agreement limits and the bet sizes are as they were. No new settings.
+- **Left as it is:** a cycle that falls in the half minute between a training run storing its new back-test and its new live
+  chances (about 1 run in 25) still pairs the old chances with the new correction.
+
+Tests: `tests/test_correction_before_betting.py`.
+
 ### Both teams score: the correction had learned from the wrong bets (2026-12-24, night)
 
 Found while checking the live pages after the test in the next section. Of the 39 legs bet since the value rule went live
@@ -477,7 +504,8 @@ and the Overview page now shows all three in a **Learning from results** card
    soon as `automation.refresh_after_new_results` (1) new scores are in, at most once per
    `automation.refresh_after_results_gap_minutes` (60; a refresh takes about 7 minutes).
 2. **Chance correction (every 15-minute cycle).** Every settled bet leg and forward-test pick refits the pick
-   correction (`backend/evaluation/picks.py`), each live pick worth `picks.live_weight` (10) back-test picks. In a market
+   correction (`backend/evaluation/picks.py`), and so does a training run; since 2026-12-24 right before strategies bet.
+   Each live pick is worth `picks.live_weight` (10) back-test picks. In a market
    without back-test picks (both teams score) only legs that were value picks count, once each (since 2026-12-24). This is
    where the bets' wins and losses teach the app directly: which kinds of pick it over- or under-rates.
 3. **Model training (weekly).** Every finished match is a new training row; the models retrain every
@@ -1627,7 +1655,8 @@ the ML system.
   45 → 5, Value multi 2 → 0), so real betting mostly pauses until picks prove themselves. Switch:
   `picks.apply_to_strategies`. Odds-free: only the model's chance and the result go in (test
   `test_prices_never_enter_the_fit`); the models, forward test and training data are unchanged.
-- **Training uses it:** refitted every forward cycle; every training run stores the evidence (legs per result,
+- **Training uses it:** refitted every forward cycle (since 2026-12-24 also right before strategies bet, see
+  above); every training run stores the evidence (legs per result,
   correction score); the retrain now also starts early once `training.retrain_after_new_results` (200) matches have
   finished since the last run (still weekly otherwise).
 - Tests: `tests/test_bet_results.py` (Stake words, reconciliation, mismatch, manual orders, summary, Settled-list

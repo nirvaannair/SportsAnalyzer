@@ -52,6 +52,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 import numpy as np
 import pandas as pd
@@ -272,6 +273,15 @@ def _won(market: str, selection: str, home: int, away: int) -> int:
     return int(total > cfg("picks.goal_line") if selection == "over" else total < cfg("picks.goal_line"))
 
 
+async def backtest_runs(session: AsyncSession) -> dict[str, int]:
+    """The stored back-test run of each model in picks.backtest_models (empty: the strategies' default model). A training
+    run replaces it, so a new id means the model's chances changed."""
+    models = cfg("picks.backtest_models") or [cfg("strategies.default_model")]
+    newest = dict((await session.execute(select(ModelRun.model, func.max(ModelRun.id)).where(
+        ModelRun.model.in_(models), ModelRun.kind == "backtest").group_by(ModelRun.model))).all())
+    return {model: int(newest[model]) for model in models if model in newest}
+
+
 async def load_backtest_picks(session: AsyncSession) -> pd.DataFrame:
     """The value picks of the latest walk-forward back-test of each model in picks.backtest_models (empty: the
     strategies' default model): the forward test's value rule (forward.mock_picks) at football-data.co.uk's prices,
@@ -280,11 +290,7 @@ async def load_backtest_picks(session: AsyncSession) -> pd.DataFrame:
     from backend.forward import mock_picks
 
     rows: list[dict[str, Any]] = []
-    for model in cfg("picks.backtest_models") or [cfg("strategies.default_model")]:
-        run_id = (await session.execute(select(func.max(ModelRun.id)).where(
-            ModelRun.model == model, ModelRun.kind == "backtest"))).scalar_one()
-        if run_id is None:
-            continue
+    for model, run_id in (await backtest_runs(session)).items():
         found = (await session.execute(
             select(Prediction.match_id, Prediction.p_home, Prediction.p_draw, Prediction.p_away, Prediction.p_over25,
                    Match.home_goals, Match.away_goals, Match.match_date, Competition.code)
@@ -372,6 +378,26 @@ def _signature(frame: pd.DataFrame) -> str:
     return f"{len(frame)}:{int(frame['won'].sum())}:{int(frame['match_id'].sum())}" if not frame.empty else "0"
 
 
+# New with every start of the app: new code may read or fit the picks differently, so each start refits once.
+_START = uuid4().hex
+
+
+async def _basis(session: AsyncSession) -> dict[str, Any]:
+    """What the map rests on besides the live picks, without reading the back-test's picks (the slow part)."""
+    rules = {name: sorted(cfg(name).items()) for name in ("picks", "forward")}
+    return {"runs": await backtest_runs(session) if cfg("picks.fit_on_backtest") else {},
+            "settings": repr(rules), "start": _START}
+
+
+async def outdated(session: AsyncSession) -> bool:
+    """Do strategies use a map fitted on a back-test that a later training run has replaced?"""
+    state = await load_state(session)
+    if not (state.get("active") and cfg("picks.apply_to_strategies") and cfg("picks.fit_on_backtest")):
+        return False
+    basis = state.get("signature")
+    return (basis.get("runs") if isinstance(basis, dict) else None) != await backtest_runs(session)
+
+
 SOURCE_NAMES = {"forward": "forward-test value picks", "bets": "bet legs"}
 
 
@@ -390,20 +416,22 @@ def judge_by_source(backtest: pd.DataFrame, live: pd.DataFrame) -> dict[str, dic
 
 
 async def refresh(session: AsyncSession, force: bool = False) -> dict[str, Any]:
-    """Refit the map (and its cross-validated check) when new picks have settled."""
+    """Refit the map (and its cross-validated check) when something it rests on changed: a settled pick, the back-test
+    (every training run replaces it), a setting, or the app was started. Finding out is cheap, so strategies ask right
+    before they bet (strategies/engine.py, fresh_correction)."""
     import asyncio
 
+    current = await load_state(session)
+    basis = await _basis(session)  # read before the picks: a back-test replaced meanwhile shows at the next check
+    if not force and current.get("signature") == {
+            **basis, "live": _signature(await load_picks(session, current.get("backtested") or ()))}:
+        return {"picks": "unchanged", "n_unique": current.get("n_unique", 0)}
     backtest = await load_backtest_picks(session) if cfg("picks.fit_on_backtest") else pd.DataFrame(columns=COLUMNS)
     backtested = sorted(set(backtest["market"]))
     live = await load_picks(session, backtested)
     if not live.empty:  # a match the live picks hold counts once, as its live pick
         backtest = backtest[~backtest["match_id"].isin(live["match_id"])]
     frame = pd.concat([f for f in (backtest, live) if not f.empty] or [live], ignore_index=True)
-    current = await load_state(session)
-    signature = f"{_signature(live)}|{_signature(backtest)}"
-    settings_stamp = repr(sorted(cfg("picks").items()))
-    if not force and current.get("signature") == signature and current.get("settings") == settings_stamp:
-        return {"picks": "unchanged", "n_unique": current.get("n_unique", 0)}
     if frame.empty:
         state: dict[str, Any] = {"active": False, "n_picks": 0, "n_unique": 0, "pooled": {"a": 0.0, "b": 1.0, "n": 0},
                                  "leagues": {}, "markets": {}, "models": {}}
@@ -416,7 +444,7 @@ async def refresh(session: AsyncSession, force: bool = False) -> dict[str, Any]:
     state["check"] = await asyncio.to_thread(judge, backtest, live)
     state["check_by_source"] = await asyncio.to_thread(judge_by_source, backtest, live)
     state["active"] = bool(cfg("picks.enabled")) and state["check"]["passed"]
-    state.update(signature=signature, settings=settings_stamp, fitted_at=datetime.now(UTC).isoformat(),
+    state.update(signature={**basis, "live": _signature(live)}, fitted_at=datetime.now(UTC).isoformat(),
                  backtested=backtested)
     statement = insert(AppSetting).values(key=STATE_KEY, value=state)
     await session.execute(statement.on_conflict_do_update(index_elements=["key"], set_={"value": statement.excluded.value}))
