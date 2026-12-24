@@ -545,8 +545,8 @@ def extra_features(matches: pd.DataFrame, inputs: dict[str, pd.DataFrame]) -> pd
         part = per_side[per_side["side"] == side].drop(columns=["side"])
         wide = wide.merge(part.rename(columns={c: f"{side}_{c}" for c in part.columns if c != "match_id"}),
                           on="match_id", how="left")
-    wide["ce_elo_diff"] = wide["home_ce_elo"] - wide["away_ce_elo"]
-    return wide[["match_id", *EXTRA_COLUMNS]]
+    gap = (wide["home_ce_elo"] - wide["away_ce_elo"]).rename("ce_elo_diff")
+    return pd.concat([wide, gap], axis=1)[["match_id", *EXTRA_COLUMNS]]
 
 
 def clubelo_csv(text: str) -> pd.DataFrame:

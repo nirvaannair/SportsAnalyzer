@@ -187,7 +187,13 @@ from earlier ones only; log loss, lower is better:
   the seasons since 2023, whose results set none of its settings. An input group counts from 0.0003.
 - XGBoost and the neural net are still trained. The ML ensemble (the betting model) keeps a model only while it makes the
   ensemble better, which each training run decides. In these seasons that left the regression alone.
-- Every page shows the new model, and "why" on Live analysis and Bet slips now explains the model that bets.
+- **Live since run 22 (25 December, 26 minutes).** On the app's own back-test, 32,314 matches from 2018/19 on, the ensemble
+  went from 1.0187 / 0.6776 / 0.6853 to **1.0160 / 0.6761 / 0.6846**. It kept only the regression, whose tuning kept the
+  settings as they were. The new ratings also helped the neural net (1.0194 to 1.0175 on 1X2), XGBoost (1.0207 to 1.0191),
+  Dixon-Coles (1.0261 to 1.0245) and the blend (1.0245 to 1.0227).
+- Every page shows the new model, and "why" on Live analysis and Bet slips now explains the model that bets. A training run
+  also saves the inputs these reasons are worked out from. Until then only the prediction refresh did, so after run 22, the
+  first with the new ratings, the reasons failed until the next refresh.
 - Its settings tune themselves like the others' (`[tuning.space.reg]`), on the processor.
 
 **What it is worth against the prices:** on 1X2 still nothing the prices don't know already. On over/under it now adds a
@@ -218,14 +224,21 @@ bookmaker prices, value at 0%+ by the corrected chance unless noted; loss per sl
 - **An automatic training run waits while the computer is busy**: a game or another program on the graphics card, or little
   memory free (`training.wait`), at most `longest_days` past the weekly date. The Overview ("Learning from results") says
   what it waits for. Training and pattern runs have low priority too. The Start button never waits.
+- **Matrix calculations use one processor thread** (`background.matrix_threads`, `backend/__init__.py`), not all 12, which
+  mostly waited for each other. A fit of the regression takes 2.4 seconds instead of about 13, though it is now solved
+  exactly (its chances were up to 0.5 points off, 0.08 on average). A tuning try takes 4 seconds instead of about 26, a
+  Dixon-Coles fit 19 milliseconds instead of 33.
 - **The GPU** trains XGBoost and the neural nets. The new model doesn't need it, and the larger GPU models tried so far
   predicted unseen seasons worse, so nothing found yet is worth running on it between training runs.
 
 **Tested and not used:** the other collected data groups on top of the new model (nothing or worse), averaging the regression
 with XGBoost or the nets (slightly worse) or with the match-history network (0.0000 ±0.0004), ranking picks by value, Kelly
-share or a mix (none better than the best chance).
+share or a mix (none better than the best chance), counting old matches less (half-lives of 2 to 16 years: worse or the
+same), and boosted trees that start from the regression's chances and only learn what it misses (worse from the first
+rounds on). That last one says the regression already takes what these inputs hold: a better model needs new information,
+not a bigger model.
 
-Tests: `tests/test_chances_and_regression.py`, `tests/test_refresh_process.py`.
+Tests: `tests/test_chances_and_regression.py`, `tests/test_refresh_process.py`, `tests/test_training_store.py`.
 
 ### The correction is refitted before strategies bet (2026-12-24, night)
 
@@ -249,8 +262,9 @@ on has changed: a settled pick, a new back-test run, a `[picks]` or `[forward]` 
 - **Faster:** asking takes under half a second. Before, every cycle read the back-test's 31,000 picks (10 to 14 seconds),
   and 189 of the 201 checks in the log found nothing new.
 - The value rule, the odds and agreement limits and the bet sizes are as they were. No new settings.
-- **Left as it is:** a cycle that falls in the half minute between a training run storing its new back-test and its new live
-  chances (about 1 run in 25) still pairs the old chances with the new correction.
+- **Closed on 25 December:** a cycle that fell in the half minute between a training run storing its new back-test and its new
+  live chances (about 1 run in 25) still paired the old chances with the new correction. Both now change in one step
+  (`_train` in `backend/training.py`, `tests/test_training_store.py`).
 
 Tests: `tests/test_correction_before_betting.py`.
 
