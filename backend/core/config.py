@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -50,6 +50,18 @@ class DatabaseSettings(BaseSettings):
         ge=0,
         description="Connection recycle interval.",
     )
+
+    @field_validator("url")
+    @classmethod
+    def ipv4_address(cls, value: str) -> str:
+        """
+        Use 127.0.0.1 where the address says localhost.
+
+        Windows tries localhost as IPv6 (::1) first, and Docker publishes
+        Postgres on IPv4 only: every new connection waited 2 seconds for that
+        attempt to fail, in the app and in each database test (2026-12-24).
+        """
+        return value.replace("@localhost:", "@127.0.0.1:")
 
 
 class ProviderSettings(BaseSettings):

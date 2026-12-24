@@ -17,7 +17,6 @@ from backend.core.settings import cfg
 log = logging.getLogger(__name__)
 
 
-
 def retry_after_seconds(value: bytes | str | None) -> float | None:
     if not value:
         return None
@@ -38,7 +37,7 @@ class RateLimitWaitMiddleware:
     def from_crawler(cls, crawler):
         return cls(crawler)
 
-    def process_response(self, request, response, spider):
+    def process_response(self, request, response):
         if response.status not in cfg("scraper.rate_limit.wait_codes"):
             self.wait_s = cfg("scraper.rate_limit.first_wait_seconds")  # the site is happy again
             return response

@@ -16,6 +16,7 @@ Identity review page.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 from difflib import SequenceMatcher
@@ -37,17 +38,25 @@ def _normalizer(words: tuple[str, ...]) -> EntityNameNormalizer:
     return EntityNameNormalizer(remove_tokens=list(words))
 
 
-
-def normalize(name: str) -> str:
+@lru_cache(maxsize=20_000)
+def _normalized(name: str, words: tuple[str, ...]) -> str:
     try:
-        return _normalizer(tuple(cfg("identity.name_noise_words"))).normalize(name).normalized
+        return _normalizer(words).normalize(name).normalized
     except ValueError:
         return name.casefold().strip()
 
 
+def normalize(name: str) -> str:
+    return _normalized(name, tuple(cfg("identity.name_noise_words")))
+
+
 def name_similarity(a: str, b: str) -> float:
     """0..1. Combines character similarity with abbreviation-aware token overlap."""
-    na, nb = normalize(a), normalize(b)
+    return _similarity(normalize(a), normalize(b))
+
+
+@lru_cache(maxsize=200_000)
+def _similarity(na: str, nb: str) -> float:
     if na == nb:
         return 1.0
     ratio = SequenceMatcher(None, na, nb).ratio()
@@ -56,6 +65,40 @@ def name_similarity(a: str, b: str) -> float:
     hits = sum(1 for x in ta if any(y.startswith(x) or x.startswith(y) for y in tb))
     overlap = hits / max(len(ta), len(tb))
     return max(ratio, 0.5 * ratio + 0.5 * overlap)
+
+
+async def club_names(session: AsyncSession) -> dict[int, frozenset[str]]:
+    """Team id -> every name used for that club: ours, and each provider's whose link to it is active (made by shared
+    results, or on Identity review). Our short names alone hide clubs from a source that writes them out: Stake's
+    "Queens Park Rangers", "Olympique Lyonnais" and "Real Sociedad San Sebastian" were never linked to QPR, Lyon and
+    Sociedad, so no match of theirs could be bet (until 2026-12-24)."""
+    names = {team_id: {name} for team_id, name in (await session.execute(select(Team.id, Team.name))).all()}
+    for team_id, label in (await session.execute(select(
+            ProviderEntityMapping.canonical_id, ProviderEntityMapping.provider_label).where(
+            ProviderEntityMapping.entity_type == "team",
+            ProviderEntityMapping.status == MappingStatus.ACTIVE.value))).all():
+        if team_id in names:
+            names[team_id].add(label)
+    return {team_id: frozenset(known) for team_id, known in names.items()}
+
+
+def club_similarity(name: str | None, known: Collection[str]) -> float:
+    """How well a provider's club name fits the closest of the names we know for a club (0..1)."""
+    return _club_similarity(name or "", frozenset(known), tuple(cfg("identity.name_noise_words")))
+
+
+@lru_cache(maxsize=50_000)  # the bet slips page asks this for every price of every match, each time the same
+def _club_similarity(name: str, known: frozenset[str], words: tuple[str, ...]) -> float:
+    return max((_similarity(_normalized(name, words), _normalized(k, words)) for k in known), default=0.0)
+
+
+def is_club(name: str | None, team_id: int, clubs: Mapping[int, Collection[str]], minimum: float) -> bool:
+    """Whether a provider's club name means this club: it fits one of its names at least this well, and no other of
+    `clubs` (the league's clubs) as well. A minimum alone lets a similar neighbour through ("Swansea City" for
+    Cardiff's opponent, "Real Betis" for Real Madrid): on 456 Stake matches it accepted 19 wrong games and 19 with the
+    sides swapped, while this rule accepted every right one and none of those (2026-12-24)."""
+    own = club_similarity(name, clubs[team_id])
+    return own >= minimum and all(club_similarity(name, known) < own for other, known in clubs.items() if other != team_id)
 
 
 @dataclass

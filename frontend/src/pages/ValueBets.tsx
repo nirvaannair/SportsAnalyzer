@@ -4,6 +4,7 @@ import { useState } from 'react'
 import MatchAnalysisDialog from '../components/MatchAnalysis'
 import { Badge, Card, CardHeader, EmptyState, PageHeader, Stat, Stats } from '../components/ui'
 import { api } from '../lib/api'
+import { rupees } from '../lib/format'
 import { leagues, refresh, setting } from '../lib/settings'
 
 const MARKETS: Record<string, string> = { '': 'All markets', '1x2': 'Result', ou25: 'Goals 2.5', btts: 'Both score' }
@@ -67,8 +68,8 @@ function MultiSlip({ onOpen }: { onOpen: (id: number) => void }) {
             <Stat label="Model chance all win" value={pct(slip.p)} />
             <Stat label="Value on the slip" value={signedPct(slip.edge)}
               hint={slip.edge < 0 ? 'Below the price: this strategy picks the likeliest slip, not value' : undefined} />
-            <Stat label="Stake" value={`₹${slip.stake.toLocaleString('en-IN')}`} />
-            <Stat label="Returns if all win" value={`₹${slip.returns.toLocaleString('en-IN')}`} />
+            <Stat label="Stake" value={rupees(slip.stake)} />
+            <Stat label="Returns if all win" value={rupees(slip.returns)} />
           </Stats>
           <p className="mt-2 text-xs text-zinc-500">
             Preview only. The strategy builds the slip with the best chance by the model within its total odds, and

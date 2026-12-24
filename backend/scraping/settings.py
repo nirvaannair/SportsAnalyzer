@@ -35,6 +35,7 @@ SETTINGS: dict = {
     "SPIDER_MODULES": ["backend.scraping.spiders"],
     "LOG_LEVEL": "INFO",
     "TELNETCONSOLE_ENABLED": False,
+    "MEMUSAGE_ENABLED": False,  # needs a Unix-only module: on Windows it only logged a warning on every run
 }
 
 

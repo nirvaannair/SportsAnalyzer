@@ -442,8 +442,16 @@ def _stake_result_overdue():
     return StrategyBet.settled_at < datetime.now(UTC) - timedelta(days=days)
 
 
+def roll_order(strategy: Strategy) -> tuple:
+    """The order won slips roll on in: oldest result first. With the strategy on real money its real wins go before
+    paper ones: a paper win first in the queue held up every real win behind it, and would have taken the matches
+    they need (2026-12-24: paper slip #186 before six real wins)."""
+    oldest = (StrategyBet.settled_at, StrategyBet.id)
+    return (StrategyBet.mode.in_(REAL_MODES).desc(), *oldest) if strategy.mode in REAL_MODES else oldest
+
+
 async def chain_waiting(session: AsyncSession, strategy: Strategy) -> StrategyBet | None:
-    """The oldest won bet of this strategy whose return is ready to roll on. A real (Stake) slip is ready only
+    """The won bet of this strategy whose return rolls on next (roll_order), of those that are ready. A real (Stake) slip is ready only
     once Stake's own result is in, so the next slip stakes what Stake actually paid (bet_results.sync puts
     Stake's payout into its profit), or once that result is overdue (_stake_result_overdue).
 
@@ -454,7 +462,7 @@ async def chain_waiting(session: AsyncSession, strategy: Strategy) -> StrategyBe
     if strategy.mode not in REAL_MODES:
         ready = StrategyBet.mode.not_in(REAL_MODES)
     return (await session.execute(_unrolled_wins(strategy).where(ready)
-                                  .order_by(StrategyBet.settled_at, StrategyBet.id).limit(1))).scalars().first()
+                                  .order_by(*roll_order(strategy)).limit(1))).scalars().first()
 
 
 async def chain_awaiting_stake(session: AsyncSession, strategy: Strategy) -> StrategyBet | None:
@@ -602,7 +610,7 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
                                         max_price=leg_max_price(strategy, real), markets=strategy.markets,
                                         real_money=real,
                                         min_prob=strategy.min_prob, max_prob=strategy.max_prob)
-            if checks and not models_agree(c):
+            if checks and not models_agree(c, real):
                 failed.append("agree")
             if not failed:
                 candidates.append(c)
@@ -673,11 +681,16 @@ def has_value_rule(strategy: Strategy) -> bool:
     return strategy.pick_by != "chance" or leg_value_floor(strategy) > -1
 
 
-def models_agree(c: Candidate) -> bool:
+def max_disagreement(real: bool) -> float:
+    """How far below the strategy's model another model's chance may be: strategies.simple.max_disagreement for real
+    slips, paper_max_disagreement for paper ones (1 = never a reason to drop a pick)."""
+    return float(cfg("strategies.simple.max_disagreement" if real else "strategies.simple.paper_max_disagreement"))
+
+
+def models_agree(c: Candidate, real: bool = True) -> bool:
     """Simple setup: enough check models have this pick and none is far less sure than the strategy's model."""
-    simple = cfg("strategies.simple")
-    return (c.models_n >= simple["min_models"] and c.models_low is not None
-            and c.p - c.models_low <= simple["max_disagreement"])
+    return (c.models_n >= cfg("strategies.simple.min_models") and c.models_low is not None
+            and c.p - c.models_low <= max_disagreement(real))
 
 
 def target_window(strategy: Strategy) -> list[float] | None:
@@ -717,6 +730,8 @@ def _short_of_a_slip(strategy: Strategy, candidates: list[Candidate], value: str
     for c in candidates:
         lowest[c.match_id] = min(c.price, lowest.get(c.match_id, c.price))
     need, have = strategy.multi_legs or cfg("strategies.simple.min_legs"), len(lowest)
+    if not have:
+        return f"no match has a pick that passes every rule{value}; a slip needs {need}"
     if have < need:
         matches = "match has" if have == 1 else "matches have"
         return f"only {have} {matches} a pick that passes every rule{value}; a slip needs {need}"
@@ -780,7 +795,15 @@ async def plan(session: AsyncSession, strategy: Strategy,
            else strategy.max_stake)
     out: dict[str, Any] = {"real": real, "mode": mode, "available": bank.available, "analysed": gathered["analysed"],
                            "priced": gathered["priced"], "candidates": len(candidates), "bets": [], "notes": [],
-                           "skipped": None}
+                           "skipped": None, "why": None}
+
+    def no_bet(why: str) -> dict[str, Any]:
+        """Nothing is bet, and `why` is the reason; `notes` also carries side remarks (a win rolling on in its own
+        mode, a payout still to come), which must never be shown as the reason."""
+        out["why"] = why
+        out["notes"].append(why)
+        return out
+
     from backend.execution.bettable import describe
 
     # Side information, not the reason for (not) betting: shown after the reason.
@@ -790,16 +813,14 @@ async def plan(session: AsyncSession, strategy: Strategy,
         out["gathered"] = gathered
     if real:  # never more than is actually in the Stake wallet, and never without knowing what that is
         if not reading["fresh"]:
-            out["notes"].append(wallet_problem(reading))
-            return out
+            return no_bet(wallet_problem(reading))
         cap = min(cap, reading["available"])
         out["wallet"] = reading["available"]
     sure = await sure_rule(session, reading)  # big wallet: only selections the models are very sure of
     if sure is not None:
         out["sure_mode"] = sure
         if sure["blocked"]:
-            out["notes"].append(sure["blocked"])
-            return out
+            return no_bet(sure["blocked"])
         before = candidates
         candidates = very_sure(candidates, sure["min_chance"], sure["min_edge"])
         out["candidates"] = len(candidates)
@@ -828,8 +849,7 @@ async def plan(session: AsyncSession, strategy: Strategy,
     ladder = strategy.kind == "compound"
     if ladder:
         if bank.open_stakes > 0:
-            out["notes"].append(await _waiting_note(session, strategy))
-            return out
+            return no_bet(await _waiting_note(session, strategy))
         wanted, out["flow_step"] = await ladder_next(session, strategy)
         out["ladder_stake"] = wanted
 
@@ -852,20 +872,16 @@ async def plan(session: AsyncSession, strategy: Strategy,
     new_flow = out["flow_step"] == 1
     if strategy.bet_style == "multi":
         if new_flow and flows_today >= strategy.max_flows_per_day:
-            out["notes"].append(flows_note(strategy, flows_today))
-            return out
+            return no_bet(flows_note(strategy, flows_today))
         multi = await asyncio.to_thread(choose_multi, strategy, candidates)
         if multi is None:
-            out["notes"].append(_no_multi_note(strategy, candidates))
-            return out
+            return no_bet(_no_multi_note(strategy, candidates))
         if sure is not None and not very_sure([multi], sure["min_chance"], sure["min_edge"]):
-            out["notes"].append(f"best slip has a {multi.p:.0%} chance and {multi.edge:.0%} value: "
-                                f"not sure enough for only-very-sure mode")
-            return out
+            return no_bet(f"best slip has a {multi.p:.0%} chance and {multi.edge:.0%} value: "
+                          f"not sure enough for only-very-sure mode")
         stake = size(multi.p, multi.price, bank.available)
         if stake <= 0:
-            out["notes"].append("stake below the minimum")
-            return out
+            return no_bet("stake below the minimum")
         out["bets"].append({"multi": multi, "stake": stake})
         return out
     available = bank.available
@@ -875,7 +891,10 @@ async def plan(session: AsyncSession, strategy: Strategy,
     for c in singles:
         # Every single is a new flow of its own, except the one bet that rolls on a waiting win or ladder step.
         if new_flow and flows_today + len(out["bets"]) >= strategy.max_flows_per_day:
-            out["notes"].append(flows_note(strategy, flows_today + len(out["bets"])))
+            used_up = flows_note(strategy, flows_today + len(out["bets"]))
+            if not out["bets"]:
+                return no_bet(used_up)
+            out["notes"].append(used_up)
             break
         stake = size(c.p, c.price, available)
         if stake <= 0:
@@ -888,9 +907,12 @@ async def plan(session: AsyncSession, strategy: Strategy,
 
 
 def _leg_json(c: Candidate) -> dict[str, Any]:
+    """models_low: the least sure check model's chance, so the Performance report can tell whether picks a model
+    disputed do worse than the ones they all agreed on (strategies.simple.paper_max_disagreement)."""
     return {"match_id": c.match_id, "market": c.market, "selection": c.selection, "p": round(c.p, 4),
             "p_raw": round(c.p if c.p_raw is None else c.p_raw, 4),
             "p_untempered": None if c.p_untempered is None else round(c.p_untempered, 4),
+            "models_low": None if c.models_low is None else round(c.models_low, 4),
             "price": c.price, "outcome_id": c.outcome_id, "price_source": c.price_source}
 
 
@@ -898,10 +920,11 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
     if strategy.archived or not strategy.enabled or strategy.paused_reason:
         return {"created": 0, "skipped": "disabled" if not strategy.enabled or strategy.archived else "paused"}
     planned = await plan(session, strategy)
-    real, notes, created = planned["real"], list(planned["notes"]), 0
+    real, notes, created, why = planned["real"], list(planned["notes"]), 0, planned["why"]
     mode = planned["mode"]  # a chain keeps its own mode (slip_mode)
     if not planned["bets"] and not notes and not planned["candidates"]:
-        notes.append("no selection passed its filters (value, price and chance limits)")
+        why = "no selection passed its filters (value, price and chance limits)"
+        notes.append(why)
     sure = planned.get("sure_mode")
     if sure and not sure["blocked"]:
         notes.insert(0, sure_note(sure))
@@ -941,7 +964,8 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
                                                  source=f"strategy:{strategy.name}",
                                                  auto_approve=mode == "auto", match_id=first)
             except GuardrailError as exc:
-                notes.append(str(exc))
+                why = str(exc)
+                notes.append(why)
                 decision["result"] = f"blocked: {exc}"
                 continue
             bet.stake_order_id = order.id
@@ -953,8 +977,8 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
         created += 1
     await session.flush()
     return {"created": created, "candidates": planned["candidates"], "analysed": planned["analysed"],
-            "priced": planned["priced"], "notes": notes, "skipped_prices": planned["skipped"],
-            "decisions": decisions, "sure_mode": bool(sure)}
+            "priced": planned["priced"], "notes": notes, "why": None if created else why,
+            "skipped_prices": planned["skipped"], "decisions": decisions, "sure_mode": bool(sure)}
 
 
 async def apply_drawdown_stop(session: AsyncSession, strategy: Strategy) -> bool:

@@ -327,9 +327,11 @@ async def status(session: AsyncSession) -> dict[str, Any]:
     by_source: dict[str, int] = {}
     for source in rows:
         by_source[source or "football-data.co.uk"] = by_source.get(source or "football-data.co.uk", 0) + 1
-    waiting = (await session.execute(
+    now = datetime.now(UTC)
+    waiting = (await session.execute(  # after no_result_void_hours a match is void (settlement.void_reason), not waiting
         select(Match.id).where(Match.status == "scheduled",
-                               Match.kickoff_at <= datetime.now(UTC) - timedelta(minutes=cfg("results.stake_after_minutes")),
+                               Match.kickoff_at <= now - timedelta(minutes=cfg("results.stake_after_minutes")),
+                               Match.kickoff_at > now - timedelta(hours=cfg("results.no_result_void_hours")),
                                Match.match_date >= date.today() - timedelta(days=cfg("results.days_back")))
     )).scalars().all()
     return {"recent_by_source": by_source, "waiting_for_result": len(waiting), **state}

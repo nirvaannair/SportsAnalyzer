@@ -33,17 +33,18 @@ def assert_no_betting_data(data: Any, path: str = "") -> None:
 class SaveItemsPipeline:
     """Upsert each item into scraped_items (one row per spider/type/key)."""
 
-    def __init__(self, run_id: int | None) -> None:
-        self.run_id = run_id
+    def __init__(self, crawler) -> None:
+        self.crawler = crawler
+        self.run_id = crawler.settings.getint("SA_RUN_ID") or None
 
     @classmethod
     def from_crawler(cls, crawler):
-        return cls(crawler.settings.getint("SA_RUN_ID") or None)
+        return cls(crawler)
 
-    def process_item(self, item: dict[str, Any], spider):
+    def process_item(self, item: dict[str, Any]):
         assert_no_betting_data(item["data"])
         statement = insert(ScrapedItem).values(
-            run_id=self.run_id, spider=spider.name, item_type=item["item_type"], key=item["key"],
+            run_id=self.run_id, spider=self.crawler.spider.name, item_type=item["item_type"], key=item["key"],
             source_url=item["source_url"], data=item["data"],
         )
         statement = statement.on_conflict_do_update(
@@ -54,7 +55,7 @@ class SaveItemsPipeline:
         )
         with engine().begin() as connection:
             connection.execute(statement)
-        spider.crawler.stats.inc_value(f"sa/items/{item['item_type']}")
+        self.crawler.stats.inc_value(f"sa/items/{item['item_type']}")
         return item
 
 

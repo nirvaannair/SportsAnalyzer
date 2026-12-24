@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { rupees } from '../lib/format'
 
 /** Where a page's <Guide> puts its "What am I looking at?" toggle. */
 export const GUIDE_SLOT_ID = 'guide-slot'
@@ -66,8 +67,8 @@ export function Stat({ label, value, hint }: { label: string; value: string; hin
 }
 
 /** Signed rupees the way a statement prints them: "+₹1.10", "−₹15.94" (true minus sign), green or red. */
-export function SignedRupees({ value, digits = 2 }: { value: number; digits?: number }) {
-  const text = `${value < 0 ? '−' : value > 0 ? '+' : ''}₹${Math.abs(value).toLocaleString('en-IN', { maximumFractionDigits: digits })}`
+export function SignedRupees({ value }: { value: number }) {
+  const text = `${value < 0 ? '−' : value > 0 ? '+' : ''}${rupees(Math.abs(value))}`
   return <span className={`tabular ${value < 0 ? 'text-rose-400' : value > 0 ? 'text-emerald-400' : ''}`}>{text}</span>
 }
 

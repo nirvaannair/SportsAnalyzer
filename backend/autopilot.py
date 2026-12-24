@@ -34,16 +34,18 @@ def _reason(result: dict[str, Any]) -> str:
         return result.get("paused") or "Paused by its drawdown stop."
     if result.get("created"):
         return f"Made {result['created']} bet{'s' if result['created'] > 1 else ''}."
-    notes = result.get("notes") or []
-    if notes:
+    notes, why = result.get("notes") or [], result.get("why")
+    if why:
+        text = f"No bet: {why}."
+    elif notes:
         text = "No bet: " + "; ".join(notes) + "."
     elif not result.get("candidates"):
         text = "No bet: no selection passed its filters (value, price and chance limits)."
     else:
         text = "No bet this cycle."
-    # Stake prices that failed the checks are a side note, never the reason itself.
-    skipped = result.get("skipped_prices")
-    return f"{text} (Also: {skipped}.)" if skipped else text
+    # Remarks that aren't the reason, and Stake prices that failed the checks, come after it.
+    also = [n for n in notes if why and n != why] + [s for s in [result.get("skipped_prices")] if s]
+    return f"{text} (Also: {'; '.join(also)}.)" if also else text
 
 
 async def record(session: AsyncSession, report: dict[str, Any], trigger: str) -> None:
@@ -62,6 +64,18 @@ async def record(session: AsyncSession, report: dict[str, Any], trigger: str) ->
     statement = insert(AppSetting).values(key=LOG_KEY, value=log)
     await session.execute(statement.on_conflict_do_update(index_elements=["key"],
                                                           set_={"value": statement.excluded.value}))
+
+
+async def latest(session: AsyncSession) -> dict[int, dict[str, Any]]:
+    """What the newest cycle did with each strategy (strategy id -> when, the reason, and how many matches and picks
+    it saw): the "Checked at" line on the Overview page's cards and the reason on the Flows page."""
+    row = await session.get(AppSetting, LOG_KEY)
+    log = row.value if row and isinstance(row.value, list) else []
+    if not log:
+        return {}
+    return {int(s["id"]): {"at": log[0]["at"], "reason": s["reason"], "created": s.get("created") or 0,
+                           "analysed": s.get("analysed"), "priced": s.get("priced"), "candidates": s.get("candidates")}
+            for s in log[0].get("strategies") or [] if s.get("id") is not None and s.get("reason")}
 
 
 async def _match_names(session: AsyncSession, ids: set[int]) -> dict[int, dict[str, Any]]:

@@ -424,9 +424,15 @@ async def _settled_list_due(session: AsyncSession) -> bool:
         minutes=cfg("stake.settled_list_minutes"))
 
 
+def takes_variable(query: str | None, name: str) -> bool:
+    """Whether a learned query declares this variable (Stake refuses a request with one it doesn't declare)."""
+    return re.search(rf"\${re.escape(name)}\s*:", query or "") is not None
+
+
 async def _price_requests_if_due(session) -> list[dict[str, Any]] | None:
     """Stake's own tournament request for each league, once every stake.price_refresh_minutes.
-    Built from the request learned in Learn mode (same query; only the league and market group change)."""
+    Built from the request learned in Learn mode (same query; only the league, the market group and how many matches
+    and markets to list change). Without a number of matches Stake's query lists the first 10 of a league."""
     last = await _get(session, "stake_price_refresh_at")
     now = datetime.now(UTC)
     if last and now - datetime.fromisoformat(last) < timedelta(minutes=cfg("stake.price_refresh_minutes")):
@@ -435,6 +441,13 @@ async def _price_requests_if_due(session) -> list[dict[str, Any]] | None:
         StakeOperation.operation_name == cfg("stake.price_refresh_operation")))).scalar_one_or_none()
     if op is None:
         return None
+    previous = await _get(session, "stake_price_refresh_result") or {}
+    if previous.get("asked") and not previous.get("answers"):
+        # The helper drops an answer without data (a refused request), so nothing else would show it.
+        logging.getLogger("sportsanalyzer.helper").warning(
+            "Stake answered none of the %d price requests of the last refresh: prices are not being updated",
+            previous["asked"])
+    matches = cfg("stake.price_refresh_fixture_limit") if takes_variable(op.query, "limit") else None
     requests = []
     for league in cfg("leagues"):
         if not league.get("stake_slug"):
@@ -444,11 +457,41 @@ async def _price_requests_if_due(session) -> list[dict[str, Any]] | None:
         for group in cfg("stake.price_refresh_groups"):
             variables = {**(op.sample_variables or {}), "sport": cfg("stake.price_refresh_sport"),
                          "category": category, "tournament": tournament, "group": group}
+            if matches is not None:
+                variables["limit"] = matches
             if group in limits and "marketLimit" in variables:
                 variables["marketLimit"] = limits[group]
             requests.append({"operationName": op.operation_name, "query": op.query, "variables": variables})
     await _put(session, "stake_price_refresh_at", now.isoformat())
+    await _put(session, "stake_price_refresh_result", {
+        "started_at": now.isoformat(), "at": None, "asked": len(requests), "answers": 0, "fixture_limit": matches,
+        "fixtures": 0, "outcomes": 0, "leagues": {}})
     return requests or None
+
+
+def add_price_answer(total: dict[str, Any], data: dict[str, Any], fixtures: list[dict[str, Any]], outcomes: int,
+                     now: datetime) -> str | None:
+    """Adds one answer (one league and market group) to the running totals of this refresh. Returns a warning when
+    the list was cut off at the number of matches we asked for while matches we could bet on may be missing."""
+    tournament = data.get("slugTournament") or {}
+    slugs = ((tournament.get("category") or {}).get("slug"), tournament.get("slug"))
+    league = "/".join(str(slug) for slug in slugs if slug) or "?"  # as stake_slug in the settings
+    listed = tournament.get("activeFixtureCount")
+    leagues = total.setdefault("leagues", {})
+    seen = leagues.get(league) or {"listed": None, "read": 0}
+    limit, read = total.get("fixture_limit"), len(fixtures)
+    last = max((f["start_time"] for f in fixtures if f.get("start_time")), default=None)
+    cut_off = bool(limit and read >= limit and isinstance(listed, int) and listed > read
+                   and last is not None and last < now + timedelta(days=cfg("strategies.lookahead_days")))
+    row = {"listed": listed if isinstance(listed, int) else seen["listed"], "read": max(seen["read"], read),
+           "cut_off": cut_off or bool(seen.get("cut_off"))}
+    leagues[league] = row
+    total.update(at=now.isoformat(), answers=(total.get("answers") or 0) + 1,
+                 fixtures=sum(r["read"] for r in leagues.values()), outcomes=(total.get("outcomes") or 0) + outcomes)
+    if not cut_off or seen.get("cut_off"):
+        return None  # said once per league and refresh
+    return (f"Stake lists {row['listed']} matches in {league} but only the first {read} were read, up to "
+            f"{last:%a %d %b}: raise stake.price_refresh_fixture_limit")
 
 
 class PriceAnswer(BaseModel):
@@ -463,8 +506,10 @@ async def helper_prices(body: PriceAnswer) -> dict[str, Any]:
     async with AsyncSessionFactory() as session:
         await store_parsed(session, fixtures, outcomes)
         await link_stake_fixtures(session)
-        await _put(session, "stake_price_refresh_result", {
-            "at": datetime.now(UTC).isoformat(), "fixtures": len(fixtures), "outcomes": len(outcomes)})
+        total = dict(await _get(session, "stake_price_refresh_result") or {})
+        if warning := add_price_answer(total, data, fixtures, len(outcomes), datetime.now(UTC)):
+            logging.getLogger("sportsanalyzer.helper").warning(warning)
+        await _put(session, "stake_price_refresh_result", total)
         await session.commit()
     return {"fixtures": len(fixtures), "outcomes": len(outcomes)}
 

@@ -28,9 +28,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.settings import cfg
-from backend.database.models import AppSetting, BetLeg, StakeOrder, Strategy, StrategyBet
+from backend.database.models import BetLeg, StakeOrder, Strategy, StrategyBet
 from backend.strategies.core import round_down
-from backend.strategies.engine import REAL_MODES, _unrolled_wins
+from backend.strategies.engine import REAL_MODES, _unrolled_wins, roll_order
 
 ONGOING, LOST, CASHED = "ongoing", "lost", "cashed"
 
@@ -270,10 +270,10 @@ def _iso(value: datetime | None) -> str | None:
 
 async def _queues(session: AsyncSession, strategies: list[Strategy]) -> dict[int, list[dict[str, Any]]]:
     """Per strategy: its won slips waiting to roll on, in the engine's order (chain_waiting takes the first that is
-    ready: oldest result first, paper and real alike)."""
+    ready, in roll_order: oldest result first, real wins before paper ones when the strategy is on real money)."""
     out = {}
     for strategy in strategies:
-        rows = (await session.execute(_unrolled_wins(strategy).order_by(StrategyBet.settled_at, StrategyBet.id))
+        rows = (await session.execute(_unrolled_wins(strategy).order_by(*roll_order(strategy)))
                 ).scalars().all()
         out[strategy.id] = [{"id": r.id, "real": r.mode in REAL_MODES} for r in rows]
     return out
@@ -281,16 +281,9 @@ async def _queues(session: AsyncSession, strategies: list[Strategy]) -> dict[int
 
 async def _reasons(session: AsyncSession) -> dict[int, str]:
     """Each strategy's sentence from the latest Autopilot cycle (why it did or didn't bet)."""
-    from backend.autopilot import LOG_KEY
+    from backend.autopilot import latest
 
-    row = await session.get(AppSetting, LOG_KEY)
-    log = list(row.value) if row and isinstance(row.value, list) else []
-    out: dict[int, str] = {}
-    for entry in log[:1]:
-        for s in entry.get("strategies") or []:
-            if s.get("id") is not None and s.get("reason"):
-                out[int(s["id"])] = str(s["reason"])
-    return out
+    return {strategy_id: check["reason"] for strategy_id, check in (await latest(session)).items()}
 
 
 async def view(session: AsyncSession, money: str = "real") -> dict[str, Any]:

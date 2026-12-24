@@ -3,7 +3,8 @@
 A club's division = the tracked league it plays in during its latest season in our data (the
 competition with most of its matches that season). It is *current* when that season is the latest one
 any tracked league has, so clubs that dropped out of the tracked leagues (relegated to a third tier,
-folded) keep their history but have no current division.
+folded) keep their history but have no current division. A listed match that got no result within
+results.no_result_void_hours doesn't count: it was filed under the wrong league or never played.
 
 Scopes come from settings ([teams.scopes]): each lists the league tiers it keeps (tier 1 = top
 divisions, 2 = second tiers); an empty list keeps every club we hold, current or not. The Players and
@@ -13,6 +14,7 @@ Team news pages filter with them (default teams.default_scope).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,12 +70,20 @@ def divisions_from_rows(rows: list[tuple[int, int, str, int]]) -> dict[int, Divi
             for team, (season, _, league) in best.items()}
 
 
+def league_clubs(divisions: dict[int, Division], names: dict[int, frozenset[str]], league: str) -> dict[int, frozenset[str]]:
+    """The clubs playing in a league this season, with every name we know for each (identity.team_resolver)."""
+    return {team: names[team] for team, d in divisions.items() if d.current and d.league == league and team in names}
+
+
 async def team_divisions(session: AsyncSession) -> dict[int, Division]:
+    since = datetime.now(UTC).date() - timedelta(hours=cfg("results.no_result_void_hours"))
     rows = (await session.execute(text("""
+        WITH real AS (SELECT home_team_id, away_team_id, season_id, competition_id FROM matches
+                      WHERE status = 'finished' OR match_date >= :since)
         SELECT t.team, s.start_year, c.code, count(*)
-        FROM (SELECT home_team_id AS team, season_id, competition_id FROM matches
-              UNION ALL SELECT away_team_id, season_id, competition_id FROM matches) t
+        FROM (SELECT home_team_id AS team, season_id, competition_id FROM real
+              UNION ALL SELECT away_team_id, season_id, competition_id FROM real) t
         JOIN seasons s ON s.id = t.season_id JOIN competitions c ON c.id = t.competition_id
         GROUP BY 1, 2, 3
-    """))).all()
+    """), {"since": since})).all()
     return divisions_from_rows([(int(a), int(b), str(c), int(d)) for a, b, c, d in rows])

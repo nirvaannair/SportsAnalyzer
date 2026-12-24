@@ -4,7 +4,8 @@ import { AnimatePresence, animate, motion } from 'motion/react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Guide } from '../components/Guide'
 import MatchAnalysisDialog from '../components/MatchAnalysis'
-import { Badge, Card, CardHeader, EmptyState, PageHeader } from '../components/ui'
+import { Badge, Card, CardHeader, EmptyState, PageHeader, SignedRupees } from '../components/ui'
+import { rupees } from '../lib/format'
 import { api, type SlipBet, type SlipLegView, type SlipStrategy, type SlipsView } from '../lib/api'
 import { modelLabel } from '../lib/models'
 import { oddsRange } from '../lib/odds'
@@ -12,7 +13,6 @@ import { setting } from '../lib/settings'
 
 const pct = (v: number | null | undefined, digits = 0) => (v == null ? '—' : `${(v * 100).toFixed(digits)}%`)
 const signed = (v: number, digits = 1) => `${v >= 0 ? '+' : '−'}${Math.abs(v * 100).toFixed(digits)}%`
-const rupees = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 const kickoff = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'
 const age = (minutes: number | null) =>
@@ -174,13 +174,13 @@ function Slip({ bet, s, picked, onPick }: { bet: SlipBet; s: SlipStrategy; picke
         <Total label="Value" value={signed(bet.edge)} good={bet.edge >= 0} />
         <Total label="Stake" value={rupees(bet.stake)} hint={stakeHow(s)} />
         <Total label="Returns if it wins" value={rupees(bet.returns)} />
-        <Total label="Expected profit" value={rupees(bet.expected_profit)} good={bet.expected_profit >= 0} hint="stake × value" />
+        <Total label="Expected profit" value={<SignedRupees value={bet.expected_profit} />} hint="stake × value" />
       </motion.div>
     </div>
   )
 }
 
-function Total({ label, value, hint, good }: { label: string; value: string; hint?: string; good?: boolean }) {
+function Total({ label, value, hint, good }: { label: string; value: ReactNode; hint?: string; good?: boolean }) {
   return (
     <div title={hint}>
       <div className="truncate text-[11px] text-zinc-500">{label}</div>
@@ -343,7 +343,7 @@ function History({ view, strategy }: { view: SlipsView; strategy: string | null 
               <td className="tabular py-1.5 text-right">{rupees(h.stake)}</td>
               <td className="px-4 py-1.5 text-right">
                 <Badge tone={STATUS_TONE[h.status] ?? 'neutral'}>{h.status}</Badge>
-                {h.profit != null && <div className={`tabular ${h.profit >= 0 ? 'text-emerald-600' : 'text-rose-500'}`}>{h.profit >= 0 ? '+' : ''}{rupees(h.profit)}</div>}
+                {h.profit != null && <div><SignedRupees value={h.profit} /></div>}
                 {h.order_status && <div className="text-[10px] text-zinc-500">Stake: {h.order_status}</div>}
               </td>
             </tr>
@@ -506,7 +506,7 @@ export default function BetSlips() {
               <Section title="Every selection, counted">
                 <Selections s={s} />
                 <p className="mt-2 text-[11px] text-zinc-500">
-                  One row per home/draw/away, over/under 2.5 and both-teams-score selection the model has a chance for. Each removed selection is counted once, at the first rule it fails; the rows add up to what is left. Stake prices are only fetched for home / draw / away, so most goal-market selections have no price.
+                  One row per home/draw/away, over/under 2.5 and both-teams-score selection the model has a chance for. Each removed selection is counted once, at the first rule it fails; the rows add up to what is left.
                 </p>
               </Section>
             </div>

@@ -48,6 +48,8 @@ from backend.strategies.engine import (
     REAL_MODES,
     has_value_rule,
     leg_max_price,
+    max_disagreement,
+    models_agree,
     plan,
     sure_note,
     target_window,
@@ -142,7 +144,7 @@ async def stake_funnel(session: AsyncSession, now: datetime) -> dict[str, Any]:
 
 # --------------------------------------------------------------------------- 2. per strategy
 
-def _rule_text(code: str, c: Candidate, s: Strategy, leg_edge: float, max_price: float) -> str:
+def _rule_text(code: str, c: Candidate, s: Strategy, leg_edge: float, max_price: float, real: bool = True) -> str:
     if code == "market":
         return f"{MARKET_NAMES.get(c.market, c.market)} is not one of this strategy's markets"
     if code == "no_value":
@@ -159,7 +161,7 @@ def _rule_text(code: str, c: Candidate, s: Strategy, leg_edge: float, max_price:
         if c.models_low is None or c.models_n < cfg("strategies.simple.min_models"):
             return f"only {c.models_n} model(s) have a chance for it (needs {cfg('strategies.simple.min_models')})"
         return (f"{s.model} says {c.p:.0%} but another model only {c.models_low:.0%} "
-                f"(at most {cfg('strategies.simple.max_disagreement'):.0%} apart)")
+                f"(at most {max_disagreement(real):.0%} apart)")
     if code == "outcome":
         return "no Stake outcome to bet on (real money needs one)"
     return code
@@ -197,10 +199,10 @@ def _chosen(planned: dict[str, Any]) -> list[Candidate]:
 
 
 def _not_chosen_reason(s: Strategy, planned: dict[str, Any], c: Candidate, chosen: list[Candidate]) -> str:
-    notes = planned["notes"]
+    notes, why = planned["notes"], planned.get("why")
     if s.bet_style == "multi":
         if not planned["bets"]:
-            return notes[0] if notes else "no slip could be built"
+            return why or "no slip could be built"
         if any(x.match_id == c.match_id for x in chosen):
             return "another selection on the same match is in the slip (one leg per match)"
         if s.pick_by == "chance":
@@ -214,8 +216,8 @@ def _not_chosen_reason(s: Strategy, planned: dict[str, Any], c: Candidate, chose
         return f"the {s.multi_legs} legs with more value were chosen"
     if c not in best_per_market(planned.get("pool") or []):
         return "another selection on this match and market has more value"
-    if notes:
-        return notes[0]
+    if why or notes:
+        return why or notes[0]
     if s.kind == "compound":
         return "a ladder bets one step at a time: the pick with more value was chosen"
     return "stake would be below the minimum"
@@ -266,9 +268,12 @@ def _checks(c: Candidate, s: Strategy, leg_edge: float, real: bool, row: dict[st
                else f"{s.model}: {c.p:.0%} (the pick correction left it unchanged)")
     out[-1] += f"; Stake's price says {1 / c.price:.0%}"
     if s.pick_by == "chance":
-        if c.models_low is not None:
+        if c.models_low is not None and models_agree(c):
             out.append(f"All {c.models_n} models agree: {c.models_low:.0%}–{c.models_high:.0%} "
-                       f"(none more than {cfg('strategies.simple.max_disagreement'):.0%} below {s.model})")
+                       f"(none more than {max_disagreement(True):.0%} below {s.model})")
+        elif c.models_low is not None:
+            out.append(f"The {c.models_n} models disagree: {c.models_low:.0%}–{c.models_high:.0%} (allowed on paper "
+                       f"slips only: a real slip allows {max_disagreement(True):.0%} below {s.model})")
         out.append(f"Value {c.edge:+.1%} (each leg needs {leg_edge:.0%}+; the best chance among those decides)"
                    if has_value_rule(s) else
                    f"Value {c.edge:+.1%} (not required: this strategy picks the best chance for the odds)")
@@ -383,7 +388,7 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
         selections.append({"key": "not_sure", "label": RULE_LABELS["not_sure"], "count": -len(not_sure)})
     blocked = fate["candidate"] - len(not_sure) - len(pool)  # plan stopped before choosing (only-very-sure wait)
     if blocked:
-        selections.append({"key": "blocked", "label": f"Held back: {planned['notes'][0]}", "count": -blocked})
+        selections.append({"key": "blocked", "label": f"Held back: {planned['why']}", "count": -blocked})
     selections.append({"key": "not_chosen", "label": RULE_LABELS["not_chosen"], "count": -(len(pool) - len(chosen))})
     selections.append({"key": "chosen", "label": "In the slip" if s.bet_style == "multi" else "Bets", "count": len(chosen)})
 
@@ -412,7 +417,9 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
          "note": "the simple setup picks by the model's chance, not by value"},
         {"key": "rules", "label": "Pass every rule of the strategy",
          "count": len({c.match_id for c in pool if c.price_source == "stake"}),
-         "note": ("odds per match, all models agree" if s.pick_by == "chance" else "markets, chance band, odds range")
+         "note": ("odds per match, " + ("all models agree" if max_disagreement(real) < 1
+                                        else f"at least {cfg('strategies.simple.min_models')} models have a chance for it")
+                  if s.pick_by == "chance" else "markets, chance band, odds range")
                  + (", only-very-sure" if sure else "")},
         {"key": "chosen", "label": "In the slip" if s.bet_style == "multi" else "Bet",
          "count": len({c.match_id for c in chosen if c.price_source == "stake"}),
@@ -430,7 +437,7 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
         code = first_rule(row, leg_edge)
         if code:
             rejected.append((row["candidate"], _rule_text(code, row["candidate"], s, leg_edge,
-                                                          leg_max_price(s, real))))
+                                                          leg_max_price(s, real), real)))
     rejected += [(c, f"chance {c.p:.0%} is below the {sure['min_chance']:.0%} only-very-sure bar") for c in not_sure]
     rejected += [(c, _not_chosen_reason(s, planned, c, chosen)) for c in pool if c not in chosen]
     rejected.sort(key=lambda x: -x[0].edge)

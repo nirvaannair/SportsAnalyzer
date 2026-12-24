@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { Receipt } from 'lucide-react'
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { LegResult } from '../components/LegResult'
-import { Badge, Card, CardHeader, EmptyState, PageHeader } from '../components/ui'
+import { Badge, Card, CardHeader, EmptyState, PageHeader, SignedRupees } from '../components/ui'
+import { rupees } from '../lib/format'
 import { api } from '../lib/api'
 import { refresh } from '../lib/settings'
 
@@ -10,15 +11,16 @@ const STATUS_TONE: Record<string, 'neutral' | 'accent' | 'warn' | 'bad'> = { ope
 const SELECTION_LABEL: Record<string, string> = {
   home: 'Home', draw: 'Draw', away: 'Away', over: 'Over 2.5', under: 'Under 2.5', yes: 'BTTS yes', no: 'BTTS no',
 }
-const rupees = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 
 export default function Ledger() {
   const [status, setStatus] = useState('')
   const bets = useQuery({ queryKey: ['ledger', status], queryFn: () => api.ledger(status), refetchInterval: refresh('normal') })
   const rows = bets.data ?? []
-  const settled = rows.filter((b) => b.status === 'won' || b.status === 'lost')
-  const profit = settled.reduce((sum, b) => sum + (b.profit ?? 0), 0)
-  const staked = settled.reduce((sum, b) => sum + b.stake, 0)
+  // Real and pretend money are never added together.
+  const totals = (['real', 'paper'] as const).map((money) => {
+    const settled = rows.filter((b) => (b.status === 'won' || b.status === 'lost') && (b.mode === 'paper') === (money === 'paper'))
+    return { money, profit: settled.reduce((sum, b) => sum + (b.profit ?? 0), 0), staked: settled.reduce((sum, b) => sum + b.stake, 0) }
+  }).filter((t) => t.staked > 0)
 
   return (
     <>
@@ -39,9 +41,13 @@ export default function Ledger() {
       <Card>
         <CardHeader
           title={`${rows.length} bets`}
-          aside={settled.length > 0 && (
+          aside={totals.length > 0 && (
             <span className="tabular text-xs text-zinc-500">
-              Settled P&L {profit >= 0 ? '+' : ''}{rupees(profit)} · ROI {staked ? ((profit / staked) * 100).toFixed(1) : '0'}%
+              Settled ones: {totals.map((t, i) => (
+                <Fragment key={t.money}>
+                  {i > 0 && ' · '}{t.money} <SignedRupees value={t.profit} /> ({((t.profit / t.staked) * 100).toFixed(1).replace('-', '−')}% ROI)
+                </Fragment>
+              ))}
             </span>
           )}
         />
@@ -107,8 +113,8 @@ export default function Ledger() {
                       {b.stake_result && <div className="mt-1 text-xs text-zinc-500">Stake settled: {b.stake_result}</div>}
                       {b.mismatch && <div className="mt-1"><Badge tone="warn">our result differs from Stake</Badge></div>}
                     </td>
-                    <td className={`tabular px-5 py-2.5 text-right font-medium ${b.profit == null ? 'text-zinc-400' : b.profit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                      {b.profit == null ? '—' : `${b.profit >= 0 ? '+' : ''}${rupees(b.profit)}`}
+                    <td className="tabular px-5 py-2.5 text-right font-medium">
+                      {b.profit == null ? <span className="text-zinc-400">—</span> : <SignedRupees value={b.profit} />}
                     </td>
                   </tr>
                 ))}

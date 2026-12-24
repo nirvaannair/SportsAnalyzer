@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import socket
 from collections.abc import AsyncIterator
 from urllib.parse import urlparse
@@ -12,7 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from backend.core.config import get_settings
+from backend.database.engine import AsyncSessionFactory
 from backend.database.models import Base
+
+# Every test runs in an event loop of its own, and a pooled connection belongs to the loop that opened it: with the
+# app's pool a test could be handed one from an earlier test's closed loop ("Event loop is closed"), depending on the
+# order the files ran in. Without a pool each test opens its own connections.
+AsyncSessionFactory.configure(bind=create_async_engine(get_settings().database.url, poolclass=NullPool))
 
 
 @pytest.fixture(autouse=True)
@@ -27,19 +34,22 @@ def _no_tuned_settings(tmp_path_factory, monkeypatch):
 def _database_reachable(url: str) -> bool:
     parsed = urlparse(url.replace("+asyncpg", ""))
     try:
-        with socket.create_connection((parsed.hostname or "localhost", parsed.port or 5432), 1):
+        with socket.create_connection((parsed.hostname or "127.0.0.1", parsed.port or 5432), 1):
             return True
     except OSError:
         return False
 
 
 def _test_url() -> str | None:
-    """Same server as the app, separate database: <name>_test. Real data is never touched."""
+    """Same server as the app, separate database: <name>_test. Real data is never touched.
+    scripts/run_tests.py runs parts of the suite side by side: SA_TEST_PART gives each part its own database."""
     url = get_settings().database.url
     if not url or not _database_reachable(url):
         return None
     app_url = make_url(url)
-    return app_url.set(database=f"{app_url.database}_test").render_as_string(hide_password=False)
+    part = os.environ.get("SA_TEST_PART")
+    name = f"{app_url.database}_test" + (f"_{part}" if part else "")
+    return app_url.set(database=name).render_as_string(hide_password=False)
 
 
 async def _recreate_test_database(test_url: str) -> None:

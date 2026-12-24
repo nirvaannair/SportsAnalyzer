@@ -58,7 +58,9 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 
 ---
 
-## Project handover (last updated 2026-12-24, Windows notification when a bet needs approval; Approvals page with a count in the sidebar; Bet slips says why there is no slip; Flows page split into real money / paper and per strategy; Flows page: every real Stake flow as a checked chain, rolls recorded, migrations at API start; XGBoost back in the ML ensemble (clear-lift rule); the API loads new code by itself; correction checked per kind of pick; how results feed back: re-predict within an hour of new scores, "Learning from results" card on Overview; paper slips may take legs up to 6.0 odds (real stay at 3.0); training run 20 kept "What's at stake"; API restarted so the value rule and new correction are live; today's only value legs are draws above the 3.0 odds limit; bets won and lost so far + a fairer pick correction (per selection, live picks weigh 10x); value on every slip leg (owner's call): today no leg qualifies, so the strategies bet nothing until the corrected chances beat Stake's prices; model and workflow check: live and back-test scores against the bookmakers, the models fall furthest behind in the last rounds of a season, new "What's at stake" input group and pattern facets, the slip builder's own chances say every strategy's slips lose 25–37% per slip; 2026-12-13: ready for the end of API-Football Pro: four clubs' ESPN links restored; model review re-checked: all 16 findings hold, goal markets got their own forward-test temperature (ML 5's last point); five leagues added and taken out again the same day (owner's rule: only leagues with no news or history of match-fixing or betting manipulation; none of the five passed); kept: paper-until-proven trial for any future league, history filled in by itself, strategies bet only leagues in settings; Paper mode stops real money; flows: "slips per day" is now slips per flow (a compounding run of slips that stops and banks its winnings) plus a new "Flows per day"; a Stop everything button on the dashboard that also stops the database and Docker Desktop; performance report: ranges widened when many rows are checked at once; fix: the ESPN scraper erased API-Football's match stats when it read a match again (97 matches of 2026/27, ~540 older; all rebuilt, the loop now repairs any by itself daily), Live analysis reasons shown home-left like the fixture; Performance report page: live predictions and bets judged against the bookmakers, the back-test and their own claims, every figure with a range; Bzzoiro Sports Data added: free match stats for all ten leagues from 2015/16 that keep the match-stats inputs going after API-Football Pro ends (raw data only, no predictions); input selection with the live model plus forward selection (groups that help only together are kept), recency weighting searched by tuning; 2026-12-09: automatic tuning of the model settings (searched on earlier seasons, checked on a season the search never saw, adopted only when clearly better); database watchdog: Docker Desktop and the database are started again by the API if they stop while the app runs; new input groups known days before kick-off: squad strength, squad changes, last season's quality; API-Football Pro used fully: every useful endpoint for our 10 leagues (standings, team and player season stats, top lists, clubs and venues, rounds, head to head, trophies, predictions stored only), the whole daily quota, back to the free plan's budget by itself after 2027-01-04; model review phases 9–13, all done (row-count check on every store, O/U market comparison; ensemble from the global models, neural net retuned with 3 seeds; intervals on every model comparison and used in group/league/temperature decisions; pick correction fitted on 34,000 back-test picks and used only while confirmed live; ML 8 retrain when data stops, ML 11 tests, ML 15 firewall on fitting code); code review phases 1–8 done (phase 7: settings file safety, every section 9 constant in settings, cached live counts, shared predictions, unused routes removed); phase 6: ready for API-Football Pro ending (ESPN follows moved kick-offs, groups whose data stopped are dropped, team merges can be undone, no duplicate raw copies); phase 5: the model findings (expected XI in training, groups chosen before the reported seasons, final fit on every match, honest forward correction, wider odds firewall); earlier: settlement and self-healing need no person (void matches, score corrections, reused process ids, timeouts, one copy of each loop, collector retries by itself), only the dashboard can drive the API (helper v0.1.11), loop keeps running, money rules stay on, real money can't be lost or doubled (helper v0.1.9), dashboard items + the impeccable redesign committed; 2026-12-05: health check of every page and API, Stake helper updates itself, app restarts itself, one log for the whole app (Logs page + salog log window), one desktop shortcut for everything, API-Football data checked + coverage page + match-stats inputs, chains keep their own mode, The Odds API prices + CLV, Bet slips page, edge reality check, how-it-works guide, API-Football Pro, pattern finder)
+## Project handover (last updated 2026-12-24)
+
+Read this first in a new chat. Newest changes come first under the status table, each with its reason, evidence and tests.
 
 ### What the owner wants (condensed)
 - A **local** football analysis + betting system for **themselves**: the top-5 European leagues **and their second tiers** (ENG1/2, ESP1/2, ITA1/2, GER1/2, FRA1/2). Markets: **1X2, Over/Under 2.5, BTTS**.
@@ -141,7 +143,7 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **The Odds API** (prices only): O/U 2.5 and BTTS market prices, Pinnacle sharp price on Live analysis, closing prices and CLV on Results; quota-aware, refreshed towards kickoff | ✅ (2026-12-04) | `backend/collector/odds_api.py`, `backend/evaluation/reference_prices.py` |
 | **Edge reality check**: what bets at each claimed edge did in the backtest (closing prices), shown on Live analysis next to every price | ✅ (2026-12-04): **no edge band made money** (ml_ensemble 0–5% −4.7% … 30–50% −13%) | `backend/evaluation/edge_reality.py`, `[edge_reality]` |
 | **Simple slip setup** on every strategy: total odds wanted (or number of matches), stake per slip, slips per day; the app builds the slip with the best chance by the model that reaches the odds (any market, one pick per match, no value rule) (the old "Advanced settings" were removed from the dashboard; every strategy is re-set to this setup each cycle) | ✅ (2026-12-04, owner's request) | `best_chance_multi`, `likeliest_multi` in `backend/strategies/core.py`, `strategies.pick_by`, `[strategies.simple]`, `StrategyControls.tsx` |
-| **Strategies made easy** (owner, 2026-12-04): every strategy shows only total odds (or matches), stake per slip and slips per day (since 2026-12-11: slips per flow and flows per day, see "Flows" below); the system sets the rest (`apply_simple_setup`). Every pick is checked by 5 models (`strategies.simple.check_models`, at most 10 points apart). **Compounding chains**: new slips at the stake; a won slip's stake + winnings go on the next slip (`chain_from`), several chains at once. Testing tracker on each card. Stake prices now also fetched for the Total and Both Teams to Score groups | ✅ | `backend/strategies/engine.py`, `StrategyControls.tsx`, `[strategies.simple]`, `stake.price_refresh_groups` |
+| **Strategies made easy** (owner, 2026-12-04): every strategy shows only total odds (or matches), stake per slip and slips per day (since 2026-12-11: slips per flow and flows per day, see "Flows" below); the system sets the rest (`apply_simple_setup`). Every pick is checked by 5 models (`strategies.simple.check_models`, at most 10 points apart; since 2026-12-24 real slips only). **Compounding chains**: new slips at the stake; a won slip's stake + winnings go on the next slip (`chain_from`), several chains at once. Testing tracker on each card. Stake prices now also fetched for the Total and Both Teams to Score groups | ✅ | `backend/strategies/engine.py`, `StrategyControls.tsx`, `[strategies.simple]`, `stake.price_refresh_groups` |
 | **Matches and total odds together** (owner, 2026-12-04): each strategy asks for matches per slip AND total odds at most (a ceiling since 2026-12-09: "Total odds at max"); the slip is the likeliest of exactly that many matches whose total odds stay at or under it; 0 odds = the likeliest picks | ✅ | `best_chance_multi` in `backend/strategies/core.py`, `choose_multi` in `engine.py`, `SimpleSetup` in `StrategyControls.tsx` |
 | **Self-healing training and pattern runs** (owner, 2026-12-04: "everything should be happening automatically"): a run whose process is gone (app restart, crash) no longer stays "running" and blocks retraining; the automation loop marks it failed and starts it again after `training.retry_after_failed_minutes` (30), doubling per failure in a row, capped at `retrain_every_days`. Pattern runs check their process too | ✅ | `fail_dead_training_runs`, `retry_wait` in `backend/automation.py`, `backend/patterns.py`, `tests/test_self_healing.py` |
 | **App stays up by itself** (2026-12-05, "nothing is loading"): about 40 s after start-up the dashboard server died, and a client connection dropped mid-accept (WinError 64). Python 3.12's Windows event loop then closes the API's listening socket for good: the API kept running but nobody could reach it. Now (1) the API retries the accept instead (`keep_listening.install()` in `backend/api/main.py`); (2) the API and dashboard windows start their server again `startup.restart_after_seconds` (5) after it stops by itself; `stop.ps1` closes those windows first, so a stop on purpose stays stopped | ✅ | `backend/api/keep_listening.py`, `KeepRunning` in `start.ps1`, `stop.ps1`, `tests/test_keep_listening.py` |
@@ -153,6 +155,57 @@ then in this folder: `copy .env.example .env` (fill in keys), `python -m venv .v
 | **Flows** (owner, 2026-12-11): "Slips per day" became **Slips per flow**, the most slips one compounding flow makes before it stops and banks its winnings, plus **Flows per day**, how many new flows may start a day. Every slip knows its step (`strategy_bets.flow_step`) | ✅ (see "Flows" below) | `flows_started_today`, `_unrolled_wins`, `plan` in `backend/strategies/engine.py`, `ladder_position` in `core.py`, `[strategies.flows]`, `tests/test_flows.py` |
 | **Stop everything** button (owner, 2026-12-11) at the bottom of the dashboard's sidebar: after a confirmation it stops the API, dashboard, automation, training, the Stake helper's work, the log window, the database and Docker Desktop. Start again with the desktop shortcut | ✅ (see "Stop everything" below) | `backend/api/routes_system.py`, `backend/core/shutdown.py`, `stop.ps1 -Everything`, `StopButton.tsx`, `[stop_button]` |
 | **Inputs known days before kick-off** (2026-12-09, model review §3.2/§8): three new input groups from the API-Football Pro data, **squad strength** (the match-day squad rated on last season's player stats), **squad changes** (signed / gone since last season) and **last season's quality** (final table, xG, promoted / relegated). Off by default; auto-selection decides | ✅ built (see "Pre-kickoff inputs" below) | `backend/models/prekickoff.py`, `[features] squad` / `team_quality`, `tests/test_prekickoff.py` |
+
+### No bets on 24 December: why, and what was fixed (2026-12-24, evening)
+
+Owner: "No bets have been made the entire day through the application", then "make other improvements to the project if
+you need" and "I accept whatever changes you want to make".
+
+**Why nothing was bet:** the value rule (owner, 2026-12-19). The app, prices, helper, wallet and Execution were all
+fine: 36 cycles ran, and no strategy had made a slip since 22 December. For real Compounder slips 136 selections had a
+Stake price and none passed every rule. Five had value: three draws at 3.3, 4.1 and 4.4 (real legs may be at most 3.0)
+and two "both teams score" picks where the models disagree by more than `strategies.simple.max_disagreement`.
+
+**The rules for real money were left as they are, on purpose.** Without the value rule the best 3-match slip under 4.5
+was 3.75 odds, 24% corrected chance, -10% value. In the back-test even the picks the rule allows lost about 10% a leg.
+
+**Fixed:**
+- **A paper win held up real ones.** Won slips rolled on oldest first, paper and real alike. Paper win #186 was first in
+  the Compounder's queue, so every cycle planned a paper slip while six real wins (₹20.75 to bet) and new real flows
+  waited. Real wins now go first while a strategy is in Approve or Auto (`roll_order` in `strategies/engine.py`, also
+  used by the Flows page). It didn't cause that day's zero: the real plan had no picks either.
+- **Some matches never got a Stake price.** Stake lists 10 matches per league unless told otherwise, and the
+  Championship plays 12. The request now asks for `stake.price_refresh_fixture_limit`, and the Logs page warns when a
+  league's list is cut off or a whole round of requests brings no answer.
+- **QPR, Lyon, Real Sociedad and Celta B could never be bet.** Stake writes "Queens Park Rangers", we write "QPR", so
+  their matches were never linked. Clubs are now known by every provider's name for them (`club_names`).
+- **The check before a real bet was too loose.** Two names only had to look alike, so a similar neighbour or swapped
+  sides could pass (19 + 19 of 443 cases replayed; it never happened with a real bet). A name must now fit its club
+  better than every other club of the league (`is_club`), also when linking Stake's and The Odds API's matches.
+- **An answer that leaves something out no longer wipes what we knew** (`store_parsed`): a bet list without
+  tournaments had cleared a linked match's league, and such a match can't be bet.
+- **Three matches that never existed.** On 15 December football-data.co.uk listed three lower-league games under the
+  Championship; they stayed "waiting for a result" and made six League One clubs count as Championship clubs. Such
+  fixtures are now left out (`only_this_league`), and a match without a result after
+  `results.no_result_void_hours` is no longer waiting or proof of a club's league. Nothing was deleted.
+- **Every new database connection took 2 seconds:** Windows tries IPv6 first for `localhost`. The app now uses
+  127.0.0.1 (0.008 s) whatever `.env` says.
+- **Dashboard:** strategy cards show the last check and its reason, and keep real and pretend money apart (they were
+  added up); a side remark is no longer given as the reason; amounts and losses are written the same way everywhere.
+- **Scraper log:** 182 of the last 200 warnings were Scrapy's own notices about old method signatures.
+
+**Changed on the assistant's judgement, paper only:** paper slips may bet picks that another model disputes
+(`strategies.simple.paper_max_disagreement = 1.0`); real slips keep the 10-point rule. Reason: in the back-test (32,314
+matches) the picks this rule removes did no worse than the ones it keeps (1X2 up to 3.0 odds: kept -14.5% ±10, removed
++2.3% ±11). The Performance report compares both kinds under "Must every model agree?" once such slips settle. Paper
+results from here on aren't directly comparable with earlier ones. Set it to 0.10 to undo.
+
+**What the data says about the pick correction:** on picks that pass the value rule the corrected chance is still too
+high (1X2: said 46.6%, won 37.2%; over/under: 47.4% and 40.0%). Live legs beat the closing price 30% of the time, -1.5%
+on average. So quiet days are saving money, and more bets need better chances, not looser rules.
+
+**Tests in half a minute:** `scripts/run_tests.py` runs the suite in parts at the same time (1,534 tests in about 32 s).
+New: `tests/test_no_bet_day.py`, `tests/test_club_names.py`, `test_a_paper_win_never_holds_up_real_wins`.
 
 ### Windows notification when a bet needs approval (2026-12-24)
 
@@ -435,8 +488,8 @@ value" and, when nothing qualifies, "no slip of N matches with 0%+ value on ever
 value after the pick correction, and none of them passes the other rules (models agree, odds per match), so **no
 strategy makes a slip**. Without the rule the same strategies would have bet slips worth −17% to −41% by those
 chances. The pick correction lowers every chance by 5–9 points on average (1X2 6.8, O/U 9.2, BTTS 5.0): it is fitted
-on value picks, the very picks this rule selects, so it is the right correction for them; it agrees with the
-edge reality check (no edge band made money in the back-test). Slips will start again by themselves when the models
+on value picks, the very picks this rule selects, and it agrees with the edge reality check (no edge band made money in
+the back-test). Checked on 2026-12-24: it still isn't strict enough on them (they won 7–9 points less often than it says). Slips will start again by themselves when the models
 improve (the weekly retrain, new input groups) or a price is generous enough.
 
 Watch: the live likeliest-pick legs settled so far won more often than the corrected chance in 1X2 (55% vs 47%) and
@@ -1592,7 +1645,7 @@ Animation library: **Motion** (`motion`, open source, MIT; npm). Plain-words lab
 **What it showed on 2026-12-04 (40 Stake-linked matches):** the correction pulls the ensemble's chances down hard
 (e.g. Boulogne 39% → 31% vs Stake's 46%), so almost every match shows negative value; Stake prices exist for 1X2
 only (294 upcoming outcomes) — Over/Under 2.5 has 2 and BTTS none, because the helper's price refresh only asks for
-the `winner` group (`stake.price_refresh_groups`).
+the `winner` group (`stake.price_refresh_groups`; the goal markets were added later that day).
 
 **Read-only preview of a branch:** `SA_BACKGROUND=0` starts an API without the automation loop and collector, so a
 second copy (e.g. port 8010, dashboard with `SA_API_PORT=8010 SA_DASHBOARD_PORT=5180`) never bets, settles or
@@ -2112,10 +2165,9 @@ at epoch 2; `nn_auto` is worse than `nn`; the stored `xgb` backtest is 203 rows 
 0. **The Odds API** collects prices (see its section above; switched on on the Data sources page). After the next
    matchday, read the **closing-line value** card on the Results page: it is the quickest honest test of whether
    picks beat the market. Watch the credits on the Data sources page (500 a month on the free plan).
-0. **Owner, once:** reload the Stake helper in `chrome://extensions` (it must show **0.1.6**, loaded from
-   `C:\Users\Nirvaan\Desktop\SportsAnalyzer\extension`) and keep a logged-in Stake tab open. Until then, Stake
-   prices and Stake scores don't refresh and no real bet can go out. Real bets also need a strategy in Auto/Approve
-   mode switched on (strategy 6 is ready but still off/paper; that switch is the owner's).
+0. **Must every model agree?** Once a few hundred paper picks that a model disputed have settled, read that card on the
+   Performance report. Changing the rule for real slips is the owner's decision.
+0. **Pick correction:** fit it on the picks that pass every rule (it is still 7–9 points too generous on those).
 1. Nothing to do by hand: the weekly retrain re-tests players, injuries, team stats, European games and (new)
    player ratings and coach as their data grows (lineups now 27k matches). **Once the API-Football back-fill is done (about a day), start a
    training run with auto-selection** so the new groups and the full xG history are tested straight away. This now
@@ -2133,9 +2185,6 @@ at epoch 2; `nn_auto` is worse than `nn`; the stored `xgb` backtest is 203 rows 
 1. **Patterns page:** check after each weekly retrain whether anything gets confirmed and whether Over/Under 2.5
    crosses the adoption bar. Optional next upgrades: hyper-parameter search (Optuna) inside the weekly retrain, and
    per-league corrector intercepts. The pattern runs only see `ml_ensemble`; set `patterns.model` to check another.
-1. **Stake prices for Over/Under 2.5 and BTTS:** the helper only refreshes the `winner` group, so 4 of the 7
-   selections almost never have a Stake price. Find Stake's group name for totals / both teams to score (Learn mode on
-   a match page; `FixturePage_SlugFixture` uses `main`) and add it to `stake.price_refresh_groups`. Watch the Forward test page: calibration kicks in after 200 settled matches per model.
 1. Watch the **Results** page: once a few hundred more legs settle, check that the corrected chance tracks the hit
    rate per model and market (cross-validated row "All"), and which leagues and price ranges lose. If the correction
    keeps cutting almost every candidate, that is the evidence saying the models are not yet beating the price there.
@@ -2204,7 +2253,8 @@ Data (safe to re-run; unchanged files are skipped):
 Checks:
 
 ```powershell
-.\.venv\Scripts\python -m pytest -q      # tests (DB tests skip if Postgres is down)
+.\.venv\Scripts\python scripts\run_tests.py  # every test, in parts at the same time (about 30 s)
+.\.venv\Scripts\python -m pytest -q      # the same in one go (DB tests skip if Postgres is down)
 .\.venv\Scripts\ruff.exe check .         # lint
 npm --prefix frontend run build          # type-check + build the dashboard
 ```

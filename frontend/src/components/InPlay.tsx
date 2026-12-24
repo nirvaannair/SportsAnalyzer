@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
+import { rupees } from '../lib/format'
 import { api } from '../lib/api'
 import { Card, CardHeader } from './ui'
 import { refresh } from '../lib/settings'
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
-const rupees = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 
 /** What's riding right now, and what it would pay if everything wins. */
 export default function InPlay() {

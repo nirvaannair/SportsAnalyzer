@@ -4,6 +4,7 @@ import InPlay from '../components/InPlay'
 import StrategyControls from '../components/StrategyControls'
 import { Badge, Card, CardHeader, PageHeader, SignedRupees, Stat, Stats, StatusDot } from '../components/ui'
 import { api, type Learning } from '../lib/api'
+import { rupees } from '../lib/format'
 import { refresh, setting } from '../lib/settings'
 
 const ROADMAP = [
@@ -15,8 +16,6 @@ const ROADMAP = [
   { phase: 5, title: 'Dashboard', detail: 'Every page filled with live data' },
   { phase: 6, title: 'Stake', detail: 'Helper connected; ₹1 bets, own-bets tracking, approval above limit', done: true },
 ]
-
-const rs = (v: number, digits = 2) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: digits })}`
 
 function ago(iso?: string | null) {
   if (!iso) return 'never'
@@ -99,7 +98,8 @@ export default function Overview() {
   const all = strategies.data ?? []
   const live = all.filter((x) => x.enabled)
   const realModes = live.filter((x) => x.mode !== 'paper')
-  const pnl = all.reduce((t, x) => t + x.bankroll.profit, 0)
+  // Real and pretend money are never added together: each strategy's pot says which one it is.
+  const pnl = (pot: 'real' | 'paper') => all.filter((x) => x.bankroll.pot_mode === pot).reduce((t, x) => t + x.bankroll.profit, 0)
   const n = (v: number | undefined) => (v === undefined ? '…' : v.toLocaleString('en-IN'))
   const configured = providers.data?.filter((p) => p.configured).length ?? 0
   const observations = providers.data?.reduce((sum, p) => sum + p.observations, 0) ?? 0
@@ -185,16 +185,16 @@ export default function Overview() {
       ]} />
 
       <Stats>
-        <Stat label="Stake balance" value={balance === undefined ? '—' : rs(balance)}
+        <Stat label="Stake balance" value={balance === undefined ? '—' : rupees(balance)}
           hint={helper?.connected ? `Live from your Stake tab · ${ago(helper.last_seen)}` : `Last known · helper offline since ${ago(helper?.last_seen)}`} />
-        <Stat label="On Stake now" value={real ? rs(real.stake) : '…'}
-          hint={real ? `${real.bets} open bet${real.bets === 1 ? '' : 's'} · pays ${rs(real.potential_payout)} if all win` : undefined} />
+        <Stat label="On Stake now" value={real ? rupees(real.stake) : '…'}
+          hint={real ? `${real.bets} open bet${real.bets === 1 ? '' : 's'} · pays ${rupees(real.potential_payout)} if all win` : undefined} />
         <Stat label="Sent by the system today" value={st ? `${st.bets_today}${st.limits.max_bets_per_day == null ? '' : ` / ${st.limits.max_bets_per_day}`}` : '…'}
-          hint={st ? [st.limits.budget == null ? 'no total limit' : `${rs(st.budget_left ?? 0, 0)} of ${rs(st.limits.budget, 0)} test budget left`,
-            st.limits.max_bet == null ? 'no per-bet limit' : `max ${rs(st.limits.max_bet, 0)} a bet`,
+          hint={st ? [st.limits.budget == null ? 'no total limit' : `${rupees(st.budget_left ?? 0)} of ${rupees(st.limits.budget)} test budget left`,
+            st.limits.max_bet == null ? 'no per-bet limit' : `max ${rupees(st.limits.max_bet)} a bet`,
             st.limits.max_bets_per_day == null ? 'no daily limit' : null].filter(Boolean).join(' · ') : undefined} />
         <Stat label="Strategies on" value={strategies.data ? `${live.length} / ${all.length}` : '…'}
-          hint={live.length ? <>{realModes.length} real · {live.length - realModes.length} paper · P&amp;L <SignedRupees value={pnl} /></> : 'None switched on yet'} />
+          hint={live.length ? <>{realModes.length} real <SignedRupees value={pnl('real')} /> · {live.length - realModes.length} paper <SignedRupees value={pnl('paper')} /></> : 'None switched on yet'} />
       </Stats>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-3">

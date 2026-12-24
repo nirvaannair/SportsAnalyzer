@@ -1,15 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Eye, HelpCircle, Play, RotateCcw, TrendingUp } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { rupees } from '../lib/format'
 import { api, type SlipPreview, type StrategyRow } from '../lib/api'
 import { useResettable } from '../lib/hooks'
 import GrowthCalculator from './GrowthCalculator'
 import MatchAnalysisDialog from './MatchAnalysis'
-import { Badge, Card, CardHeader } from './ui'
+import { Badge, Card, CardHeader, SignedRupees, StatusDot } from './ui'
 import { refresh, setting } from '../lib/settings'
 import { oddsRange } from '../lib/odds'
 
-const rupees = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`
 const MODES: { value: StrategyRow['mode']; label: string; hint: string }[] = [
   { value: 'paper', label: 'Paper', hint: 'Simulated bets only' },
   { value: 'approve', label: 'Approve', hint: 'Real bets, each waits for your click on the Approvals page' },
@@ -28,9 +29,12 @@ function Switch({ on, onChange }: { on: boolean; onChange: (v: boolean) => void 
 /** The whole strategy in plain words. */
 function summary(s: StrategyRow, limit: number | null | undefined): string {
   const matches = s.multi_legs ? `${s.multi_legs} matches` : 'any number of matches'
+  // Paper slips may also take a pick one of the models disputes (strategies.simple.paper_max_disagreement).
+  const checked = s.mode === 'paper' && setting<number>('strategies.simple.paper_max_disagreement') >= 1
+    ? 'by the chance of its own model (on paper the other models may disagree)' : 'checked by every model'
   const slip = s.target_odds
-    ? `Builds multi slips of ${matches} with total odds of at most ${s.target_odds}: the matches and bets (home/draw/away, over/under 2.5, both teams score) that give the slip the best chance of winning, checked by every model.`
-    : `Builds multi slips of the ${s.multi_legs} likeliest picks (no limit on the total odds), checked by every model.`
+    ? `Builds multi slips of ${matches} with total odds of at most ${s.target_odds}: the matches and bets (home/draw/away, over/under 2.5, both teams score) that give the slip the best chance of winning, ${checked}.`
+    : `Builds multi slips of the ${s.multi_legs} likeliest picks (no limit on the total odds), ${checked}.`
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
   const stake = `Each flow starts with a ₹${s.starting_bet ?? 1} slip; when a slip wins, its stake${s.reinvest_pct >= 100 ? ' and all its winnings go' : ` plus ${s.reinvest_pct}% of its winnings goes`} on the next slip of the flow, up to ${plural(s.max_slips_per_flow, 'slip')}; then the flow stops and keeps the winnings. A loss ends the flow. Up to ${plural(s.max_flows_per_day, 'new flow')} a day.`
   const money = s.mode === 'paper' ? 'Pretend money only.'
@@ -123,29 +127,56 @@ function SimpleSetup({ s, onSave }: { s: StrategyRow; onSave: (body: Partial<Str
   )
 }
 
-/** Testing tracker: money in and out, slips by result, and the flows (compounding chains). */
+const clock = (at: string) => new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+const dayAndTime = (at: string) => new Date(at).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+
+/** What the latest automatic check found and why it did or didn't bet, so a day without bets explains itself. */
+function LastCheck({ s, nextAt }: { s: StrategyRow; nextAt?: string }) {
+  const check = s.last_check
+  if (!s.enabled || !check) return null
+  const lastSlip = s.tracker?.last_slip_at
+  return (
+    <div className="mt-3 flex items-start gap-2.5 text-xs">
+      <span className="pt-1"><StatusDot tone={check.created ? 'ok' : 'off'} /></span>
+      <div className="min-w-0 max-w-3xl space-y-0.5">
+        <p className="text-zinc-300">Checked at {clock(check.at)}. {check.reason}</p>
+        <p className="text-zinc-500">
+          {check.analysed != null && <>{check.analysed} upcoming matches · {check.priced ?? 0} with odds · {check.candidates ?? 0} {check.candidates === 1 ? 'pick' : 'picks'} passed every rule · </>}
+          {lastSlip ? `last slip ${dayAndTime(lastSlip)}` : 'no slip yet'}
+          {nextAt && ` · next check ${clock(nextAt)}`}
+          {' · '}<Link to="/slips" className="underline underline-offset-2 hover:text-zinc-200">See what each rule removed</Link>
+        </p>
+      </div>
+    </div>
+  )
+}
+
+/** Testing tracker: money in and out, slips by result, and the flows (compounding chains). One kind of money at a
+ *  time: the strategy's own (real in Approve or Auto, else pretend); the other kind gets a line of its own. */
 function Tracker({ s }: { s: StrategyRow }) {
   const t = s.tracker
   if (!t) return null
-  const tiles: [string, string, string][] = [
+  const other = t.other
+  const tiles: [string, ReactNode, string][] = [
     ['Slips', `${t.slips}`, `${t.won} won · ${t.lost} lost · ${t.open} open`],
     ['Staked', rupees(t.staked), 'on finished slips'],
     ['Returned', rupees(t.returned), 'from winning slips'],
-    ['Profit', `${t.profit >= 0 ? '+' : ''}${rupees(t.profit)}`, 'finished slips'],
+    ['Profit', <SignedRupees key="profit" value={t.profit} />, 'finished slips'],
     ['In play', rupees(t.in_play), `pays ${rupees(t.in_play_returns)} if all win`],
     ['Flows today', `${t.flows_today} of ${s.max_flows_per_day}`,
       t.flows_banked ? `${t.flows_banked} flow${t.flows_banked > 1 ? 's' : ''} won all ${s.max_slips_per_flow} slips and banked` : `each up to ${s.max_slips_per_flow} slip${s.max_slips_per_flow > 1 ? 's' : ''}`],
     ['Longest flow', t.longest_chain ? `${t.longest_chain} slip${t.longest_chain > 1 ? 's' : ''}` : '—',
-      t.waiting_to_roll ? `${t.waiting_to_roll} win(s) waiting to roll on` : 'wins in a row, compounding'],
+      t.waiting_to_roll ? `${t.waiting_to_roll} ${t.waiting_to_roll === 1 ? 'win' : 'wins'} (${rupees(t.waiting_amount)}) waiting to roll on` : 'wins in a row, compounding'],
   ]
   const tone: Record<string, string> = { won: 'text-emerald-600 dark:text-emerald-400', lost: 'text-rose-600', open: 'text-amber-600' }
   return (
-    <div className="mt-3">
+    <div className="mt-4">
+      <h3 className="mb-2 text-xs font-medium text-zinc-300">{t.money === 'real' ? 'Real money on Stake' : 'Paper (pretend money)'}</h3>
       <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
         {tiles.map(([k, v, hint]) => (
           <div key={k}>
             <dt className="text-xs text-zinc-500 dark:text-zinc-400">{k}</dt>
-            <dd className={`tabular font-medium ${k === 'Profit' ? (t.profit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600') : ''}`}>{v}</dd>
+            <dd className="tabular font-medium">{v}</dd>
             <dd className="text-xs text-zinc-500 dark:text-zinc-400">{hint}</dd>
           </div>
         ))}
@@ -159,11 +190,16 @@ function Tracker({ s }: { s: StrategyRow }) {
           ))}
         </div>
       )}
+      {other && (
+        <p className="mt-2 text-xs text-zinc-500">
+          {t.money === 'real' ? 'Also on paper (pretend money)' : 'Also with real money on Stake'}: {other.slips} {other.slips === 1 ? 'slip' : 'slips'}, {other.won} won, {other.lost} lost{other.open ? `, ${other.open} open` : ''} · <SignedRupees value={other.profit} /> on {rupees(other.staked)} staked
+        </p>
+      )}
     </div>
   )
 }
 
-function StrategyRowView({ s, limit }: { s: StrategyRow; limit: number | null | undefined }) {
+function StrategyRowView({ s, limit, nextAt }: { s: StrategyRow; limit: number | null | undefined; nextAt?: string }) {
   const queryClient = useQueryClient()
   const [openMatch, setOpenMatch] = useState<number | null>(null)
   const preview = useMutation({ mutationFn: () => api.previewStrategy(s.id) })
@@ -209,6 +245,7 @@ function StrategyRowView({ s, limit }: { s: StrategyRow; limit: number | null | 
         </div>
       </div>
 
+      <LastCheck s={s} nextAt={nextAt} />
       <SimpleSetup s={s} onSave={(body) => save.mutateAsync(body)} />
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button onClick={() => preview.mutate()} disabled={preview.isPending}
@@ -361,7 +398,7 @@ export default function StrategyControls() {
       />
       <div className="grid grid-cols-2 gap-3 border-b border-zinc-100 px-5 py-3 text-sm sm:grid-cols-5 dark:border-zinc-800">
         {[
-          ['Stake wallet', balance === undefined ? (st?.helper?.connected ? '—' : 'helper offline') : `₹${balance.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`,
+          ['Stake wallet', balance === undefined ? (st?.helper?.connected ? '—' : 'helper offline') : rupees(balance),
             st?.helper?.last_seen ? `read ${new Date(st.helper.last_seen).toLocaleTimeString()}` : 'from your Stake tab'],
           ['In open Stake bets', exposure.data ? rupees(exposure.data.real.stake) : '…',
             exposure.data ? `pays ${rupees(exposure.data.real.potential_payout)} if all win` : ''],
@@ -390,7 +427,7 @@ export default function StrategyControls() {
         </div>
       )}
       <ul className="divide-y divide-zinc-100 dark:divide-zinc-800">
-        {(strategies.data ?? []).map((s) => <StrategyRowView key={s.id} s={s} limit={st?.limits.max_bet} />)}
+        {(strategies.data ?? []).map((s) => <StrategyRowView key={s.id} s={s} limit={st?.limits.max_bet} nextAt={a?.next_cycle_at} />)}
       </ul>
       <p className="border-t border-zinc-100 px-5 py-3 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
         Every 15 minutes the app settles finished bets and lets switched-on strategies pick new ones from the model's
