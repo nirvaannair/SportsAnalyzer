@@ -1,10 +1,31 @@
 import { AlertTriangle, RotateCcw } from 'lucide-react'
-import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { Component, useEffect, type ErrorInfo, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../lib/api'
+import { refresh } from '../lib/settings'
+
+const LAST_RELOAD = 'sa-crash-reloaded-at'
+const REPORTED = 'sa-crash-reported'
 
 type Props = { children: ReactNode; page: string; whole?: boolean }
 type State = { error: Error | null }
+
+/**
+ * Loads the page again while the crash message is on screen: at once, and if that doesn't help once a minute. Just after
+ * the app updated itself, an open page has the new code but still the old settings, or the old API's answers (the API
+ * may be restarting, or waiting for a training run to end first).
+ */
+function ReloadByItself() {
+  useEffect(() => {
+    const next = Number(sessionStorage.getItem(LAST_RELOAD) ?? 0) + refresh('minute')
+    const timer = window.setTimeout(() => {
+      sessionStorage.setItem(LAST_RELOAD, String(Date.now()))
+      window.location.reload()
+    }, Math.max(next - Date.now(), 0))
+    return () => window.clearTimeout(timer)  // moved to another page, or "Try again"
+  }, [])
+  return null
+}
 
 /**
  * Catches a page that throws while drawing (for example a setting key missing from settings.toml), so one broken
@@ -19,11 +40,15 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    api.reportDashboardError({
-      message: error.message || String(error),
-      page: this.props.page,
-      stack: [error.stack, info.componentStack].filter(Boolean).join('\n'),
-    }).catch(() => {})  // the API may be what is down; the page still shows the error
+    const message = error.message || String(error)
+    if (sessionStorage.getItem(REPORTED) !== message) {  // once, not again after every reload
+      sessionStorage.setItem(REPORTED, message)
+      api.reportDashboardError({
+        message,
+        page: this.props.page,
+        stack: [error.stack, info.componentStack].filter(Boolean).join('\n'),
+      }).catch(() => {})  // the API may be what is down; the page still shows the error
+    }
   }
 
   render() {
@@ -37,6 +62,7 @@ export class ErrorBoundary extends Component<Props, State> {
     }
     const box = (
       <div role="alert" className="rounded-lg border border-zinc-800 bg-zinc-900">
+        <ReloadByItself />
         <div className="flex items-start gap-3 px-5 py-4">
           <AlertTriangle className="mt-0.5 size-4 shrink-0 text-rose-400" aria-hidden />
           <div className="min-w-0">
@@ -46,8 +72,9 @@ export class ErrorBoundary extends Component<Props, State> {
             <p className="mt-1 break-words font-mono text-xs text-rose-300">{error.message || String(error)}</p>
             <p className="mt-2 max-w-[70ch] text-sm text-zinc-400">
               {missingSetting
-                ? 'A setting this page needs is missing. This usually happens just after the app updated itself: the dashboard reads its settings when the page loads, so reloading it picks up the new ones.'
+                ? 'A setting this page needs is missing. This usually happens just after the app updated itself, until the page has loaded the new settings.'
                 : 'Something on this page went wrong while drawing it.'}
+              {' It tries again by itself every minute.'}
               {!this.props.whole && ' Every other page still works.'} The error is saved on the Logs page (part “dashboard”).
             </p>
           </div>

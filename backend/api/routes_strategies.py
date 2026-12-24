@@ -363,6 +363,25 @@ async def bets(strategy_id: int | None = None, status: str | None = None, limit:
     } for b, name, m, h, a, order_status in rows]
 
 
+async def settled_totals(session) -> dict[str, dict[str, float]]:
+    """Every settled bet of every strategy, archived ones too, with real and pretend money apart. The ledger page lists
+    only its newest bets: adding those up left out older losses and showed a profit on real money (2026-12-24)."""
+    from backend.strategies.engine import REAL_MODES
+
+    real = StrategyBet.mode.in_(REAL_MODES)
+    rows = (await session.execute(
+        select(real, func.count(), func.sum(StrategyBet.stake), func.coalesce(func.sum(StrategyBet.profit), 0.0))
+        .where(StrategyBet.status.in_(["won", "lost"])).group_by(real))).all()
+    return {"real" if is_real else "paper": {"bets": bets, "staked": round(staked, 2), "profit": round(profit, 2)}
+            for is_real, bets, staked, profit in rows}
+
+
+@router.get("/bets/totals")
+async def bet_totals() -> dict[str, dict[str, float]]:
+    async with AsyncSessionFactory() as session:
+        return await settled_totals(session)
+
+
 @router.get("/automation")
 async def automation() -> dict[str, Any]:
     async with AsyncSessionFactory() as session:

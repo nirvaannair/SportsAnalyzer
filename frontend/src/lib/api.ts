@@ -986,6 +986,8 @@ export const api = {
   matchPlayers: (id: number) => request<{ home: TeamPlayers; away: TeamPlayers }>(`/api/matches/${id}/players`),
   matchNews: (id: number) => request<MatchNews>(`/api/matches/${id}/news`),
   ledger: (status = '') => request<LedgerBet[]>(`/api/strategies/bets?limit=200${status ? `&status=${status}` : ''}`),
+  /** every settled bet ever, real and pretend money apart (the ledger lists only the newest bets) */
+  betTotals: () => request<Partial<Record<'real' | 'paper', { bets: number; staked: number; profit: number }>>>('/api/strategies/bets/totals'),
   automation: () => request<Automation>('/api/strategies/automation'),
   resultsSummary: (source: string) => request<ResultsSummary>(`/api/bet-results/summary?source=${source}`),
   resultLegs: (q: { status?: string; money?: string }) =>
