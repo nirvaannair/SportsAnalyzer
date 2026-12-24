@@ -425,7 +425,7 @@ export default function BetSlips() {
     { title: 'Pick correction', body: 'The models\' chances on the picks we bet were too high in past results (winner\'s curse), so a correction learned from settled picks pulls them down before value is judged. A pick shows "raw → corrected".' },
     { title: 'Value', body: 'Value = corrected chance × Stake price − 1. A multi multiplies the legs\' chances (they are on different matches, treated as independent) and the legs\' prices.' },
     { title: 'Why not these', body: 'The best selections that did not make it, with the first rule each one failed: no value, value removed by the correction, chance outside the strategy\'s band, odds outside its range, not very sure, or simply not the best combination.' },
-    { title: 'Paper, approve, auto', body: 'Paper bets are pretend. Approve waits for your click on the Stake page. Auto is sent by the helper while Stake execution is on, within the .env limits. Strategies that are off show what they would build.' },
+    { title: 'Paper, approve, auto', body: 'Paper bets are pretend. Approve waits for your click on the Approvals page, and so does any bet above the approval limit, even in Auto. Auto is sent by the helper while Stake execution is on, within the .env limits. Strategies that are off show what they would build.' },
   ]
 
   return (

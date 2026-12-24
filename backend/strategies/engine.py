@@ -5,7 +5,7 @@ One cycle (`run_cycle`):
   2. pause strategies whose pot fell past their drawdown stop;
   3. for each enabled strategy, pick the best-edge bets on upcoming matches and record them:
        paper   -> simulated only
-       approve -> also a Stake order waiting for your click on the Stake page
+       approve -> also a Stake order waiting for your click on the Approvals page
        auto    -> also a Stake order approved immediately (still sent only while Execution
                   is ON, and only within the .env caps)
 
@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import math
 from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -709,9 +710,28 @@ def choose_multi(strategy: Strategy, candidates: list[Candidate]):
     return build_multi(best_per_market(candidates), strategy.multi_legs, min_edge=strategy.min_edge)
 
 
-def _no_multi_note(strategy: Strategy) -> str:
+def _short_of_a_slip(strategy: Strategy, candidates: list[Candidate], value: str) -> str | None:
+    """The simple setup's real reason there is no slip, from the picks that passed every rule: too few matches, or
+    odds too long together (owner's question, 2026-12-24: every strategy ended at 0 and the note didn't say why)."""
+    lowest: dict[int, float] = {}  # one pick per match: each match's shortest passing odds
+    for c in candidates:
+        lowest[c.match_id] = min(c.price, lowest.get(c.match_id, c.price))
+    need, have = strategy.multi_legs or cfg("strategies.simple.min_legs"), len(lowest)
+    if have < need:
+        matches = "match has" if have == 1 else "matches have"
+        return f"only {have} {matches} a pick that passes every rule{value}; a slip needs {need}"
+    total = math.prod(sorted(lowest.values())[:need])
+    if strategy.target_odds and total > strategy.target_odds:
+        return (f"{have} matches have a pick that passes every rule{value}, but the shortest {need} together are "
+                f"{total:.1f} total odds and this strategy allows at most {strategy.target_odds:g}")
+    return None
+
+
+def _no_multi_note(strategy: Strategy, candidates: list[Candidate] | None = None) -> str:
     if strategy.pick_by == "chance":
         value = (f" with {leg_value_floor(strategy):.0%}+ value on every leg" if has_value_rule(strategy) else "")
+        if candidates is not None and (why := _short_of_a_slip(strategy, candidates, value)):
+            return why
         if strategy.target_odds:
             matches = (f"{strategy.multi_legs} matches" if strategy.multi_legs
                        else f"{cfg('strategies.simple.min_legs')} or more matches")
@@ -836,7 +856,7 @@ async def plan(session: AsyncSession, strategy: Strategy,
             return out
         multi = await asyncio.to_thread(choose_multi, strategy, candidates)
         if multi is None:
-            out["notes"].append(_no_multi_note(strategy))
+            out["notes"].append(_no_multi_note(strategy, candidates))
             return out
         if sure is not None and not very_sure([multi], sure["min_chance"], sure["min_edge"]):
             out["notes"].append(f"best slip has a {multi.p:.0%} chance and {multi.edge:.0%} value: "
@@ -926,8 +946,9 @@ async def generate(session: AsyncSession, strategy: Strategy) -> dict[str, Any]:
                 continue
             bet.stake_order_id = order.id
             decision["order_id"] = order.id
-            decision["result"] = ("sent to the Stake helper queue" if mode == "auto"
-                                  else "waiting for your approval on the Stake page")
+            # the order decides, not the mode: a bet above the approval limit waits for a click in Auto mode too
+            decision["result"] = ("waiting for your approval on the Approvals page"
+                                  if order.status == "pending_approval" else "sent to the Stake helper queue")
         session.add(bet)
         created += 1
     await session.flush()

@@ -20,6 +20,7 @@ from sqlalchemy import func, select, text
 from backend.api import keep_listening
 from backend.api.guard import guard, helper_secret
 from backend.api.routes_analysis import router as analysis_router
+from backend.api.routes_approvals import router as approvals_router
 from backend.api.routes_bet_results import router as bet_results_router
 from backend.api.routes_collector import router as collector_router
 from backend.api.routes_data import router as data_router
@@ -129,6 +130,7 @@ app.include_router(live_router)
 app.include_router(patterns_router)
 app.include_router(slips_router)
 app.include_router(flows_router)
+app.include_router(approvals_router)
 app.include_router(logs_router)
 app.include_router(system_router)
 

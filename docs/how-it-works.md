@@ -342,7 +342,8 @@ Prices are used here only to score and to pay out, never as model inputs. Settin
      stake. Each slip uses matches not already on an open slip.
    - Stake size: flat, Kelly or compounding from the strategy's pot (`reinvest_pct` of each win goes back in).
    - Mode decides what happens next. **Paper** only records it. **Approve** creates a Stake order that waits for
-     your click. **Auto** creates an already-approved order.
+     your click on the Approvals page. **Auto** creates an already-approved order, unless the stake is above the
+     approval limit (STAKE_APPROVAL_ABOVE): that one waits for your click too.
    - Above a ₹5,000 wallet, only "very sure" picks are allowed (`strategies.sure_mode`).
 5. Retrains when due, runs the forward test, refits the pick correction, re-mines patterns, refreshes the edge
    reality check, and keeps the ESPN scraper going.
