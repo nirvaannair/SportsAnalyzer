@@ -2,7 +2,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Target } from 'lucide-react'
 import { useState } from 'react'
 import { LegResult } from '../components/LegResult'
-import { Badge, Card, CardHeader, EmptyState, PageHeader, Stat, Stats } from '../components/ui'
+import { Badge, Card, CardHeader, EmptyState, PageHeader, SignedRupees, Stat, Stats } from '../components/ui'
+import { rupees } from '../lib/format'
 import { api, type ClvTotals, type PickScores, type ResultGroup } from '../lib/api'
 import { refresh } from '../lib/settings'
 
@@ -20,7 +21,6 @@ const GROUPS = [
 ] as const
 const pct = (v: number | null | undefined, digits = 1) => (v == null ? '—' : `${(v * 100).toFixed(digits)}%`)
 const signed = (v: number | null | undefined, digits = 2) => (v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(digits)}`)
-const rupees = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 const tone = (v: number | null | undefined) =>
   v == null ? 'text-zinc-400' : v >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
 const select = 'rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm dark:border-zinc-800 dark:bg-zinc-900'
@@ -297,7 +297,7 @@ export default function Results() {
                     <td className="tabular px-3 py-2 text-right">{r.slips}</td>
                     <td className="tabular px-3 py-2 text-right">{r.won} · {r.lost} · {r.void} · {r.open}</td>
                     <td className="tabular px-3 py-2 text-right">{rupees(r.staked)}</td>
-                    <td className={`tabular px-3 py-2 text-right ${tone(r.profit)}`}>{r.profit >= 0 ? '+' : ''}{rupees(r.profit)}</td>
+                    <td className="tabular px-3 py-2 text-right"><SignedRupees value={r.profit} /></td>
                     <td className={`tabular px-5 py-2 text-right ${tone(r.roi)}`}>{r.roi == null ? '—' : pct(r.roi, 0)}</td>
                   </tr>
                 ))}

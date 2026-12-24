@@ -23,7 +23,7 @@ from backend.database.models import (
     Team,
 )
 from backend.execution.guardrails import Limits
-from backend.strategies.core import MARKETS, ladder_simulation, ladder_table
+from backend.strategies.core import MARKETS, chain_next_stake, ladder_simulation, ladder_table
 from backend.strategies.engine import (
     ensure_simple_setup,
     ladder_stake,
@@ -93,7 +93,10 @@ async def ensure_starters() -> None:
 
 @router.get("")
 async def list_strategies(include_archived: bool = False) -> list[dict[str, Any]]:
+    from backend.autopilot import latest
+
     async with AsyncSessionFactory() as session:  # read only: starters are made at start-up (ensure_starters, S5)
+        checks = await latest(session)
         query = select(Strategy).order_by(Strategy.id)
         if not include_archived:
             query = query.where(Strategy.archived.is_(False))
@@ -103,46 +106,61 @@ async def list_strategies(include_archived: bool = False) -> list[dict[str, Any]
             bank = await strategy_bankroll(session, s)
             counts = dict((await session.execute(select(StrategyBet.status, func.count()).where(
                 StrategyBet.strategy_id == s.id).group_by(StrategyBet.status))).all())
-            staked = (await session.execute(select(func.coalesce(func.sum(StrategyBet.stake), 0.0)).where(
-                StrategyBet.strategy_id == s.id, StrategyBet.status.in_(["won", "lost"])))).scalar_one()
+            tracked = await tracker(session, s)
+            staked = tracked["staked"]  # of the same money as the pot, so the ROI never mixes real and paper
             ladder = await ladder_stake(session, s) if s.kind == "compound" else None
-            out.append({**_json(s), "next_ladder_stake": ladder, "tracker": await tracker(session, s), "bankroll": {
+            out.append({**_json(s), "next_ladder_stake": ladder, "tracker": tracked,
+                        "last_check": checks.get(s.id), "bankroll": {
                 "pot": bank.pot, "available": bank.available, "banked": bank.banked, "open_stakes": bank.open_stakes,
                 "profit": bank.profit, "drawdown_pct": round(bank.drawdown_pct, 1), "peak": bank.peak_pot,
-                "pot_mode": "real" if s.mode in ("approve", "auto") else "paper",
+                "pot_mode": tracked["money"],
                 "roi": round(bank.profit / staked, 4) if staked else None,
             }, "bets": counts})
         return out
 
 
-async def tracker(session, s: Strategy) -> dict[str, Any]:
-    """The testing tracker on the strategy card: money in and out, slips by result, compounding chains."""
-    from backend.strategies.engine import flows_started_today
-
-    rows = (await session.execute(select(StrategyBet.id, StrategyBet.status, StrategyBet.stake, StrategyBet.profit,
-                                         StrategyBet.chain_from, StrategyBet.price, StrategyBet.created_at,
-                                         StrategyBet.flow_step)
-                                  .where(StrategyBet.strategy_id == s.id).order_by(StrategyBet.id))).all()
-    placed = [r for r in rows if r.status != "void"]
-
+def slip_tally(placed: list[Any], s: Strategy) -> dict[str, Any]:
+    """Money in and out, slips by result and flows of one kind of money. A real slip counts what Stake paid (its
+    profit is set from Stake's payout, bet_results.sync), so a cash-out or a void leg is in the figures too."""
     settled = [r for r in placed if r.status in ("won", "lost")]
     staked = sum(r.stake for r in settled)
-    returned = sum(r.stake + (r.profit or 0.0) for r in settled if r.status == "won")
+    returned = sum(r.stake + r.profit if r.profit is not None else r.stake * (r.status == "won") for r in settled)
     open_bets = [r for r in placed if r.status == "open"]
-    funded_ids = {r.chain_from for r in placed if r.chain_from is not None}
+    rolled_on = {r.chain_from for r in placed if r.chain_from is not None}
+    # A slip you cashed out on Stake ended its flow: it never rolls on (engine._unrolled_wins).
+    ends = [r for r in placed if r.status == "won" and r.id not in rolled_on and r.stake_result != "cashout"]
+    waiting = [r for r in ends if r.flow_step < s.max_slips_per_flow]
     return {"slips": len(placed), "open": len(open_bets), "won": sum(r.status == "won" for r in placed),
             "lost": sum(r.status == "lost" for r in placed), "staked": round(staked, 2),
             "returned": round(returned, 2), "profit": round(returned - staked, 2),
             "in_play": round(sum(r.stake for r in open_bets), 2),
             "in_play_returns": round(sum(r.stake * r.price for r in open_bets), 2),
-            "waiting_to_roll": sum(1 for r in placed if r.status == "won" and r.id not in funded_ids
-                                   and r.flow_step < s.max_slips_per_flow),
-            "flows_banked": sum(1 for r in placed if r.status == "won" and r.id not in funded_ids
-                                and r.flow_step >= s.max_slips_per_flow),
+            "waiting_to_roll": len(waiting),
+            "waiting_amount": round(sum(chain_next_stake(r.stake, r.profit or 0.0, s.reinvest_pct) for r in waiting), 2),
+            "flows_banked": len(ends) - len(waiting),
+            "longest_chain": max((r.flow_step for r in placed), default=0)}
+
+
+async def tracker(session, s: Strategy) -> dict[str, Any]:
+    """The testing tracker on the strategy card, for the money the strategy uses now (real in Approve or Auto, else
+    paper). The slips it made in the other kind of money are counted apart (`other`), never added in: a Compounder
+    on Auto showed 69 slips and ₹117 staked when 29 slips and ₹47 were real (2026-12-24)."""
+    from backend.strategies.engine import REAL_MODES, flows_started_today
+
+    rows = (await session.execute(select(StrategyBet.id, StrategyBet.status, StrategyBet.stake, StrategyBet.profit,
+                                         StrategyBet.chain_from, StrategyBet.price, StrategyBet.created_at,
+                                         StrategyBet.flow_step, StrategyBet.mode, StrategyBet.stake_result)
+                                  .where(StrategyBet.strategy_id == s.id, StrategyBet.status != "void")
+                                  .order_by(StrategyBet.id))).all()
+    real = s.mode in REAL_MODES
+    mine = [r for r in rows if (r.mode in REAL_MODES) == real]
+    rest = [r for r in rows if (r.mode in REAL_MODES) != real]
+    return {**slip_tally(mine, s), "money": "real" if real else "paper",
+            "other": slip_tally(rest, s) if rest else None,
             "flows_today": await flows_started_today(session, s),
-            "longest_chain": max((r.flow_step for r in placed), default=0),
+            "last_slip_at": rows[-1].created_at.isoformat() if rows else None,
             "recent": [{"id": r.id, "status": r.status, "stake": r.stake, "price": r.price, "step": r.flow_step,
-                        "at": r.created_at.isoformat()} for r in placed[-cfg("strategies.simple.tracker_recent"):]][::-1]}
+                        "at": r.created_at.isoformat()} for r in mine[-cfg("strategies.simple.tracker_recent"):]][::-1]}
 
 
 class StrategyFields(BaseModel):

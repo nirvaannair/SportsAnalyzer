@@ -104,14 +104,16 @@ e-sports). The app never reads that whole list. This is how a Stake match reache
    One request it learns is `TournamentIndex`: the page for one tournament.
 2. **Price refresh, every 20 minutes** (`stake.price_refresh_minutes`). The app builds one `TournamentIndex`
    request per league from each league's `stake_slug` (e.g. `england/premier-league`). These are our 10
-   leagues only, for the market groups in `stake.price_refresh_groups` (now `["winner"]`, i.e. home/draw/away).
+   leagues only, for the market groups in `stake.price_refresh_groups` (home/draw/away, total goals and both teams to
+   score) and up to `stake.price_refresh_fixture_limit` matches per league (Stake lists only 10 when it isn't told).
    The helper sends them from your logged-in tab, like Stake's own page would, and posts the answers to
    `/api/stake/helper/prices`. This is read-only: it never bets.
 3. **Parsing** (`backend/execution/stake_parse.py`). Each answer becomes `stake_fixtures` (teams, league,
    start time) and `stake_outcomes` (market, selection, price, active, when refreshed).
 4. **Linking** (`backend/execution/stake_link.py`). Each Stake fixture is matched to *our* match in the same
-   league within ±1 day, by home-to-home and away-to-away name similarity. It needs
-   `stake.min_team_similarity` (0.45) and a clear margin over the next candidate (0.15). Unsure links stay unlinked,
+   league within ±1 day, by home-to-home and away-to-away name similarity, using every provider's name for a club
+   ("QPR", "Queens Park Rangers"). It needs `stake.min_team_similarity` (0.5), a clear margin over the next candidate
+   (0.15), and no other club of the league may fit either name as well. Unsure links stay unlinked,
    with the reason saved. Today: 287 Stake fixtures stored, 147 linked; 40 are upcoming.
 5. Only **linked, upcoming** fixtures go further. That is the list of about 40 on the Live analysis page,
    instead of 700.
@@ -326,7 +328,7 @@ Prices are used here only to score and to pay out, never as model inputs. Settin
    - **Every strategy uses the simple setup** (since 2026-12-04 the card has only matches per slip, total odds at max,
      stake per slip, slips per flow and flows per day; `apply_simple_setup` sets the rest). Every pick is also checked by the other models in
      `strategies.simple.check_models`: it is dropped when fewer than 3 have it or one is more than 10 points less
-     sure. Stakes run as **flows** (compounding chains): a new flow stakes the stake per slip; when a slip wins, its
+     sure (paper slips keep those disputed picks since 2026-12-24, to test the rule). Stakes run as **flows** (compounding chains): a new flow stakes the stake per slip; when a slip wins, its
      stake and winnings go on the next slip of that flow (`strategy_bets.chain_from`, `flow_step`); a loss ends it, and
      after **slips per flow** slips it stops and its winnings are banked. **Flows per day** new flows may start a day
      (a win rolling on is never a new one); they run at once, within the strategy's pot and the `.env` caps.
@@ -376,7 +378,7 @@ compared with our own score.
 |---|---|---|
 | Home/draw/away corrected chances don't add to 100% | The pick correction is applied to each selection on its own, the same way the strategies use it | Expected; the page says so |
 | Big "value" such as Bayern draw +12.9% | The raw model gives 15.8% against an implied 10.9%. The backtest says such edges have lost money | Reality check now shown next to every price |
-| O/U and BTTS rows say "no Stake price" | The price refresh asks Stake only for the `winner` group | The Odds API's market price is shown instead (paper only). For real bets: learn Stake's group name for totals/BTTS and add it to `stake.price_refresh_groups` |
+| O/U and BTTS rows say "no Stake price" | Stake hasn't opened that market for the match yet, or closed it | The Odds API's market price is shown instead (paper only); Stake's price appears with the next refresh after it opens |
 | Montpellier–Nantes: Stake 00:30, ours 18:30 | Our kickoff time (from a fixture source) disagrees with Stake's by 18 hours. The link is by date ±1 day, so it still linked | A real bet is blocked by the 3-hour kickoff check; the time source should be fixed |
 | Sources: "Coach histories 0", "ClubElo 0" | Coaches are queued behind the 2026/25 match details; ClubElo's site isn't answering | Filling as the collector works through the queue |
 | 700 matches on Stake, ~40 analysed | Only our 10 leagues are fetched and only linked upcoming ones are shown | By design |

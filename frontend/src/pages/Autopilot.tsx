@@ -4,12 +4,12 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Guide } from '../components/Guide'
 import MatchAnalysisDialog from '../components/MatchAnalysis'
-import { Badge, Card, CardHeader, EmptyState, PageHeader, Stats, StatusDot } from '../components/ui'
+import { Badge, Card, CardHeader, EmptyState, PageHeader, SignedRupees, Stats, StatusDot } from '../components/ui'
 import { LegResult } from '../components/LegResult'
+import { rupees } from '../lib/format'
 import { api, type AutopilotDecision, type AutopilotLeg, type AutopilotStrategy } from '../lib/api'
 import { refresh } from '../lib/settings'
 
-const rupees = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`
 const time = (iso: string | null | undefined) =>
   iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'
@@ -196,7 +196,7 @@ export default function Autopilot() {
                   <OrderBadge status={o.status} />
                   {o.bet_status && o.bet_status !== 'open' && (
                     <Badge tone={o.bet_status === 'won' ? 'accent' : o.bet_status === 'lost' ? 'bad' : 'neutral'}>
-                      {o.bet_status}{o.profit != null ? ` ${o.profit >= 0 ? '+' : ''}${rupees(o.profit)}` : ''}
+                      {o.bet_status}{o.profit != null && <>&nbsp;<SignedRupees value={o.profit} /></>}
                     </Badge>
                   )}
                   {o.stake_result && <span className="text-xs text-zinc-500">Stake says {o.stake_result}{o.stake_payout != null ? `, paid ${rupees(o.stake_payout)}` : ''}</span>}

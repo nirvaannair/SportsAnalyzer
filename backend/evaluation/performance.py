@@ -324,6 +324,29 @@ async def _legs(session: AsyncSession) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["mode", "match_id", "market", "selection", "price", "p"])
 
 
+async def _agreement(session: AsyncSession) -> pd.DataFrame:
+    """The strategies' settled picks, one unit each, by whether every model agreed they were likely or one disputed
+    them (more than strategies.simple.max_disagreement below). Real slips skip disputed picks; paper slips may bet
+    them (paper_max_disagreement) to show whether that rule helps. Each pick counts once: several strategies often
+    bet the same one, and counting it for each would make a few results look like many."""
+    rows = (await session.execute(
+        select(BetLeg.match_id, BetLeg.market, BetLeg.selection, BetLeg.status, BetLeg.price, BetLeg.p_used,
+               BetLeg.leg_index, StrategyBet.legs)
+        .join(StrategyBet, StrategyBet.id == BetLeg.strategy_bet_id)
+        .where(BetLeg.status.in_(["won", "lost"]), BetLeg.slip_status != "void", BetLeg.match_id.is_not(None),
+               BetLeg.price.is_not(None), BetLeg.p_used.is_not(None)).order_by(BetLeg.id))).all()
+    limit = cfg("strategies.simple.max_disagreement")
+    picks: dict[tuple, dict[str, Any]] = {}
+    for r in rows:
+        leg = r.legs[r.leg_index] if r.legs and r.leg_index < len(r.legs) else {}
+        if leg.get("models_low") is None:
+            continue  # a slip from before the models' views were kept
+        picks.setdefault((r.match_id, r.market, r.selection), {
+            "views": "agreed" if r.p_used - leg["models_low"] <= limit else "disputed", "p": r.p_used,
+            "price": r.price, "stake": 1.0, "profit": r.price - 1 if r.status == "won" else -1.0})
+    return pd.DataFrame(list(picks.values()), columns=["views", "p", "price", "stake", "profit"])
+
+
 async def _latest_backtest(session: AsyncSession) -> tuple[int | None, dict[str, Any] | None]:
     row = (await session.execute(
         select(TrainingRun.id, TrainingRun.results).where(TrainingRun.status == "finished")
@@ -439,6 +462,9 @@ async def report(session: AsyncSession) -> dict[str, Any]:
     slips = await _slips(session)
     out["slips"] = {kind: {"all": bet_stats(part), "strategies": breakdown(part, "strategy")}
                     for kind, part in slips.groupby("money")} if not slips.empty else {}
+    picks = await _agreement(session)
+    if not picks.empty:
+        out["agreement"] = breakdown(picks, "views")
     legs = await _legs(session)
     if not legs.empty:
         legs["clv"] = await _clv(session, legs)

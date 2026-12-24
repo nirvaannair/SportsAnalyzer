@@ -6,6 +6,7 @@ in Approve or Auto."""
 from datetime import UTC, datetime, timedelta
 
 from backend.database.models import Competition, Match, Season, Strategy, StrategyBet, Team
+from backend.flows import _queues
 from backend.slips import _what_happens
 from backend.strategies.engine import chain_awaiting_stake, chain_waiting, slip_mode
 
@@ -76,6 +77,26 @@ async def test_paper_win_stays_paper_after_the_strategy_went_real(db_session) ->
     await db_session.flush()
     funded = await chain_waiting(db_session, s["strategy"])  # paper needs no Stake result
     assert funded.id == slip.id and slip_mode(s["strategy"], funded) == "paper"
+
+
+async def test_a_paper_win_never_holds_up_real_wins(db_session) -> None:
+    s = await _setup(db_session, "auto")
+    paper = _slip(s, "paper", "won", profit=9.06)  # older than the real win, so it used to go first
+    db_session.add(paper)
+    await db_session.flush()
+    other = Match(competition_id=s["later"].competition_id, season_id=s["later"].season_id,
+                  match_date=s["later"].match_date + timedelta(days=1), home_team_id=s["later"].home_team_id,
+                  away_team_id=s["later"].away_team_id, status="scheduled")
+    real = _slip(s, "auto", "won", "later", profit=9.06, stake_result="won", stake_payout=10.06)
+    db_session.add_all([other, real])
+    await db_session.flush()
+    assert paper.settled_at <= real.settled_at
+    assert (await chain_waiting(db_session, s["strategy"])).id == real.id
+    assert [w["id"] for w in (await _queues(db_session, [s["strategy"]]))[s["strategy"].id]] == [real.id, paper.id]
+    s["other"] = other
+    db_session.add(_slip(s, "auto", "open", "other", chain_from=real.id))  # the real win has rolled on
+    await db_session.flush()
+    assert (await chain_waiting(db_session, s["strategy"])).id == paper.id  # the paper chain still follows through
 
 
 async def test_a_voided_next_slip_leaves_the_win_waiting(db_session) -> None:

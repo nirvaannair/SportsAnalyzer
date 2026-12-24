@@ -3,6 +3,7 @@ import { Check, Circle, CircleDot, GraduationCap, Plug, Power, Search, X } from 
 import { useState } from 'react'
 import { Badge, Card, CardHeader, EmptyState, PageHeader, Stats, StatusDot } from '../components/ui'
 import StakeBets from '../components/StakeBets'
+import { rupees } from '../lib/format'
 import { api, type StakeOrder } from '../lib/api'
 import { refresh } from '../lib/settings'
 
@@ -13,7 +14,6 @@ const ORDER_LABEL: Record<string, string> = {
   pending_approval: 'Needs your approval', approved: 'Approved, waiting for helper', sent: 'Sent to Stake',
   placed: 'Placed', failed: 'Failed', blocked: 'Blocked by a limit', rejected: 'Rejected',
 }
-const rupees = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 
 function Toggle({ on, onChange, disabled }: { on: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (

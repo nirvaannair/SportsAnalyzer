@@ -184,12 +184,28 @@ export type StakeOrder = {
   approved_at: string | null; sent_at: string | null; finished_at: string | null
 }
 
-export type StrategyTracker = {
+export type SlipTally = {
   slips: number; open: number; won: number; lost: number; staked: number; returned: number; profit: number
-  in_play: number; in_play_returns: number; waiting_to_roll: number; longest_chain: number
-  /** new flows started today; flows that reached their last slip and won (winnings banked) */
-  flows_today: number; flows_banked: number
+  in_play: number; in_play_returns: number
+  /** won slips whose return waits for a next slip: how many, and the ₹ that will ride on */
+  waiting_to_roll: number; waiting_amount: number; longest_chain: number
+  /** flows that reached their last slip and won (winnings banked) */
+  flows_banked: number
+}
+export type StrategyTracker = SlipTally & {
+  /** which money the figures are: real on Stake (Approve or Auto) or pretend (Paper); never the two together */
+  money: 'real' | 'paper'
+  /** the strategy's slips in the other kind of money; null = none */
+  other: SlipTally | null
+  /** new flows started today */
+  flows_today: number
+  /** when its newest slip was made, in either kind of money */
+  last_slip_at: string | null
   recent: { id: number; status: string; stake: number; price: number; step: number; at: string }[]
+}
+/** What the latest automation cycle did with a strategy (backend/autopilot.py latest). */
+export type StrategyCheck = {
+  at: string; reason: string; created: number; analysed: number | null; priced: number | null; candidates: number | null
 }
 
 export type StrategyRow = {
@@ -197,6 +213,8 @@ export type StrategyRow = {
   starting_bet: number | null; archived: boolean; next_ladder_stake: number | null
   /** testing tracker: money in and out, slips by result, compounding chains */
   tracker?: StrategyTracker
+  /** the latest automatic check: what it found and why it did or didn't bet */
+  last_check?: StrategyCheck | null
   /** value: the biggest edge (advanced rules); chance: the simple setup, the likeliest slip for the odds */
   pick_by: 'value' | 'chance'
   bet_style: 'singles' | 'multi'; target_odds: number | null
@@ -601,6 +619,7 @@ export type PerformanceReport = {
   leagues_family?: PerfFamily
   slips?: Partial<Record<'real' | 'paper', { all: PerfBets; strategies: PerfSplit }>>
   legs_clv?: Partial<Record<'real' | 'paper', PerfInterval & { beat_close: number | null; legs: number }>>
+  agreement?: PerfSplit  // picks every model agreed on ("agreed") against picks one of them disputed ("disputed")
   verdict?: {
     matches: number
     vs_market_1x2?: { state: PerfState; gap: number | null; needed: number | null; n: number | null }
@@ -766,7 +785,7 @@ export type SlipStake = {
   prices: {
     outcomes: number; open: number; newest_minutes: number | null; median_minutes: number | null; oldest_minutes: number | null
     fresh_real: number; fresh_paper: number; real_limit_minutes: number; paper_limit_minutes: number
-    markets: Record<string, number>; last_refresh: { at: string; fixtures: number; outcomes: number } | null
+    markets: Record<string, number>; last_refresh: { started_at?: string; at: string | null; asked?: number; answers?: number; fixtures: number; outcomes: number } | null
   }
 }
 export type SlipReason = { label: string; side: 'home' | 'away' | null; kind: string; value: number | null; push: number }

@@ -351,6 +351,22 @@ export default function Performance() {
             <LuckNote f={r.slips?.real?.strategies.family ?? r.slips?.paper?.strategies.family} />
           </p>
         </Card>
+        {r.agreement && (
+          <Card>
+            <CardHeader title="Must every model agree?" aside={<span>each pick once, one unit staked</span>} />
+            <Table head={BET_HEAD}>
+              {r.agreement.rows.map((b) => (
+                <BetRow key={b.key} b={b} roiScale={roiScale}
+                        label={b.key === 'agreed' ? 'Every model agreed' : 'One model disputed it'} />
+              ))}
+            </Table>
+            <p className="px-5 py-3 text-xs text-zinc-500">
+              Real slips skip a pick when another model is far less sure of it than the one that chose it. Paper slips may bet those picks too, to test that rule:
+              if the disputed picks do as well as the agreed ones here, the rule isn&apos;t protecting your money.
+              <LuckNote f={r.agreement.family} />
+            </p>
+          </Card>
+        )}
         {r.leagues && (
           <Card>
             <CardHeader title="By league" aside={<span>1X2, against the bookmakers</span>} />
