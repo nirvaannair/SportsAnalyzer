@@ -82,7 +82,7 @@ def test_without_a_back_test_the_live_picks_decide_by_themselves() -> None:
 async def test_refresh_switches_the_correction_on_only_after_the_check(db_session, monkeypatch) -> None:
     live = _picks(400, 0.40, 0.30, date(2026, 11, 20), "live", seed=1)
 
-    async def load_live(session):
+    async def load_live(session, backtested):
         return live
 
     async def load_backtest(session):

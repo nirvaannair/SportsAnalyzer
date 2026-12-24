@@ -24,6 +24,13 @@ with live picks weighted 10x, on all three date splits tried (log loss 0.0014-0.
 close to "no change" and moves as evidence comes in. A pick that several models chose counts once
 in the pooled fits (one match, one result).
 
+A market without back-test picks (both teams score: no old prices) rests on our own bet legs alone, so two rules hold
+there since 2026-12-24. Only legs that were value picks teach the map: 107 of the 121 weren't (bet as the likeliest, before
+the value rule); such legs win about as often as the model says, and had taught the map to raise that market's higher
+chances. And each leg counts once: there is no back-test to outweigh, and ten times one result isn't ten results.
+Elsewhere every leg still teaches: dropping those without value made the over/under picks that pass the value rule fewer,
+not more honest.
+
 Only the model's own chance goes in, never a price (README §5.0): the map is learned from real
 results and changes betting decisions only (strategies, Value bets page). The models'
 predictions, the forward test and training are untouched.
@@ -42,7 +49,7 @@ ones that are over-claimed again, because the chance never sees the price. Repea
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from typing import Any
 
@@ -114,9 +121,10 @@ def fit_all(frame: pd.DataFrame) -> dict[str, Any]:
     z, y = logit(frame["p"].to_numpy()), frame["won"].to_numpy(dtype=float)
     key = _pick_key(frame)
     # One unit per distinct pick; a live pick (forward test, paper and real legs: prices and season as we bet them now)
-    # counts picks.live_weight times a back-test pick.
+    # counts picks.live_weight times a back-test pick, in the markets that have back-test picks to outweigh.
     live = (frame["source"] != "backtest").to_numpy() if "source" in frame else np.zeros(len(frame), dtype=bool)
-    boost = np.where(live, float(c["live_weight"]), 1.0)
+    outweighs = live & frame["market"].isin(set(frame.loc[~live, "market"])).to_numpy()
+    boost = np.where(outweighs, float(c["live_weight"]), 1.0)
     unit = (1.0 / key.map(key.value_counts())).to_numpy(dtype=float)
     w = unit * boost
     leagues = frame["league"].fillna("?").astype(str)
@@ -313,9 +321,11 @@ def own_chance(raw: dict[str, Any], market: str, selection: str, p: float) -> fl
     return 1 - float(value) if flipped else float(value)
 
 
-async def load_picks(session: AsyncSession) -> pd.DataFrame:
-    """Settled picks: forward-test value picks and every bet leg the models chose (one row per
-    model, match, market and selection; a real or paper bet leg wins over the forward test's copy)."""
+async def load_picks(session: AsyncSession, backtested: Collection[str] = ()) -> pd.DataFrame:
+    """Settled picks: forward-test value picks and the bet legs the models chose (one row per
+    model, match, market and selection; a real or paper bet leg wins over the forward test's copy).
+    `backtested`: the markets with back-test picks. In any other market the map rests on our own legs alone, so there a
+    leg counts only if it was a value pick, by the forward test's and the back-test's own rule."""
     sources = set(cfg("picks.sources"))
     rows: list[dict[str, Any]] = []
     if "forward" in sources:
@@ -339,6 +349,8 @@ async def load_picks(session: AsyncSession) -> pd.DataFrame:
                 .join(Match, Match.id == BetLeg.match_id)
                 .where(BetLeg.status.in_(["won", "lost"]), BetLeg.p_model.is_not(None),
                        BetLeg.model.is_not(None), BetLeg.market.is_not(None)))).all():
+            if market not in backtested and (not price or p * price - 1 < cfg("forward.value_min_edge")):
+                continue
             rows.append({"source": "bets", "model": model, "match_id": match_id, "market": market,
                          "selection": selection, "p": p, "price": price, "won": int(status == "won"),
                          "league": league, "date": day})
@@ -381,8 +393,9 @@ async def refresh(session: AsyncSession, force: bool = False) -> dict[str, Any]:
     """Refit the map (and its cross-validated check) when new picks have settled."""
     import asyncio
 
-    live = await load_picks(session)
     backtest = await load_backtest_picks(session) if cfg("picks.fit_on_backtest") else pd.DataFrame(columns=COLUMNS)
+    backtested = sorted(set(backtest["market"]))
+    live = await load_picks(session, backtested)
     if not live.empty:  # a match the live picks hold counts once, as its live pick
         backtest = backtest[~backtest["match_id"].isin(live["match_id"])]
     frame = pd.concat([f for f in (backtest, live) if not f.empty] or [live], ignore_index=True)
@@ -403,7 +416,8 @@ async def refresh(session: AsyncSession, force: bool = False) -> dict[str, Any]:
     state["check"] = await asyncio.to_thread(judge, backtest, live)
     state["check_by_source"] = await asyncio.to_thread(judge_by_source, backtest, live)
     state["active"] = bool(cfg("picks.enabled")) and state["check"]["passed"]
-    state.update(signature=signature, settings=settings_stamp, fitted_at=datetime.now(UTC).isoformat())
+    state.update(signature=signature, settings=settings_stamp, fitted_at=datetime.now(UTC).isoformat(),
+                 backtested=backtested)
     statement = insert(AppSetting).values(key=STATE_KEY, value=state)
     await session.execute(statement.on_conflict_do_update(index_elements=["key"], set_={"value": statement.excluded.value}))
     return {"picks": "refitted", "n_unique": state["n_unique"], "active": state["active"]}

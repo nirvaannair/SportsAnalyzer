@@ -3,7 +3,7 @@ list, and the selected-pick correction the strategies bet with (backend/evaluati
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import numpy as np
 import pandas as pd
@@ -379,6 +379,54 @@ async def test_strategies_bet_with_the_corrected_chance(db_session, monkeypatch)
     await db_session.flush()
     assert (await engine.gather_candidates(db_session, strategy, real=False))["candidates"] == []
     assert picks.corrected(state, "blend", "ou25", "BRS1", 0.6) * 2.0 - 1 < 0.05
+
+
+def _leg(match: Match, market: str, selection: str, p: float, price: float, status: str = "lost") -> BetLeg:
+    return BetLeg(match_id=match.id, market=market, selection=selection, p_model=p, price=price, status=status,
+                  slip_status=status, model="ml_ensemble", league="BRS1", mode="paper", leg_index=0, legs_total=1,
+                  label=f"{market} {selection}")
+
+
+async def test_only_value_legs_teach_a_market_without_a_backtest(db_session) -> None:
+    """Both teams score has no back-test picks, so its correction rests on our own legs. Legs bet as the likeliest, without
+    value, say nothing about value picks (2026-12-24)."""
+    s = await _setup(db_session)
+    db_session.add_all([_leg(s["m1"], "btts", "yes", 0.60, 1.65),   # -1%: bet as the likeliest
+                        _leg(s["m1"], "btts", "no", 0.50, 1.90),    # -5% ...
+                        _leg(s["m1"], "btts", "no", 0.50, 2.30),    # ... and the same pick again at +15%
+                        _leg(s["m1"], "ou25", "over", 0.60, 1.60)])  # -4%, where the back-test leads
+    await db_session.flush()
+    frame = await picks.load_picks(db_session, ["1x2", "ou25"])
+    assert sorted(zip(frame["market"], frame["selection"], frame["price"], strict=True)) == [
+        ("btts", "no", 2.3), ("ou25", "over", 1.6)]
+    assert list((await picks.load_picks(db_session))["market"]) == ["btts"]  # no back-test at all: value picks only
+
+
+async def test_legs_without_value_never_turn_a_pick_into_value(db_session, monkeypatch) -> None:
+    """What happened on 2026-12-22: legs bet as the likeliest had taught the map to raise a 60% both-teams-score chance to
+    61%, so a pick at 1.65 (-1% by the model) went on a real slip as value."""
+    s = await _setup(db_session)
+    m1 = s["m1"]
+    matches = [Match(competition_id=m1.competition_id, season_id=m1.season_id, home_team_id=m1.home_team_id,
+                     away_team_id=m1.away_team_id, match_date=m1.match_date - timedelta(days=i + 1), status="finished",
+                     home_goals=1, away_goals=1) for i in range(68)]
+    db_session.add_all(matches)
+    await db_session.flush()
+    likeliest = [_leg(m, "btts", "yes", 0.60, 1.65, "won" if i % 4 else "lost") for i, m in enumerate(matches[:60])]
+    value = [_leg(m, "btts", "yes", 0.60, 1.80, "won" if i % 2 else "lost") for i, m in enumerate(matches[60:])]
+    in_a_tested_market = [_leg(matches[0], "ou25", "over", 0.60, 1.60)]  # no value either, but the back-test leads there
+    db_session.add_all(likeliest + value + in_a_tested_market)
+    await db_session.flush()
+    backtest = _overconfident_picks(n_matches=2000).assign(source="backtest", date=date(2020, 1, 1),
+                                                           match_id=lambda d: d["match_id"] + 10**6)
+    monkeypatch.setattr(picks, "load_backtest_picks", _async(backtest))
+    await picks.refresh(db_session, force=True)
+    state = await picks.load_state(db_session)
+    assert state["backtested"] == ["1x2", "ou25"] and state["sources"]["bets"] == len(value) + 1
+    chance = picks.corrected({**state, "active": True}, "ml_ensemble", "btts", "BRS1", 0.60, "yes")
+    assert chance < 0.60 and chance * 1.65 - 1 < cfg("strategies.simple.min_leg_value")
+    shown = await results_summary(db_session, "picks")  # Results page: "Everything the correction learns from"
+    assert shown["totals"]["decided"] == len(value) + 1
 
 
 def _fake_predictions(match_id: int):

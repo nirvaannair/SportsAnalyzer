@@ -2819,10 +2819,12 @@ legs_shown = 200                # latest legs listed on the Results page
 # ---------------------------------------------------------------------------------------------
 # The bets we choose are the ones where the model is furthest above the price, so on average the
 # model is too optimistic about exactly those (selection bias). From the real results of settled
-# picks (forward-test value picks + every bet leg) this learns how much to trust a chance p when it
+# picks (forward-test value picks + our bet legs) this learns how much to trust a chance p when it
 # is a pick: logit(p') = a + b·logit(p) + league offset, pooled over models -> per market -> per
 # model and market, each level shrunk towards the one above (the top one towards "no change").
 # Only the model's chance goes in, never a price. It changes betting decisions only.
+# In a market without back-test picks (both teams score) only bet legs that were value picks by forward.value_min_edge
+# count, once each: there the map would otherwise rest on legs bet as the likeliest (2026-12-24, README).
 [picks]
 enabled = true
 apply_to_strategies = true      # strategies and the Value bets page bet with the corrected chance
@@ -2841,7 +2843,8 @@ child_sd_intercept = 0.25       # ... and a market's or a model's own correction
 child_sd_slope = 0.15
 league_sd = 0.2                 # league offsets: where picks do better or worse (shrunk towards 0)
 selection_sd = 0.2              # selection offsets (home / draw / away, over / under, yes / no), shrunk towards 0
-live_weight = 10                # a live pick (forward test, paper and real legs) counts this many back-test picks
+live_weight = 10                # a live pick (forward test, paper and real legs) counts this many back-test picks, in the
+                                # markets that have back-test picks (elsewhere: once)
 p_clip = [0.01, 0.99]           # chances are kept inside this range on the logit scale
 cv_folds = 5                    # cross-validated check: matches split into this many groups
 

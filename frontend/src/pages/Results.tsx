@@ -137,7 +137,8 @@ function Correction() {
           offset, per model and market, shrunk towards the pooled fit when a group has few results. It uses only the
           model's own chance (before the pattern corrector and the temperature) and the result, never the bookmaker
           price. It is used only while the map fitted on the back-test lowers the log loss of the later live picks
-          (needs {c.settings.min_picks} distinct live picks).
+          (needs {c.settings.min_picks} distinct live picks). In a market without back-test picks only bet legs that were
+          value picks count.
           {c.fitted_at && <> Last fitted {new Date(c.fitted_at).toLocaleString('en-IN')}.</>}
         </p>
         {c.check && (

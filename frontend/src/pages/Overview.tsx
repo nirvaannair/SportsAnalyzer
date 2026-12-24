@@ -57,7 +57,7 @@ function LearningCard({ data }: { data?: Learning }) {
     ['1 · Predictions', `Re-predicted ${ago(p.last_refresh)}${p.new_results ? ` after ${p.new_results} new results` : ''}`,
       `Form, ratings, tables and stakes rebuilt from every score: every ${p.every_hours} h, or within ${p.gap_minutes} min of new results`],
     ['2 · Chance correction', c.active ? `Refitted ${ago(c.fitted_at)} · on` : 'Not used yet (not better than raw chances)',
-      `Learns from ${c.bet_legs.toLocaleString('en-IN')} bet legs and ${c.forward_picks.toLocaleString('en-IN')} forward-test picks, each worth ${c.live_weight} back-test picks${c.gain ? `; makes live chances more accurate (log loss −${c.gain.toFixed(4)})` : ''}`],
+      `Learns from ${c.bet_legs.toLocaleString('en-IN')} bet legs and ${c.forward_picks.toLocaleString('en-IN')} forward-test picks, each worth ${c.live_weight} back-test picks where there is a back-test${c.gain ? `; makes live chances more accurate (log loss −${c.gain.toFixed(4)})` : ''}`],
     ...Object.values(c.by_source).filter((s) => s.gain != null).map((s): [string, string, string] => [
       `   Check on ${s.name}`,
       s.gain! > 0 ? `More accurate (log loss −${s.gain!.toFixed(4)})` : `Less accurate (log loss +${(-s.gain!).toFixed(4)})`,
