@@ -225,6 +225,12 @@ use and where each one comes from, and each run's tuning: the tries, the checks 
 seasons before the three held out include the ones tuning was scored on, so their scores are slightly flattering;
 the latest three are not.
 
+**What a training run stores** (since 2026-12-25). A model's new back-test and its new chances for the upcoming matches
+replace the old ones in one step, so a strategy never bets one model's chances with the correction learned from another's
+back-test. The rows are counted back afterwards. The run also saves the inputs of the upcoming matches
+(`data/live_features.pkl`), from which Live analysis and Bet slips work out why a match has its chance; between training
+runs the prediction refresh renews them.
+
 Still set by hand: Elo's K = 20 and home advantage, Dixon-Coles' 365-day half-life, and the feature settings in
 `[features]`. Two values were set by measurement, and the comment beside each in `config/settings.toml` says so: the
 neural net's starting learning rate (0.0003) and the walk-forward refit on every row (about 0.001 log loss).

@@ -231,6 +231,17 @@ bookmaker prices, value at 0%+ by the corrected chance unless noted; loss per sl
 - **The GPU** trains XGBoost and the neural nets. The new model doesn't need it, and the larger GPU models tried so far
   predicted unseen seasons worse, so nothing found yet is worth running on it between training runs.
 
+**5. Rows lost while storing: the cause found** (`backend/core/eventloop.py`). Run 22 logged once more that a back-test was
+stored 203 rows short, as in ML 14 of the model review ("cause not found"). Python has two ways to drive connections on
+Windows, and the older one forgets a packet when the connection is busy, without an error. Training, the prediction refresh,
+the pattern search, the scraper and the command line all used it; the API never did.
+- **Shown:** on a test table 7 of 800 writes of 3,000 rows lost 204 rows each, and none of 800 on the other way.
+- **Fixed:** all of them now start with `eventloop.run(...)`. **Never start database work with a bare `asyncio.run(...)`**; a
+  test checks that nobody does.
+- **No harm left:** every back-test was counted when stored and written again if short, and all eleven are complete, as are
+  the live chances and the clubs of all 13,998 players. The other changes those programs make in bulk are marks (scraped
+  item loaded, club or match linked, pattern still holds): a lost one is set again by the next run.
+
 **Tested and not used:** the other collected data groups on top of the new model (nothing or worse), averaging the regression
 with XGBoost or the nets (slightly worse) or with the match-history network (0.0000 ±0.0004), ranking picks by value, Kelly
 share or a mix (none better than the best chance), counting old matches less (half-lives of 2 to 16 years: worse or the
@@ -238,7 +249,8 @@ same), and boosted trees that start from the regression's chances and only learn
 rounds on). That last one says the regression already takes what these inputs hold: a better model needs new information,
 not a bigger model.
 
-Tests: `tests/test_chances_and_regression.py`, `tests/test_refresh_process.py`, `tests/test_training_store.py`.
+Tests: `tests/test_chances_and_regression.py`, `tests/test_refresh_process.py`, `tests/test_training_store.py`,
+`tests/test_eventloop.py`.
 
 ### The correction is refitted before strategies bet (2026-12-24, night)
 
@@ -988,7 +1000,8 @@ learns from picks that a price helped choose, but odds never enter a model; see 
 
 **Phase 13 (done 2026-12-09): the smaller items. Part B of the reviews is finished** (details in
 `docs/review-phases.md`).
-- **ML 14:** every store counts its rows back. A short store is written once more, and fails if it is still short.
+- **ML 14:** every store counts its rows back. A short store is written once more, and fails if it is still short. (The
+  cause was found on 2026-12-25: `backend/core/eventloop.py`.)
 - **ML 13:** each back-test measures how far the Over 2.5 chance is from the model's own expected goals (XGBoost
   2.9 points). The pages say the expected goals are for information; bets only use the chances.
 - **ML 16:** these constants were already settings since phase 7; a test now checks they stay settings.
@@ -2363,7 +2376,7 @@ that gap already exists against prices from days before kick-off. Findings to fi
    size of the bar. Only `af_stats` is a proven gain (+0.001), and it comes from API-Football (Pro ends 2027-01-04).
 4. Final models never fit the newest 15% of matches (after 2025-03-29); a refit measured about +0.001.
 Also: the temperature correction activates at 200 matches with an interval of [0.84, 1.80]; the neural net stops
-at epoch 2; `nn_auto` is worse than `nn`; the stored `xgb` backtest is 203 rows short (cause not found).
+at epoch 2; `nn_auto` is worse than `nn`; the stored `xgb` backtest is 203 rows short (cause found and fixed on 2026-12-25).
 
 ### Next steps (in order)
 0. **Owner's decision (2026-12-04): Compounder (strategy 2) stays on Auto**, with Execution ON, even though the

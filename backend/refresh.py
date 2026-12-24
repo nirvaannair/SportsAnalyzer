@@ -13,9 +13,7 @@ after automation.refresh_retry_minutes.
 
 from __future__ import annotations
 
-import asyncio
 import json
-import sys
 from datetime import date
 from typing import Any
 
@@ -51,12 +49,10 @@ async def alone() -> dict[str, Any]:
 
 
 def main() -> None:
-    from backend.core import eventlog
+    from backend.core import eventlog, eventloop
 
     eventlog.setup("predictions", process="refresh", console="warning")
-    if sys.platform == "win32":
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    print(json.dumps(asyncio.run(alone())), flush=True)  # the last line is the report (core/process.run_module)
+    print(json.dumps(eventloop.run(alone())), flush=True)  # the last line is the report (core/process.run_module)
 
 
 if __name__ == "__main__":

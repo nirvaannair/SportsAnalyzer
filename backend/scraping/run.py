@@ -8,7 +8,6 @@ Started by the dashboard (POST /api/scraper/runs), or by hand:
 from __future__ import annotations
 
 import argparse
-import asyncio
 import logging
 import os
 import subprocess
@@ -19,6 +18,7 @@ from typing import Any
 
 from sqlalchemy import select, update
 
+from backend.core import eventloop
 from backend.core.config import PROJECT_ROOT
 from backend.database.models import ScrapeRun
 from backend.scraping.db import engine
@@ -118,9 +118,7 @@ def execute(run_id: int) -> None:
     try:
         _crawl(run_id, run.spider, {k: str(v) for k, v in (run.args or {}).items() if v not in (None, "")})
         _set(run_id, status="loading")
-        if sys.platform == "win32":
-            asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-        loaded = asyncio.run(_load(run.spider))
+        loaded = eventloop.run(_load(run.spider))
         with engine().connect() as connection:
             stats = connection.execute(select(ScrapeRun.stats).where(ScrapeRun.id == run_id)).scalar_one()
         _set(run_id, status="finished", finished_at=datetime.now(UTC), stats={**(stats or {}), "loaded": loaded})

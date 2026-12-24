@@ -33,6 +33,7 @@ import pandas as pd
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
+from backend.core import eventloop
 from backend.core.config import PROJECT_ROOT
 from backend.core.settings import cfg
 from backend.database.models import (
@@ -276,9 +277,6 @@ async def run(run_id: int, feats: pd.DataFrame | None = None, progress=print) ->
 
 
 def execute(run_id: int) -> None:
-    if sys.platform == "win32":
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-
     async def go() -> None:
         from backend.database.engine import dispose_database_engine
 
@@ -288,7 +286,7 @@ def execute(run_id: int) -> None:
             await dispose_database_engine()
 
     try:
-        asyncio.run(go())
+        eventloop.run(go())
         log.info("pattern run #%s finished", run_id)
     except Exception as exc:
         log.exception("pattern run #%s failed: %s: %s", run_id, type(exc).__name__, exc)
