@@ -3,9 +3,9 @@ score and every settled bet goes.
 
 1. New final scores -> the next prediction refresh (automation.refresh_after_new_results): form, Elo, Dixon-Coles,
    league tables and stakes are rebuilt from every result before strategies bet again.
-2. Settled bet legs and forward-test picks -> the pick correction, refitted every cycle (picks.live_weight: a live
-   pick counts that many back-test picks; in a market without a back-test only legs that were value picks count, once
-   each), and the forward test's calibration.
+2. Settled bet legs and forward-test picks -> the pick correction, refitted before strategies bet, also when a training
+   run replaced the back-test (picks.live_weight: a live pick counts that many back-test picks; in a market without a
+   back-test only legs that were value picks count, once each), and the forward test's calibration.
 3. Finished matches -> new training rows: the models retrain every training.retrain_every_days, or sooner after
    training.retrain_after_new_results new results.
 Bookmaker prices never become model inputs: a bet's result teaches the models only through its match's score."""

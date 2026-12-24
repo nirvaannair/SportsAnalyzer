@@ -256,6 +256,10 @@ input would have to use only fixtures published by the match date.
    2026-12-24 only bet legs that were value picks teach it, once each, and it mostly borrows from the other markets.
    Before that it had learned from legs bet as the likeliest and raised high chances (60% to 61%; now 50%).
 
+   **When it is refitted:** right before strategies bet, and after the forward test, whenever something it rests on
+   changed. Until 2026-12-24 only after the forward test, so the first cycle after a training run bet with the previous
+   run's correction.
+
    **What it can't do** (tested 2026-12-24, README): be right on the picks that pass the value rule. It is about right on
    value picks as a whole, but the rule then keeps those with the highest prices, where the model is wrong most often.
    In held-out seasons they were said to win 33.0% and won 28.5% in 1X2, 44.7% and 37.2% in over/under. Fitting on
@@ -329,6 +333,9 @@ Prices are used here only to score and to pay out, never as model inputs. Settin
 1. Loads final scores (ESPN, football-data.org, API-Football, Stake, and football-data.co.uk every few hours).
    The first source to report sets the score; later ones are compared and disagreements flagged.
 2. Settles open bets and every leg (`backend/bet_results.py`). Real legs are checked against Stake's own result.
+   Then it refits the pick correction (4.3) if a pick settled, a training run replaced the back-test, a setting changed
+   or the app was started, so strategies never bet a new model's chances with the old correction. If the refit after a
+   training run fails, nothing is bet until it works.
 3. Pauses strategies past their drawdown stop.
 4. Runs each **enabled** strategy (`backend/strategies/engine.py`):
    - Gather candidates: upcoming matches within `strategies.lookahead_days`, the strategy's model, corrected
@@ -358,8 +365,8 @@ Prices are used here only to score and to pay out, never as model inputs. Settin
      your click on the Approvals page. **Auto** creates an already-approved order, unless the stake is above the
      approval limit (STAKE_APPROVAL_ABOVE): that one waits for your click too.
    - Above a ₹5,000 wallet, only "very sure" picks are allowed (`strategies.sure_mode`).
-5. Retrains when due, runs the forward test, refits the pick correction, re-mines patterns, refreshes the edge
-   reality check, and keeps the ESPN scraper going.
+5. Retrains when due, runs the forward test (and refits the pick correction on what that settled), re-mines patterns,
+   refreshes the edge reality check, and keeps the ESPN scraper going.
 6. Every 6 hours it refreshes fixtures and re-predicts every upcoming match, and sooner (at most hourly) once new final scores are in, so form, ratings and tables include the latest results before strategies bet. The Overview page's "Learning from results" card shows where every score and settled bet goes: predictions, the pick correction (every cycle) and training (weekly).
 
 ## 7. How a real bet goes out (and what stops it)

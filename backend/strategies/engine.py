@@ -1,7 +1,8 @@
 """Strategy engine: turn predictions + prices into bets, settle them, and enforce stops.
 
 One cycle (`run_cycle`):
-  1. settle open bets whose match has finished (and void real bets that never went through);
+  1. settle open bets whose match has finished (and void real bets that never went through), then refit the
+     pick correction if something it rests on changed, such as a new training run (fresh_correction);
   2. pause strategies whose pot fell past their drawdown stop;
   3. for each enabled strategy, pick the best-edge bets on upcoming matches and record them:
        paper   -> simulated only
@@ -993,6 +994,24 @@ async def apply_drawdown_stop(session: AsyncSession, strategy: Strategy) -> bool
     return False
 
 
+async def fresh_correction(session: AsyncSession) -> tuple[dict[str, Any], str | None]:
+    """Refit the pick correction before any strategy bets, if something it rests on changed (picks.refresh). A training run
+    replaces the model's chances and its back-test; the forward step, which also refits, comes after the strategies, so
+    the first cycle after a training run used to bet on the new chances with the old correction (seen 2026-12-19).
+    Returns what it did, and why no strategy may bet now: only when that refit failed."""
+    from backend.evaluation import picks
+
+    try:
+        async with session.begin_nested():  # a failure here never undoes the bets just settled
+            return await picks.refresh(session), None
+    except Exception as exc:
+        problem = f"{type(exc).__name__}: {exc}"
+        log.exception("refitting the pick correction failed: %s", problem, extra={"component": "strategies"})
+        hold = ("the pick correction still belongs to the previous training run and refitting it failed "
+                f"({problem}); the next cycle tries again") if await picks.outdated(session) else None
+        return {"picks": "failed", "error": problem}, hold
+
+
 async def run_cycle(session: AsyncSession, trigger: str = "automation") -> dict[str, Any]:
     """One cycle, committed before the lock is released: the next cycle or "Run cycle now" always sees this one's
     bets, never the state from before them (code review R13)."""
@@ -1011,9 +1030,10 @@ async def _run_cycle(session: AsyncSession) -> dict[str, Any]:
     await ensure_simple_setup(session)
     settled = await settle(session)
     legs = await sync(session)  # every leg's result, and Stake's own result for real slips
+    correction, hold = await fresh_correction(session)
     strategies = (await session.execute(
         select(Strategy).where(Strategy.archived.is_(False)).order_by(Strategy.id))).scalars().all()
-    report: dict[str, Any] = {"settled": settled, "legs": legs, "strategies": {}}
+    report: dict[str, Any] = {"settled": settled, "legs": legs, "correction": correction, "strategies": {}}
     twins = same_setups(list(strategies))
     for strategy in strategies:
         # Each strategy in its own savepoint: one that raises (a model that fails to predict, a bad setting) is
@@ -1023,7 +1043,9 @@ async def _run_cycle(session: AsyncSession) -> dict[str, Any]:
         try:
             async with session.begin_nested():
                 paused_now = await apply_drawdown_stop(session, strategy)
-                result = await generate(session, strategy)
+                held = hold and strategy.enabled and not strategy.paused_reason
+                result = ({"created": 0, "notes": [hold], "why": hold} if held
+                          else await generate(session, strategy))
         except Exception as exc:
             log.exception("strategy %s failed: %s: %s", name, type(exc).__name__, exc,
                           extra={"component": "strategies", "context": {"strategy_id": info["id"]}})
