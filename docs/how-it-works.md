@@ -251,6 +251,11 @@ input would have to use only fixtures published by the match date.
    on a bet. It is applied **per selection**, so after correction home/draw/away no longer add up to 100%. That
    is expected.
 
+   **What a live pick counts for.** Where the back-test has picks (1X2, over/under), each settled bet leg and forward-test
+   pick counts `picks.live_weight` (10) back-test picks. Both teams score has no old prices, so no back-test: since
+   2026-12-24 only bet legs that were value picks teach it, once each, and it mostly borrows from the other markets.
+   Before that it had learned from legs bet as the likeliest and raised high chances (60% to 61%; now 50%).
+
    **What it can't do** (tested 2026-12-24, README): be right on the picks that pass the value rule. It is about right on
    value picks as a whole, but the rule then keeps those with the highest prices, where the model is wrong most often.
    In held-out seasons they were said to win 33.0% and won 28.5% in 1X2, 44.7% and 37.2% in over/under. Fitting on

@@ -110,7 +110,7 @@ async def summary(session: AsyncSession, source: str = "bets") -> dict[str, Any]
     value picks), picks (everything the selected-pick correction learns from)."""
     state = await load_state(session)
     if source in ("forward", "picks"):
-        frame = await load_picks(session)
+        frame = await load_picks(session, state.get("backtested") or ())
         if source == "forward":
             frame = frame[frame["source"] == "forward"]
         frame = frame.assign(strategy=None, mode="forward" if source == "forward" else frame.get("source"),

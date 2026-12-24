@@ -156,15 +156,56 @@ Read this first in a new chat. Newest changes come first under the status table,
 | **Stop everything** button (owner, 2026-12-11) at the bottom of the dashboard's sidebar: after a confirmation it stops the API, dashboard, automation, training, the Stake helper's work, the log window, the database and Docker Desktop. Start again with the desktop shortcut | ✅ (see "Stop everything" below) | `backend/api/routes_system.py`, `backend/core/shutdown.py`, `stop.ps1 -Everything`, `StopButton.tsx`, `[stop_button]` |
 | **Inputs known days before kick-off** (2026-12-09, model review §3.2/§8): three new input groups from the API-Football Pro data, **squad strength** (the match-day squad rated on last season's player stats), **squad changes** (signed / gone since last season) and **last season's quality** (final table, xG, promoted / relegated). Off by default; auto-selection decides | ✅ built (see "Pre-kickoff inputs" below) | `backend/models/prekickoff.py`, `[features] squad` / `team_quality`, `tests/test_prekickoff.py` |
 
+### Both teams score: the correction had learned from the wrong bets (2026-12-24, night)
+
+Found while checking the live pages after the test in the next section. Of the 39 legs bet since the value rule went live
+(19 December), 23 were "both teams score", and there the correction did the opposite of its job: it raised high chances
+(60% became 61%, 65% became 68%, 70% became 74%). Real slip #245 (22 December, ₹4.59, two matches on 26 December) holds
+Hull v Liverpool at 1.65. The model's own 60.0% makes that -1% value; "corrected" to 61.0% it passed as +0.6%.
+
+**Why:** this market has no old prices, so no back-test picks. Its correction rested on 121 of our own bet legs, and:
+- 107 of them were never value picks: they were bet as the likeliest, before the value rule. Such legs win about as often
+  as the model says (59% said, 61% won), which says nothing about picks chosen for value. The other 14 said 58%, won 43%.
+- each leg counted ten times (`picks.live_weight`), which is meant to stop 31,000 back-test picks drowning the live ones.
+
+**Fixed** (`backend/evaluation/picks.py`), only in markets without back-test picks: a leg teaches the correction only if it
+was a value pick, by the forward test's own rule (`forward.value_min_edge`), and it counts once. With 14 legs left, this
+market mostly borrows what 1X2 and over/under value picks taught: 60% becomes 50%, 70% becomes 61%. No new settings.
+
+| Both teams score, picks that pass the value rule | Old: said / won | Return a leg | New: said / won | Return a leg |
+|---|---|---|---|---|
+| Past seasons, 5% bookmaker margin | 53.1% / 49.3% (7,582) | -2.3% ±2.4 | 43.3% / 40.1% (347) | -2.2% ±13.0 |
+| Past seasons, 7.5% margin | 53.5% / 48.2% (5,078) | -5.4% ±2.7 | 42.9% / 37.9% (206) | -7.9% ±17.2 |
+| Stake's own prices since 12 December, 9 models | 60.5% / 52.9% (749) | -9.3% ±13.2 | only 6 picks left | |
+
+(Past seasons: 28,442 back-test matches at prices worked out from the 1X2 and over/under odds, which only choose and score
+the picks here. Stake row: fitted on picks before 12 December, scored on the later ones.)
+
+- **The gain is that over-claimed picks stop passing.** The few that still pass are within their range (3.3 ±5.0 and
+  5.0 ±6.6 points below the claim), but that is too few to call the new chance proven.
+- **It leans strict:** on all value picks of past seasons it says 39.3% where 43.5% won (the old one said 46.0%). At
+  Stake's real prices it was closer: 43.9% said, 42.3% ±12.7 won (old: 53.5%).
+- 1X2 and over/under chances move by less than 1 point (0.2 on average). The app's own check on live picks still passes
+  (log loss 0.0137 better than the raw chance; 0.0126 before).
+- **Fewer slips, real and paper.** On the 308 finished matches with Stake prices, 40 selections passed every real-money
+  rule with the old correction and 6 pass now; the 34 that went were all both teams score, and none is newly allowed.
+  Paper: 126 before, 61 now. Slip #245 stays as placed.
+
+**Tested and not done:** the same rule for 1X2 and over/under. It made over/under stricter (5,705 passing picks in past
+seasons became 2,031) but not more honest (6.1 points over-claimed became 6.6). It would also have let 538 picks past the
+10-point agreement rule for real slips that it blocks today, because the betting model moves closer to the others.
+
+Tests: `tests/test_bet_results.py` (legs without value never turn a pick into value), `tests/test_pick_selection_offsets.py`.
+
 ### Can the pick correction be made honest on the picks that pass? Tested: no (2026-12-24, night)
 
 Strategies bet only picks whose corrected chance x price - 1 is at least 0. In past seasons those picks won less often
 than the corrected chance says, so "0%+ value on every leg" was on average a losing leg. Several fixes were tested.
-**None works, so no code and no betting rule changed.** This section is here so nobody tries the same again.
+**None works in 1X2 and over/under, so nothing changed there.** This section is here so nobody tries the same again.
 
 **How:** the stored back-test (`ml_ensemble`, 32,314 matches, football-data.co.uk's prices, odds 1.2-6.0). Each season
 from 2019/20 on was scored by a correction fitted on earlier seasons only. Fixes were compared on 2019-2022, then
-confirmed on 2023-2026. ± is the 95% range. Both-teams-score has no back-test prices, so it wasn't measured.
+confirmed on 2023-2026. ± is the 95% range. Both teams score has no back-test prices: see the section above.
 
 | Picks that pass | 1X2: said / won | Return a leg | Over/under: said / won | Return a leg |
 |---|---|---|---|---|
@@ -436,7 +477,8 @@ and the Overview page now shows all three in a **Learning from results** card
    soon as `automation.refresh_after_new_results` (1) new scores are in, at most once per
    `automation.refresh_after_results_gap_minutes` (60; a refresh takes about 7 minutes).
 2. **Chance correction (every 15-minute cycle).** Every settled bet leg and forward-test pick refits the pick
-   correction (`backend/evaluation/picks.py`), each live pick worth `picks.live_weight` (10) back-test picks. This is
+   correction (`backend/evaluation/picks.py`), each live pick worth `picks.live_weight` (10) back-test picks. In a market
+   without back-test picks (both teams score) only legs that were value picks count, once each (since 2026-12-24). This is
    where the bets' wins and losses teach the app directly: which kinds of pick it over- or under-rates.
 3. **Model training (weekly).** Every finished match is a new training row; the models retrain every
    `training.retrain_every_days` (7) or after `training.retrain_after_new_results` (200) new results. Not made more
@@ -513,7 +555,7 @@ per model and market, so it cut draws as hard as away wins.
   net's 1X2 log loss by 0.0006 [0.0002, 0.0011]. Fitted today: draw +0.13, home −0.05, away −0.07 (logit).
 - **Live picks weigh 10x** (`picks.live_weight`): 31,000 back-test picks drowned 2,700 live ones. Fitted on the
   back-test plus the earlier live picks and scored on the later ones, weight 10 beat weight 1 on all three date splits
-  tried (log loss 0.0014–0.0022 lower).
+  tried (log loss 0.0014–0.0022 lower). Since 2026-12-24 only in markets that have back-test picks.
 - On the live picks the app's own check (fitted on the back-test, scored on live) improves from 0.0060 to 0.0074
   log loss gained over the raw chance. The stored correction refits itself at the next cycle (its settings changed).
 
@@ -2217,6 +2259,9 @@ at epoch 2; `nn_auto` is worse than `nn`; the stored `xgb` backtest is 203 rows 
 0. **Pick correction on the picks that pass: tested on 2026-12-24, no fix works** (see
    "Can the pick correction be made honest on the picks that pass?"). It needs better models, not another correction.
    Measure it again when a retrain clearly improves the back-test.
+0. **Both teams score has only 14 value legs of its own to learn from** (2026-12-24), and few new ones will come now that
+   its picks rarely pass. The forward test could make mock value picks there at Stake's stored prices, as it does for 1X2
+   and over/under, so the correction gets real evidence without betting.
 1. Nothing to do by hand: the weekly retrain re-tests players, injuries, team stats, European games and (new)
    player ratings and coach as their data grows (lineups now 27k matches). **Once the API-Football back-fill is done (about a day), start a
    training run with auto-selection** so the new groups and the full xG history are tested straight away. This now

@@ -69,6 +69,19 @@ def test_live_picks_count_more_than_backtest_picks(settings_override) -> None:
     assert state["markets"]["1x2"]["n"] == len(frame)  # counts picks, not weights
 
 
+def test_a_live_pick_counts_once_where_there_is_no_backtest_to_outweigh(settings_override) -> None:
+    """Both teams score has no back-test picks: ten times one result isn't ten results (2026-12-24)."""
+    backtest = _picks(n=600, seed=5).assign(source="backtest")
+    legs = _picks(n=60, seed=7).assign(source="bets", market="btts", selection="yes",
+                                       match_id=lambda d: d["match_id"] + 100_000)
+    both, alone = [], []
+    for weight in (1, 10):
+        settings_override({"picks": {"live_weight": weight}})
+        both.append(picks.fit_all(pd.concat([backtest, legs], ignore_index=True)))
+        alone.append(picks.fit_all(legs))
+    assert both[0] == both[1] and alone[0] == alone[1]
+
+
 def test_the_check_is_shown_per_kind_of_live_pick() -> None:
     """Value picks are over-claimed, legs picked as the likeliest are not: the check says so for each."""
     rng = np.random.default_rng(4)
