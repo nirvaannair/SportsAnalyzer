@@ -2160,6 +2160,14 @@ default_flows_per_day = 1
 max_slips_per_flow = 100        # the most either field may be set to (and the rows of the growth table)
 max_flows_per_day = 100
 
+# Approvals page (backend/approvals.py) and its Windows notification (backend/approval_alerts.py): shown once when a
+# real bet starts waiting for your click, also with the dashboard closed (the app must be running).
+[approvals]
+notify = true
+notify_check_seconds = 10       # how often the app looks for bets that started waiting
+notify_attempts = 3             # tries per bet before it is left to the sidebar's count
+notify_timeout_seconds = 30     # give up on Windows after this
+
 # Flows page (backend/flows.py): every real-money flow on Stake as a chain of its slips, each checked against Stake's
 # own record. Amounts within money_tolerance (₹) and odds within odds_tolerance count as the same.
 [flows]

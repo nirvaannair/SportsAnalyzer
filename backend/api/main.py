@@ -86,14 +86,17 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             await ensure_starters()
         except Exception:
             log.exception("could not make the starter strategies")
+        from backend.approval_alerts import watch as approval_alerts
         from backend.core.db_watchdog import watch as database_watchdog
 
         tasks = [asyncio.create_task(loop()),  # fixtures, predictions, strategies (see backend/automation.py)
                  asyncio.create_task(collector_loop()),  # free-plan API collector
-                 asyncio.create_task(database_watchdog())]  # starts Docker and the database again if they stop
+                 asyncio.create_task(database_watchdog()),  # starts Docker and the database again if they stop
+                 asyncio.create_task(approval_alerts())]  # Windows notification when a bet waits for your click
         eventlog.watch_task(tasks[0], "The automation loop", "automation")
         eventlog.watch_task(tasks[1], "The collector loop", "collector")
         eventlog.watch_task(tasks[2], "The database watchdog", "database")
+        eventlog.watch_task(tasks[3], "The approval notifications", "stake")
     yield
     log.info("API stopping")
     for task in tasks:
