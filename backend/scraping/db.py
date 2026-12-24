@@ -14,9 +14,8 @@ from backend.core.config import get_settings
 
 
 def sync_url(url: str) -> str:
-    # psycopg tries IPv6 (::1) first for "localhost"; Docker publishes the port on IPv4 only,
-    # and on Windows that IPv6 attempt hangs instead of failing fast.
-    return url.replace("+asyncpg", "+psycopg").replace("@localhost:", "@127.0.0.1:")
+    """The app's database address for the psycopg driver (backend/core/config.py makes localhost 127.0.0.1)."""
+    return url.replace("+asyncpg", "+psycopg")
 
 
 @lru_cache(maxsize=1)
