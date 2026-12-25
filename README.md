@@ -113,7 +113,7 @@ any source. None of the four can be bet or learned from.
 **When something looks wrong**
 | You see | Do this |
 |---|---|
-| "Stake helper offline", or a real slip stays "approved" | Open stake.com in Chrome and log in. Orders go out by themselves; a changed price or a kick-off cancels them safely |
+| "Stake helper offline", or a real slip stays "approved" | Open stake.com in Chrome and log in. Orders go out by themselves; a changed price or a kick-off cancels them safely. After 10 minutes Windows shows a notification, if notifications are on in Windows |
 | No bets | Bet slips page: the funnel names the step that removed the matches |
 | Pages don't load | Click the desktop shortcut |
 | Anything else | Logs page, errors first |
@@ -562,7 +562,10 @@ Owner: "Add the notification" (the sidebar's count only shows while the dashboar
 - **How:** `backend/approval_alerts.py` runs in the API (not in a second, read-only API) and looks every
   `approvals.notify_check_seconds`. Each bet is told once, also across restarts (app setting `approvals_notified`).
   `backend/core/notify.py` shows it through Windows PowerShell; the text goes over as data, never in the command.
-- **Windows' own switch:** found off on the owner's PC (Settings > System > Notifications), so nothing can show until
+- **Also when real bets are stuck** (2026-12-25, after two waited 25 minutes unseen): approved bets that have waited
+  `approvals.stuck_after_minutes` (10) while no Stake tab is open bring "2 bets are waiting for Stake", once per outage
+  (`check_stuck`). It never opens Stake or sends anything itself.
+- **Windows' own switch:** found off on the owner's PC, and still off on 2026-12-25 (Settings > System > Notifications), so nothing can show until
   the owner turns it on. The app only reads it. While it is off the Approvals page says so with a link to the setting,
   and a waiting bet is told as soon as it is on. Do not disturb can also hide it.
 - **Test:** "Send a test" on the Approvals page (`POST /api/approvals/test-notification`).
