@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import {
-  Activity, BellRing, Bot, Brain, Bug, CalendarDays, FlaskConical, Database, Gauge, GitMerge, GraduationCap, LayoutDashboard,
+  Activity, Bell, Bot, Brain, Bug, CalendarDays, ClipboardCheck, FlaskConical, Database, Gauge, GitMerge, GraduationCap, LayoutDashboard,
   Link2, Newspaper, Power, Receipt, ReceiptText, ScanSearch, ScrollText, Settings, Sparkles, Target, Users, Wallet,
 } from 'lucide-react'
 import type { ComponentType } from 'react'
@@ -24,6 +24,7 @@ import LiveAnalysis from './pages/LiveAnalysis'
 import Logs from './pages/Logs'
 import Matches from './pages/Matches'
 import Models from './pages/Models'
+import Notifications from './pages/Notifications'
 import Scraper from './pages/Scraper'
 import SettingsPage from './pages/Settings'
 import Stake from './pages/Stake'
@@ -47,7 +48,8 @@ const NAV: { section: string; items: NavItem[] }[] = [
     section: 'Betting',
     items: [
       { to: '/', label: 'Overview', icon: LayoutDashboard },
-      { to: '/approvals', label: 'Approvals', icon: BellRing },
+      { to: '/notifications', label: 'Notifications', icon: Bell },
+      { to: '/approvals', label: 'Approvals', icon: ClipboardCheck },
       { to: '/live', label: 'Live analysis', icon: Activity },
       { to: '/slips', label: 'Bet slips', icon: ReceiptText },
       { to: '/flows', label: 'Flows', icon: Link2 },
@@ -87,8 +89,10 @@ function Sidebar() {
   const health = useQuery({ queryKey: ['health'], queryFn: api.health })
   const summary = useQuery({ queryKey: ['summary'], queryFn: api.summary })
   const stake = useQuery({ queryKey: ['stake', 'status'], queryFn: api.stakeStatus, refetchInterval: refresh('medium') })
+  const notes = useQuery({ queryKey: ['notifications'], queryFn: api.notifications, refetchInterval: refresh('medium') })
   // Pages with something for you to answer show how many beside their name
   const waiting: Record<string, { count: number; what: string }> = {
+    '/notifications': { count: notes.data?.unread ?? 0, what: 'new' },
     '/approvals': { count: stake.data?.orders_by_status.pending_approval ?? 0, what: 'waiting for your approval' },
     '/identity': { count: summary.data?.identity_review ?? 0, what: 'to review' },
   }
@@ -179,6 +183,7 @@ export default function App() {
           <ErrorBoundary key={pathname} page={pathname}>
           <Routes>
             <Route path="/" element={<Overview />} />
+            <Route path="/notifications" element={<Notifications />} />
             <Route path="/approvals" element={<Approvals />} />
             <Route path="/live" element={<LiveAnalysis />} />
             <Route path="/slips" element={<BetSlips />} />

@@ -29,6 +29,7 @@ from backend.api.routes_forward import router as forward_router
 from backend.api.routes_live import router as live_router
 from backend.api.routes_logs import router as logs_router
 from backend.api.routes_news import router as news_router
+from backend.api.routes_notifications import router as notifications_router
 from backend.api.routes_patterns import router as patterns_router
 from backend.api.routes_performance import router as performance_router
 from backend.api.routes_players import router as players_router
@@ -92,11 +93,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         tasks = [asyncio.create_task(loop()),  # fixtures, predictions, strategies (see backend/automation.py)
                  asyncio.create_task(collector_loop()),  # free-plan API collector
                  asyncio.create_task(database_watchdog()),  # starts Docker and the database again if they stop
-                 asyncio.create_task(approval_alerts())]  # Windows notification when a bet waits for your click
+                 asyncio.create_task(approval_alerts())]  # tells about waiting bets on the Notifications page
         eventlog.watch_task(tasks[0], "The automation loop", "automation")
         eventlog.watch_task(tasks[1], "The collector loop", "collector")
         eventlog.watch_task(tasks[2], "The database watchdog", "database")
-        eventlog.watch_task(tasks[3], "The approval notifications", "stake")
+        eventlog.watch_task(tasks[3], "The notifications loop", "stake")
     yield
     log.info("API stopping")
     for task in tasks:
@@ -134,6 +135,7 @@ app.include_router(patterns_router)
 app.include_router(slips_router)
 app.include_router(flows_router)
 app.include_router(approvals_router)
+app.include_router(notifications_router)
 app.include_router(logs_router)
 app.include_router(system_router)
 

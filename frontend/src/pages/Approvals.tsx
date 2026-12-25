@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, BellRing, Check, Clock, X } from 'lucide-react'
+import { AlertTriangle, Check, ClipboardCheck, Clock, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Guide } from '../components/Guide'
@@ -176,37 +176,6 @@ function OnTheWay({ items }: { items: ApprovalItem[] }) {
   )
 }
 
-function NotificationLine({ on, windowsOff }: { on: boolean; windowsOff: boolean }) {
-  const test = useMutation({ mutationFn: api.testNotification })
-  if (on && windowsOff) {
-    return (
-      <p className="flex items-start gap-2 rounded-lg border border-amber-400/25 bg-amber-400/[0.06] px-4 py-3 text-[13px] text-zinc-300">
-        <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-400" aria-hidden />
-        <span>
-          Notifications are switched off in Windows, so you are only told by the number in the sidebar.{' '}
-          <a href="ms-settings:notifications" className="text-zinc-100 underline decoration-zinc-600 underline-offset-2 hover:decoration-zinc-300">Open the Windows notification settings</a>
-          {' '}and turn Notifications on to be told when a bet starts waiting, even with this dashboard closed.
-        </span>
-      </p>
-    )
-  }
-  const problem = test.error ? (test.error as Error).message : test.data && !test.data.shown ? test.data.why : null
-  return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] text-zinc-400">
-      <span>{on ? 'Windows also shows a notification when a bet starts waiting, even with this dashboard closed.'
-        : 'Windows notifications are switched off in the settings ([approvals] notify).'}</span>
-      <button onClick={() => test.mutate()} disabled={test.isPending}
-              className="rounded-md border border-zinc-800 px-2.5 py-1 text-[13px] font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:bg-zinc-800/60 disabled:opacity-40">
-        {test.isPending ? 'Sending…' : 'Send a test'}
-      </button>
-      <span role="status">
-        {test.data?.shown && 'Sent. If you see nothing, check that Do not disturb is off in Windows.'}
-        {problem && <span className="text-rose-400">Not shown: {problem}</span>}
-      </span>
-    </div>
-  )
-}
-
 export default function Approvals() {
   const query = useQuery({ queryKey: ['stake', 'approvals'], queryFn: api.approvals, refetchInterval: refresh('fast') })
   const now = useNow()
@@ -224,7 +193,7 @@ export default function Approvals() {
                   description="Real-money bets that need your yes before they go to Stake. The number beside Approvals in the sidebar is how many are waiting."
                   actions={view && view.waiting.length > 0 ? <Badge tone="warn">{view.waiting.length} waiting</Badge> : undefined} />
       <Guide items={[
-        { title: 'When a bet comes here', verdict: 'info', body: <>Two kinds of real bet wait for you: {rule}. Everything else in Auto mode goes out by itself; paper bets never come here. Windows shows a notification as soon as one starts waiting, as long as the app is running; clicking it opens this page. The limit is STAKE_APPROVAL_ABOVE in the .env file.</> },
+        { title: 'When a bet comes here', verdict: 'info', body: <>Two kinds of real bet wait for you: {rule}. Everything else in Auto mode goes out by itself; paper bets never come here. A new one is also listed under Notifications. The limit is STAKE_APPROVAL_ABOVE in the .env file.</> },
         { title: 'If you approve', verdict: 'info', body: <>The Stake helper places it within seconds, after checking once more that every market is open and the odds haven't fallen too far. If something is in the way, the bet waits and goes out when it clears, until the deadline.</> },
         { title: 'If you reject or do nothing', verdict: 'info', body: <>The bet is never placed and no money moves. A bet you never answer is cancelled when its first match starts. A win waiting to roll on stays available for a later slip.</> },
         { title: 'The deadline', verdict: 'info', body: <>Bets can't go out in the last {view?.minutes_before_kickoff ?? 10} minutes before the first kick-off, so that is the time to decide by. Bets with the least time left are at the top.</> },
@@ -239,10 +208,9 @@ export default function Approvals() {
         <div className="space-y-6">
           {view.waiting.map((item) => <Decision key={item.id} item={item} view={view} now={now} />)}
           {!view.waiting.length && (
-            <Card><EmptyState icon={<BellRing className="size-6" />} title="Nothing is waiting for you" body={`These come here: ${rule}.`} /></Card>
+            <Card><EmptyState icon={<ClipboardCheck className="size-6" />} title="Nothing is waiting for you" body={`These come here: ${rule}.`} /></Card>
           )}
           {view.on_the_way.length > 0 && <OnTheWay items={view.on_the_way} />}
-          <NotificationLine on={view.notify} windowsOff={view.windows_off} />
         </div>
       )}
     </div>
