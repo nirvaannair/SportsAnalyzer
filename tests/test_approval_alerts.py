@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from xml.etree import ElementTree
 
 import pytest
@@ -10,6 +10,7 @@ import pytest
 from backend import approval_alerts, approvals
 from backend.core import notify
 from backend.core.settings import cfg
+from backend.database.models import AppSetting
 from tests.test_approvals import _waiting, fine  # noqa: F401
 
 
@@ -105,3 +106,44 @@ async def test_switched_off_in_windows_waits_until_it_is_on(db_session, fine, sh
     assert calls == []  # nothing could show, and the bet isn't written off as told
     monkeypatch.setattr(approval_alerts.notify, "switched_off", lambda: False)
     assert await approval_alerts.check(db_session, {}) == [order.id]
+
+
+# ----------------------------------------------------------------------------- approved bets stuck without a Stake tab
+
+async def _stuck(session, *, silent_minutes: float, execution: bool = True):
+    _, order, _ = await _waiting(session)
+    now = datetime.now(UTC)
+    order.status, order.approved_at = "approved", now - timedelta(minutes=30)
+    for key, value in (("stake_execution_enabled", execution),
+                       ("stake_helper", {"last_seen": (now - timedelta(minutes=silent_minutes)).isoformat()})):
+        await session.merge(AppSetting(key=key, value=value))
+    await session.flush()
+    return order
+
+
+async def test_bets_stuck_without_a_stake_tab_are_told_once_per_outage(db_session, fine, shown) -> None:  # noqa: F811
+    calls, _ = shown
+    order = await _stuck(db_session, silent_minutes=25)
+    assert await approval_alerts.check_stuck(db_session, {}) == [order.id]
+    title, lines, path = calls[0]
+    assert title == "1 bet is waiting for Stake" and "no Stake tab is open" in lines[0] and path == "/stake"
+    assert await approval_alerts.check_stuck(db_session, {}) == [] and len(calls) == 1
+    order.status = "placed"  # the tab was opened
+    await db_session.flush()
+    assert await approval_alerts.check_stuck(db_session, {}) == []
+    order.status = "approved"  # the next outage
+    await db_session.flush()
+    assert await approval_alerts.check_stuck(db_session, {}) == [order.id] and len(calls) == 2
+
+
+@pytest.mark.parametrize("case", [{"silent_minutes": 0.5}, {"silent_minutes": 25, "execution": False}])
+async def test_no_warning_while_the_helper_answers_or_execution_is_off(db_session, fine, shown, case) -> None:  # noqa: F811
+    await _stuck(db_session, **case)
+    assert await approval_alerts.check_stuck(db_session, {}) == [] and shown[0] == []
+
+
+async def test_a_bet_just_approved_is_not_stuck_yet(db_session, fine, shown) -> None:  # noqa: F811
+    order = await _stuck(db_session, silent_minutes=25)
+    order.approved_at = datetime.now(UTC)
+    await db_session.flush()
+    assert await approval_alerts.check_stuck(db_session, {}) == [] and shown[0] == []
