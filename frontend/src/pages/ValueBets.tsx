@@ -31,7 +31,8 @@ function Select({ value, onChange, children }: { value: string; onChange: (v: st
 /** The slip the Value multi strategy would bet right now (nothing is placed). */
 function MultiSlip({ onOpen }: { onOpen: (id: number) => void }) {
   const name = setting<string>('strategies.multi.value_page_strategy')
-  const legValue = setting<number>('strategies.simple.min_leg_value')
+  const simple = setting<{ min_leg_value: number; min_legs: number; fewer_matches: boolean; own_value_step: boolean }>('strategies.simple')
+  const legValue = simple.min_leg_value
   const strategies = useQuery({ queryKey: ['strategies'], queryFn: api.strategies })
   const strategy = strategies.data?.find((s) => s.name === name)
   const preview = useQuery({
@@ -45,8 +46,8 @@ function MultiSlip({ onOpen }: { onOpen: (id: number) => void }) {
     <Card className="mb-6">
       <CardHeader title={`As one multi · ${name}`} aside={
         <span className="text-xs text-zinc-500">
-          {strategy.enabled ? `on · ${mode}` : 'off'} · {strategy.multi_legs ? `${strategy.multi_legs} matches` : 'any number of matches'}
-          {strategy.target_odds ? `, total odds up to ${strategy.target_odds}` : ''} · {legValue > -1 ? `the likeliest picks with ${Math.round(legValue * 100)}%+ value on every leg` : 'the likeliest picks, no value rule'}
+          {strategy.enabled ? `on · ${mode}` : 'off'} · {strategy.multi_legs ? `${strategy.multi_legs} matches${simple.fewer_matches && strategy.multi_legs > simple.min_legs ? ` (or fewer, at least ${simple.min_legs})` : ''}` : 'any number of matches'}
+          {strategy.target_odds ? `, total odds up to ${strategy.target_odds}` : ''} · {legValue > -1 ? `the likeliest picks with ${Math.round(legValue * 100)}%+ value on every leg${simple.own_value_step ? ", else by the model's own chance" : ''}` : 'the likeliest picks, no value rule'}
         </span>
       } />
       {!preview.data ? <p className="px-5 pb-4 text-sm text-zinc-500">Building the slip…</p> : !slip ? (
@@ -67,7 +68,7 @@ function MultiSlip({ onOpen }: { onOpen: (id: number) => void }) {
             <Stat label="Total odds" value={`${slip.price.toFixed(2)}×`} />
             <Stat label="Model chance all win" value={pct(slip.p)} />
             <Stat label="Value on the slip" value={signedPct(slip.edge)}
-              hint={slip.edge < 0 ? 'Below the price: this strategy picks the likeliest slip, not value' : undefined} />
+              hint={slip.edge < 0 ? 'Below the price after the pick correction. No slip had value after it, so these picks have value by the model\'s own chance.' : undefined} />
             <Stat label="Stake" value={rupees(slip.stake)} />
             <Stat label="Returns if all win" value={rupees(slip.returns)} />
           </Stats>

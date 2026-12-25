@@ -46,6 +46,7 @@ from backend.execution.stake_parse import is_simulated
 from backend.strategies.core import Candidate, best_per_market
 from backend.strategies.engine import (
     REAL_MODES,
+    fewest_legs,
     has_value_rule,
     leg_max_price,
     max_disagreement,
@@ -179,15 +180,17 @@ RULE_LABELS = {"used": "Already bet by this strategy",
                "not_sure": "Not very sure (only-very-sure mode)", "not_chosen": "Passed, but not chosen"}
 
 
-def first_rule(row: dict[str, Any], leg_edge: float) -> str | None:
+def first_rule(row: dict[str, Any], leg_edge: float, own_floor: float | None = None) -> str | None:
     """The first rule (RULE_ORDER) a traced selection fails; None = a candidate. "edge" is split into
-    "no_value" (no value even by the model's own chance) and "correction" (the pick correction took it)."""
+    "no_value" (no value even by the model's own chance) and "correction" (the pick correction took it). With
+    `own_floor` (engine.plan: no slip fitted with value after the correction) that much value by the model's own
+    chance is enough."""
     failed = set(row.get("failed") or [])
     if "edge" in failed:
         c = row["candidate"]
         failed.discard("edge")
-        failed.add("correction" if (c.p_raw if c.p_raw is not None else c.p) * c.price - 1 >= leg_edge
-                   else "no_value")
+        if own_floor is None or c.own_edge < own_floor:
+            failed.add("correction" if c.own_edge >= leg_edge else "no_value")
     return next((code for code in RULE_ORDER if code in failed), None)
 
 
@@ -207,10 +210,10 @@ def _not_chosen_reason(s: Strategy, planned: dict[str, Any], c: Candidate, chose
             return "another selection on the same match is in the slip (one leg per match)"
         if s.pick_by == "chance":
             if s.target_odds:
-                matches = f"{s.multi_legs}-match " if s.multi_legs else ""
+                matches = f"{len(chosen)}-match "
                 return (f"not part of the likeliest {matches}slip at or under {s.target_odds:g} odds "
                         f"(other picks give the slip a better chance, or it would go over the odds)")
-            return f"the {s.multi_legs} likeliest picks were chosen"
+            return f"the {len(chosen)} likeliest picks were chosen"
         if s.target_odds:
             return f"not part of the best slip near {s.target_odds:g} odds (highest chance x odds wins)"
         return f"the {s.multi_legs} legs with more value were chosen"
@@ -252,7 +255,7 @@ def _row(c: Candidate, match: dict[str, Any], ages: dict[str, float | None]) -> 
 
 
 def _checks(c: Candidate, s: Strategy, leg_edge: float, real: bool, row: dict[str, Any],
-            sure: dict[str, Any] | None) -> list[str]:
+            sure: dict[str, Any] | None, own_floor: float | None = None) -> list[str]:
     """Why this leg passed: every rule it met, with its numbers."""
     out = []
     if c.price_source == "stake":
@@ -274,9 +277,13 @@ def _checks(c: Candidate, s: Strategy, leg_edge: float, real: bool, row: dict[st
         elif c.models_low is not None:
             out.append(f"The {c.models_n} models disagree: {c.models_low:.0%}–{c.models_high:.0%} (allowed on paper "
                        f"slips only: a real slip allows {max_disagreement(True):.0%} below {s.model})")
-        out.append(f"Value {c.edge:+.1%} (each leg needs {leg_edge:.0%}+; the best chance among those decides)"
-                   if has_value_rule(s) else
-                   f"Value {c.edge:+.1%} (not required: this strategy picks the best chance for the odds)")
+        if own_floor is not None and c.edge < leg_edge:
+            out.append(f"Value {c.own_edge:+.1%} by the model's own chance, {c.edge:+.1%} after the pick correction: no "
+                       f"slip had value after it, so {own_floor:.0%}+ by the own chance is enough")
+        else:
+            out.append(f"Value {c.edge:+.1%} (each leg needs {leg_edge:.0%}+; the best chance among those decides)"
+                       if has_value_rule(s) else
+                       f"Value {c.edge:+.1%} (not required: this strategy picks the best chance for the odds)")
     else:
         out.append(f"Value {c.edge:+.1%} (each {'leg' if s.bet_style == 'multi' else 'bet'} needs {leg_edge:.0%}+)")
     if s.min_prob > 0 or s.max_prob < 1:
@@ -371,7 +378,7 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
     planned = await plan(session, s, trace=trace)
     real = planned["real"]
     gathered = planned.get("gathered") or {}
-    leg_edge = gathered.get("leg_edge", s.min_edge)
+    leg_edge, own_floor = gathered.get("leg_edge", s.min_edge), planned.get("own_floor")
     sure = planned.get("sure_mode")
     pool = planned.get("pool") or []
     not_sure = planned.get("not_sure") or []
@@ -380,7 +387,7 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
     # Selections: every removal counted at its first failing rule, so the steps add up.
     fate = Counter()
     for row in trace:
-        fate[row["stage"] if row["stage"] != "priced" else (first_rule(row, leg_edge) or "candidate")] += 1
+        fate[row["stage"] if row["stage"] != "priced" else (first_rule(row, leg_edge, own_floor) or "candidate")] += 1
     selections = [{"key": "total", "label": "Selections with a model chance", "count": len(trace)}]
     selections += [{"key": k, "label": RULE_LABELS[k], "count": -fate[k]} for k in ("used", "paper_league", "taken", "unpriced", *RULE_ORDER)]
     selections.append({"key": "candidates", "label": "Pass every rule", "count": fate["candidate"]})
@@ -398,6 +405,20 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
     analysed = set(gathered.get("match_ids") or [])
     real_age = cfg("strategies.real.price_max_age_minutes")
     predicted = linked_ids & analysed
+    corrected = {r["match_id"] for r in on_stake if r["candidate"].edge >= leg_edge}
+    if own_floor is not None:
+        value_step = {"key": "value", "label": "With value by the model's own chance",
+                      "count": len(corrected | {r["match_id"] for r in on_stake
+                                                if r["candidate"].own_edge >= own_floor}),
+                      "note": f"no slip fits from the {len(corrected)} with value after the pick correction alone"
+                              if corrected else "no match has value after the pick correction"}
+    elif has_value_rule(s):
+        value_step = {"key": "value", "label": "With value after the pick correction", "count": len(corrected),
+                      "note": f"chance x price - 1 of at least {leg_edge:.0%} on some selection"}
+    else:
+        value_step = {"key": "value", "label": "Value not required (best chance for the odds)",
+                      "count": len({r["match_id"] for r in on_stake}),
+                      "note": "the simple setup picks by the model's chance, not by value"}
     funnel = [
         {"key": "predicted", "label": f"Predicted by {s.model} (next {cfg('strategies.lookahead_days')} days)",
          "count": len(predicted),
@@ -408,13 +429,7 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
          "note": (f"Stake prices must be under {real_age} min old" if real_age
                   else "the market must be open on Stake; Stake bets at its own current price")
                  if real else f"paper: Stake prices under {cfg('strategies.stake_price_max_age_hours')} h old"},
-        {"key": "value", "label": "With value after the pick correction",
-         "count": len({r["match_id"] for r in on_stake if r["candidate"].edge >= leg_edge}),
-         "note": f"chance x price - 1 of at least {leg_edge:.0%} on some selection"}
-        if has_value_rule(s) else
-        {"key": "value", "label": "Value not required (best chance for the odds)",
-         "count": len({r["match_id"] for r in on_stake}),
-         "note": "the simple setup picks by the model's chance, not by value"},
+        value_step,
         {"key": "rules", "label": "Pass every rule of the strategy",
          "count": len({c.match_id for c in pool if c.price_source == "stake"}),
          "note": ("odds per match, " + ("all models agree" if max_disagreement(real) < 1
@@ -434,7 +449,7 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
     # Strongest rejected selections, with the rule each failed.
     rejected: list[tuple[Candidate, str]] = []
     for row in priced_rows:
-        code = first_rule(row, leg_edge)
+        code = first_rule(row, leg_edge, own_floor)
         if code:
             rejected.append((row["candidate"], _rule_text(code, row["candidate"], s, leg_edge,
                                                           leg_max_price(s, real), real)))
@@ -453,7 +468,7 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
 
     def leg(c: Candidate) -> dict[str, Any]:
         row = _row(c, matches[c.match_id], ages)
-        return {**row, "checks": _checks(c, s, leg_edge, real, row, sure),
+        return {**row, "checks": _checks(c, s, leg_edge, real, row, sure, own_floor),
                 "reasons": leg_reasons(explained.get(c.match_id), c.market, c.selection)}
 
     bets = []
@@ -477,7 +492,9 @@ async def strategy_view(session: AsyncSession, s: Strategy, linked_ids: set[int]
         "paused": s.paused_reason, "bet_style": s.bet_style, "kind": s.kind, "model": s.model,
         "what_happens": _what_happens(s, execution_on, planned.get("mode"), planned.get("chain_from"),
                                       planned.get("flow_step")),
-        "rules": {"leg_edge": leg_edge, "min_edge": s.min_edge, "min_prob": s.min_prob, "max_prob": s.max_prob,
+        "rules": {"leg_edge": leg_edge, "own_floor": own_floor,
+                  "fewest_legs": fewest_legs(s) if s.pick_by == "chance" else s.multi_legs,
+                  "min_edge": s.min_edge, "min_prob": s.min_prob, "max_prob": s.max_prob,
                   "min_price": s.min_price, "max_price": leg_max_price(s, real), "markets": s.markets, "leagues": s.leagues,
                   "max_slips_per_flow": s.max_slips_per_flow, "max_flows_per_day": s.max_flows_per_day,
                   "flow_step": planned.get("flow_step"), "multi_legs": s.multi_legs, "target_odds": s.target_odds,

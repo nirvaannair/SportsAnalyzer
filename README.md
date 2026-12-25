@@ -142,9 +142,9 @@ Read this first in a new chat. Newest changes come first under the status table,
 | **Pattern finder + corrector**: segments where the betting model is wrong, confirmed out of time, corrector adopted per market only when it wins on held-out seasons; Patterns page | ✅ (2026-12-04; BTTS corrected, 0 patterns confirmed yet) | `backend/models/patterns.py`, `backend/patterns.py`, Patterns page |
 | **The Odds API** (prices only): O/U 2.5 and BTTS market prices, Pinnacle sharp price on Live analysis, closing prices and CLV on Results; quota-aware, refreshed towards kickoff | ✅ (2026-12-04) | `backend/collector/odds_api.py`, `backend/evaluation/reference_prices.py` |
 | **Edge reality check**: what bets at each claimed edge did in the backtest (closing prices), shown on Live analysis next to every price | ✅ (2026-12-04): **no edge band made money** (ml_ensemble 0–5% −4.7% … 30–50% −13%) | `backend/evaluation/edge_reality.py`, `[edge_reality]` |
-| **Simple slip setup** on every strategy: total odds wanted (or number of matches), stake per slip, slips per day; the app builds the slip with the best chance by the model that reaches the odds (any market, one pick per match, no value rule) (the old "Advanced settings" were removed from the dashboard; every strategy is re-set to this setup each cycle) | ✅ (2026-12-04, owner's request) | `best_chance_multi`, `likeliest_multi` in `backend/strategies/core.py`, `strategies.pick_by`, `[strategies.simple]`, `StrategyControls.tsx` |
+| **Simple slip setup** on every strategy: total odds wanted (or number of matches), stake per slip, slips per day; the app builds the slip with the best chance by the model that reaches the odds (any market, one pick per match; value rule since 2026-12-19) (the old "Advanced settings" were removed from the dashboard; every strategy is re-set to this setup each cycle) | ✅ (2026-12-04, owner's request) | `best_chance_multi`, `likeliest_multi` in `backend/strategies/core.py`, `strategies.pick_by`, `[strategies.simple]`, `StrategyControls.tsx` |
 | **Strategies made easy** (owner, 2026-12-04): every strategy shows only total odds (or matches), stake per slip and slips per day (since 2026-12-11: slips per flow and flows per day, see "Flows" below); the system sets the rest (`apply_simple_setup`). Every pick is checked by 5 models (`strategies.simple.check_models`, at most 10 points apart; since 2026-12-24 real slips only). **Compounding chains**: new slips at the stake; a won slip's stake + winnings go on the next slip (`chain_from`), several chains at once. Testing tracker on each card. Stake prices now also fetched for the Total and Both Teams to Score groups | ✅ | `backend/strategies/engine.py`, `StrategyControls.tsx`, `[strategies.simple]`, `stake.price_refresh_groups` |
-| **Matches and total odds together** (owner, 2026-12-04): each strategy asks for matches per slip AND total odds at most (a ceiling since 2026-12-09: "Total odds at max"); the slip is the likeliest of exactly that many matches whose total odds stay at or under it; 0 odds = the likeliest picks | ✅ | `best_chance_multi` in `backend/strategies/core.py`, `choose_multi` in `engine.py`, `SimpleSetup` in `StrategyControls.tsx` |
+| **Matches and total odds together** (owner, 2026-12-04): each strategy asks for matches per slip AND total odds at most (a ceiling since 2026-12-09: "Total odds at max"); the slip is the likeliest of that many matches whose total odds stay at or under it (fewer, at least 2, when they don't fit, since 2026-12-25); 0 odds = the likeliest picks | ✅ | `best_chance_multi` in `backend/strategies/core.py`, `choose_multi` in `engine.py`, `SimpleSetup` in `StrategyControls.tsx` |
 | **Self-healing training and pattern runs** (owner, 2026-12-04: "everything should be happening automatically"): a run whose process is gone (app restart, crash) no longer stays "running" and blocks retraining; the automation loop marks it failed and starts it again after `training.retry_after_failed_minutes` (30), doubling per failure in a row, capped at `retrain_every_days`. Pattern runs check their process too | ✅ | `fail_dead_training_runs`, `retry_wait` in `backend/automation.py`, `backend/patterns.py`, `tests/test_self_healing.py` |
 | **App stays up by itself** (2026-12-05, "nothing is loading"): about 40 s after start-up the dashboard server died, and a client connection dropped mid-accept (WinError 64). Python 3.12's Windows event loop then closes the API's listening socket for good: the API kept running but nobody could reach it. Now (1) the API retries the accept instead (`keep_listening.install()` in `backend/api/main.py`); (2) the API and dashboard windows start their server again `startup.restart_after_seconds` (5) after it stops by itself; `stop.ps1` closes those windows first, so a stop on purpose stays stopped | ✅ | `backend/api/keep_listening.py`, `KeepRunning` in `start.ps1`, `stop.ps1`, `tests/test_keep_listening.py` |
 | **A chain keeps its own mode** (owner, 2026-12-05: "follow through on all bet slips for what they are"): a won slip's winnings roll on in **that slip's** mode, not the strategy's current one. Real (Stake) slips placed before a switch to paper continue as real slips (same auto/approve), and paper wins stay paper after a switch to real; new chains use the strategy's mode. A real win rolls on only once Stake has reported its payout (`stake_result`), so the next stake is what Stake actually paid. The next real slip needs Stake execution on; since the owner removed the per-bet limit (2026-12-05) the whole real win rolls on, capped by the Stake wallet and the strategy's max stake. The Bet slips page and Autopilot say when a slip rolls on in another mode | ✅ | `chain_waiting`, `chain_awaiting_stake`, `slip_mode` in `backend/strategies/engine.py`, `_what_happens` in `backend/slips.py`, `tests/test_chain_modes.py` |
@@ -155,6 +155,57 @@ Read this first in a new chat. Newest changes come first under the status table,
 | **Flows** (owner, 2026-12-11): "Slips per day" became **Slips per flow**, the most slips one compounding flow makes before it stops and banks its winnings, plus **Flows per day**, how many new flows may start a day. Every slip knows its step (`strategy_bets.flow_step`) | ✅ (see "Flows" below) | `flows_started_today`, `_unrolled_wins`, `plan` in `backend/strategies/engine.py`, `ladder_position` in `core.py`, `[strategies.flows]`, `tests/test_flows.py` |
 | **Stop everything** button (owner, 2026-12-11) at the bottom of the dashboard's sidebar: after a confirmation it stops the API, dashboard, automation, training, the Stake helper's work, the log window, the database and Docker Desktop. Start again with the desktop shortcut | ✅ (see "Stop everything" below) | `backend/api/routes_system.py`, `backend/core/shutdown.py`, `stop.ps1 -Everything`, `StopButton.tsx`, `[stop_button]` |
 | **Inputs known days before kick-off** (2026-12-09, model review §3.2/§8): three new input groups from the API-Football Pro data, **squad strength** (the match-day squad rated on last season's player stats), **squad changes** (signed / gone since last season) and **last season's quality** (final table, xG, promoted / relegated). Off by default; auto-selection decides | ✅ built (see "Pre-kickoff inputs" below) | `backend/models/prekickoff.py`, `[features] squad` / `team_quality`, `tests/test_prekickoff.py` |
+
+### Bets on most match days again (owner, 2026-12-25, night)
+
+Owner, with the value step of the Bet slips page ("−38 chance x price - 1 of at least 0% on some selection"): "This is
+still happening to all the strategies. Fix it, it is still not making any bets". That evening 41 of the 47 matches of
+the next four days had a price, and only 3 or 4 had a pick with value.
+
+**Why:** three filters on top of each other.
+1. The pick correction is fitted on picks that already have value by the model's own chance, and takes 5 to 6 points off
+   every chance. Asking for value *again* after it leaves almost nothing: it alone removed 43 to 45 picks.
+2. A slip needed **exactly** the strategy's 3 matches, and three such picks were 17.8 total odds (limits: 15 and 4.5).
+3. Real slips also need every model to agree, and at most 3.0 odds a match: the Compounder's 4 value picks failed on that.
+
+**Now a slip is looked for in steps**, each only when the one before finds none (`plan`, `choose_multi`,
+`own_value_slip` in `backend/strategies/engine.py`; all in `[strategies.simple]`):
+1. the strategy's number of matches, value after the correction on every leg (as before);
+2. fewer matches, down to `min_legs` (2), with the same value (`fewer_matches`);
+3. two matches with value by the **model's own chance**, before the correction (`own_value_step`, `min_leg_own_value`).
+   The chance shown is still the corrected one, so such a slip openly shows a negative value.
+
+The step to 3 never happens in only-very-sure mode. Odds limits, the agreement rule, stakes and flows are unchanged. Bet
+slips says which step a slip came from. **To undo:** switch off `own_value_step` and `fewer_matches` on the Settings page.
+
+**What it costs** (seasons 2020/21 on, the new model's held-out chances, average prices, each match used once; "worth" =
+price taken x the closing chance with the margin removed − 1, see the next section):
+
+| Limits | Rule | Slips a week | Match days with a bet | Worth per slip |
+|---|---|---|---|---|
+| Compounder (4.5 total, 3.0 a match, all models agree) | step 1 only (until now) | 0.2 | 3% | −6.2% ±2.8 |
+| | **all three steps (now)** | **9.1** | **70%** | **−6.8% ±0.3** |
+| | all three, without the agreement rule | 12.2 | 84% | −5.6% ±0.3 |
+| Paper (15 total, 6.0 a match) | step 1 only (until now) | 3.0 | 35% | −6.9% ±0.8 |
+| | **all three steps (now)** | **21.4** | **88%** | **−7.7% ±0.2** |
+
+So the strategies bet again at about the same loss per slip: **no rule makes money yet**, and more slips means more of
+that loss (for the Compounder about 7% of what it stakes). Also tried, all worse or no better (Compounder's limits without
+the agreement rule, −5.6% to beat): 3 matches in the last step −6.2%, the best value instead of the best chance −6.6%, no
+value rule at all −8.6%; a floor on the value left after the correction (−10%, −7.5%, −5%) gains 0.3 to 0.5 points and
+costs 7 to 23 points of the match days.
+
+**Not covered by that test:** both teams score (no past prices), which is often in the new slips. In the app's own settled
+picks "yes" won 60.6% where the model's own chance said 60.4% and the corrected one 54.7% (109 picks). By kind of value,
+the settled picks were worth −6.8% ±2.3 (after the correction, 16), −4.2% ±1.4 (own chance only, 52) and −6.3% ±0.6 (none,
+113) at the close: few, and mostly the old model's. The Performance report keeps this up to date under **"Which value did
+the picks have?"**.
+
+**Found on the way, the owner's decision:** the agreement rule of real slips costs money with the new model. In all eight
+groups tested (1X2 and over/under, by the value left after the correction) the picks it removes were worth 0.8 to 2.5
+points *more* at the close than the ones it keeps. `strategies.simple.max_disagreement = 1.0` would switch it off.
+
+Tests: `tests/test_slip_steps.py`, `tests/test_slip_value_rule.py`.
 
 ### A better model from data we already had, and the betting rule checked (2026-12-25)
 
@@ -708,6 +759,8 @@ per match, so no slip. The models themselves have to get better; a training run 
 after it decides). Tests: `tests/test_pick_selection_offsets.py`.
 
 ### Value on every slip leg (owner, 2026-12-19)
+
+**Since 2026-12-25 this is the first step of three** (see "Bets on most match days again"): it left almost no bets.
 
 The owner chose, after the check below, that the simple setup must **require value**: a pick goes on a slip only when
 its corrected chance x Stake's price − 1 is at least `strategies.simple.min_leg_value` (0 = fair value or better).
@@ -2396,12 +2449,16 @@ at epoch 2; `nn_auto` is worse than `nn`; the stored `xgb` backtest is 203 rows 
    `.env` caps). Don't switch it to paper or add an edge-band gate unless the owner asks; `edge_reality.lookup` /
    `any_profitable` are ready if they do.
    **2026-12-19:** the owner asked for value on every slip leg (`strategies.simple.min_leg_value`, see "Value on
-   every slip leg"); Compounder stays on Auto, but it now bets only slips whose every leg has value, so today none.
+   every slip leg"); Compounder stays on Auto. **2026-12-25:** the owner asked for bets again, so value by the
+   model's own chance is enough when nothing else fits ("Bets on most match days again").
 0. **The Odds API** collects prices (see its section above; switched on on the Data sources page). After the next
    matchday, read the **closing-line value** card on the Results page: it is the quickest honest test of whether
    picks beat the market. Watch the credits on the Data sources page (500 a month on the free plan).
-0. **Must every model agree?** Once a few hundred paper picks that a model disputed have settled, read that card on the
-   Performance report. Changing the rule for real slips is the owner's decision.
+0. **Must every model agree?** Changing this rule for real slips is the owner's decision. The back-test of 2026-12-25 says
+   it costs about 1 point a slip ("Bets on most match days again"); the card on the Performance report says what the
+   app's own paper picks say, once a few hundred that a model disputed have settled.
+0. **Which value did the picks have?** Once a few hundred picks with value only by the model's own chance have settled, read
+   that card on the Performance report: clearly worse at the close than the others = switch `own_value_step` off.
 0. **Pick correction on the picks that pass: tested on 2026-12-24, no fix works** (see
    "Can the pick correction be made honest on the picks that pass?"). It needs better models, not another correction.
    Measure it again when a retrain clearly improves the back-test.
