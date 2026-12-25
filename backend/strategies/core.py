@@ -110,6 +110,11 @@ class Candidate:
     def edge(self) -> float:
         return self.p * self.price - 1
 
+    @property
+    def own_edge(self) -> float:
+        """Value by the model's own chance, before the selected-pick correction."""
+        return (self.p if self.p_raw is None else self.p_raw) * self.price - 1
+
 
 def very_sure(picks: Iterable[Any], min_chance: float, min_edge: float) -> list[Any]:
     """Only the picks (singles or whole multi slips) the models are very sure of and that are still value:
@@ -279,7 +284,7 @@ def _slip_states(candidates: Iterable[Candidate], hi: float, max_legs: int,
 
 
 def best_chance_multi(candidates: Iterable[Candidate], max_odds: float, *, min_legs: int, max_legs: int,
-                      price_step: float) -> Multi | None:
+                      price_step: float, prefer_more: bool = False) -> Multi | None:
     """The simple setup: the slip with the HIGHEST CHANCE OF WINNING whose total odds are AT MOST `max_odds`, with
     min_legs to max_legs matches (both = the owner's "N matches"), one leg per match at most, any market.
 
@@ -287,6 +292,7 @@ def best_chance_multi(candidates: Iterable[Candidate], max_odds: float, *, min_l
     as long as the slip stays at or under those odds. Value is checked per leg before this (engine.leg_value_floor,
     owner 2026-12-19): the candidates are the picks with value. None when no slip of
     that many matches fits under the ceiling (each pick is also inside the strategy's odds per match).
+    `prefer_more`: as many matches as fit come first, the best chance second ("3 matches, else 2").
     """
     import math
 
@@ -299,20 +305,21 @@ def best_chance_multi(candidates: Iterable[Candidate], max_odds: float, *, min_l
         multi = Multi(legs)
         if multi.price > max_odds:  # odds levels are rounded: check the real total
             continue
-        if best is None or multi.p > best.p:
+        if best is None or (prefer_more and n > len(best.legs)) or (
+                (not prefer_more or n == len(best.legs)) and multi.p > best.p):
             best = multi
     return best
 
 
-def likeliest_multi(candidates: Iterable[Candidate], legs: int) -> Multi | None:
+def likeliest_multi(candidates: Iterable[Candidate], legs: int, fewest: int | None = None) -> Multi | None:
     """The simple setup with a number of matches instead of odds: the likeliest pick of each match (any market),
-    then the `legs` likeliest of those. None when there aren't enough matches."""
+    then the `legs` likeliest of those, or as many as there are down to `fewest`. None when there are fewer."""
     best: dict[int, Candidate] = {}
     for c in candidates:
         if c.match_id not in best or c.p > best[c.match_id].p:
             best[c.match_id] = c
     chosen = sorted(best.values(), key=lambda c: c.p, reverse=True)[:legs]
-    return Multi(tuple(chosen)) if len(chosen) >= max(2, legs) else None
+    return Multi(tuple(chosen)) if len(chosen) >= max(2, fewest or legs) else None
 
 
 # ----------------------------------------------------------------------------- compounding ladder

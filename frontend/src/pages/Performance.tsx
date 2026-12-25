@@ -133,6 +133,9 @@ function BetRow({ label, b, roiScale, money = false }: { label: ReactNode; b: Pe
   )
 }
 
+const VALUE_KINDS: Record<string, string> = {
+  corrected: 'Value after the pick correction', own: "Only by the model's own chance", none: 'No value (before 19 December)',
+}
 const BET_HEAD = ['', 'Settled', 'Profit', 'Return per unit (range)', 'Worth at the close (range)', 'Model claimed', 'Won vs model said']
 const WORTH_SCALE = 0.3
 
@@ -368,6 +371,21 @@ export default function Performance() {
               Real slips skip a pick when another model is far less sure of it than the one that chose it. Paper slips may bet those picks too, to test that rule:
               if the disputed picks do as well as the agreed ones here, the rule isn&apos;t protecting your money.
               <LuckNote f={r.agreement.family} />
+            </p>
+          </Card>
+        )}
+        {r.value_kinds && (
+          <Card>
+            <CardHeader title="Which value did the picks have?" aside={<span>each pick once, one unit staked</span>} />
+            <Table head={BET_HEAD}>
+              {r.value_kinds.rows.map((b) => (
+                <BetRow key={b.key} b={b} roiScale={roiScale} label={VALUE_KINDS[b.key ?? ''] ?? b.key} />
+              ))}
+            </Table>
+            <p className="px-5 py-3 text-xs text-zinc-500">
+              A slip first takes picks with value after the pick correction. Only when no slip fits from those, it takes picks with value by the model&apos;s own chance, so most match days have a bet.
+              If that second kind is worth clearly less at the close here, it can be switched off: own_value_step on the Settings page.
+              <LuckNote f={r.value_kinds.family} />
             </p>
           </Card>
         )}

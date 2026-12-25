@@ -550,8 +550,8 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
     market_px = {} if real else await market_prices(session, ids)
 
     multi = strategy.bet_style == "multi"
-    leg_edge = leg_value_floor(strategy)
-    candidates, priced = [], set()
+    leg_edge, own_floor = leg_value_floor(strategy), own_value_floor(strategy)
+    candidates, own_value, priced = [], [], set()
 
     def note(pred: dict[str, Any], market: str, selection: str, p: float, stage: str, **extra: Any) -> None:
         if trace is not None:
@@ -615,9 +615,11 @@ async def gather_candidates(session: AsyncSession, strategy: Strategy, real: boo
                 failed.append("agree")
             if not failed:
                 candidates.append(c)
+            elif own_floor is not None and failed == ["edge"] and c.own_edge >= own_floor:
+                own_value.append(c)  # for the last step only (own_value_slip)
             note(pred, market, selection, p, "priced", candidate=c, failed=failed)
-    return {"candidates": candidates, "analysed": len(preds), "priced": len(priced), "rejected": rejected,
-            "match_ids": ids, "leg_edge": leg_edge}
+    return {"candidates": candidates, "own_value": own_value, "analysed": len(preds), "priced": len(priced),
+            "rejected": rejected, "match_ids": ids, "leg_edge": leg_edge}
 
 
 async def real_outcomes_elsewhere(session: AsyncSession, strategy: Strategy) -> dict[str, list[str]]:
@@ -682,6 +684,24 @@ def has_value_rule(strategy: Strategy) -> bool:
     return strategy.pick_by != "chance" or leg_value_floor(strategy) > -1
 
 
+def own_value_floor(strategy: Strategy) -> float | None:
+    """The least value by the model's OWN chance (before the pick correction) each pick needs in the last step of the
+    simple setup, when no slip fits with value after the correction (own_value_slip); None = no such step
+    (strategies.simple.own_value_step off, no value rule at all, or a value strategy)."""
+    simple = cfg("strategies.simple")
+    if strategy.pick_by != "chance" or not has_value_rule(strategy) or not simple["own_value_step"]:
+        return None
+    return float(simple["min_leg_own_value"])
+
+
+def fewest_legs(strategy: Strategy) -> int:
+    """The fewest matches a slip of the simple setup may have: strategies.simple.min_legs, or exactly the strategy's
+    number of matches with strategies.simple.fewer_matches off."""
+    simple = cfg("strategies.simple")
+    most = strategy.multi_legs or simple["max_legs"]
+    return min(simple["min_legs"], most) if simple["fewer_matches"] or not strategy.multi_legs else most
+
+
 def max_disagreement(real: bool) -> float:
     """How far below the strategy's model another model's chance may be: strategies.simple.max_disagreement for real
     slips, paper_max_disagreement for paper ones (1 = never a reason to drop a pick)."""
@@ -707,15 +727,15 @@ def target_window(strategy: Strategy) -> list[float] | None:
 def choose_multi(strategy: Strategy, candidates: list[Candidate]):
     """The slip this strategy would bet: near the target odds if one is set, else a fixed leg count.
     Simple setup (pick_by "chance"): the owner sets a number of matches AND total odds at most (2026-12-09): the
-    likeliest slip of exactly that many matches at or under the odds. No odds set: the N likeliest picks."""
+    likeliest slip of that many matches at or under the odds, or of as many as fit down to fewest_legs (2026-12-25:
+    three matches with value rarely fit together, two do twice as often). No odds set: the N likeliest picks."""
     if strategy.pick_by == "chance":
-        simple = cfg("strategies.simple")
         if strategy.target_odds:
-            low = strategy.multi_legs or simple["min_legs"]
-            high = strategy.multi_legs or simple["max_legs"]
-            return best_chance_multi(candidates, strategy.target_odds, min_legs=low, max_legs=high,
-                                     price_step=cfg("strategies.multi.price_step"))
-        return likeliest_multi(candidates, strategy.multi_legs)
+            return best_chance_multi(candidates, strategy.target_odds, min_legs=fewest_legs(strategy),
+                                     max_legs=strategy.multi_legs or cfg("strategies.simple.max_legs"),
+                                     price_step=cfg("strategies.multi.price_step"),
+                                     prefer_more=bool(strategy.multi_legs))
+        return likeliest_multi(candidates, strategy.multi_legs, fewest_legs(strategy))
     if strategy.target_odds:
         return build_target_multi(
             candidates, strategy.target_odds, tolerance=cfg("strategies.multi.target_tolerance"),
@@ -724,18 +744,40 @@ def choose_multi(strategy: Strategy, candidates: list[Candidate]):
     return build_multi(best_per_market(candidates), strategy.multi_legs, min_edge=strategy.min_edge)
 
 
+def own_value_slip(strategy: Strategy, candidates: list[Candidate]):
+    """The simple setup's last step, when no slip fits with value after the pick correction (owner, 2026-12-25: the
+    strategies must bet again): the likeliest slip of the FEWEST matches, each with value by the model's own chance.
+    The correction is fitted on picks with exactly that value, so the chance shown for them is an honest one. On past
+    seasons a third match only made these slips lose more (README, "Bets on most match days again")."""
+    legs = fewest_legs(strategy)
+    if strategy.target_odds:
+        return best_chance_multi(candidates, strategy.target_odds, min_legs=legs, max_legs=legs,
+                                 price_step=cfg("strategies.multi.price_step"))
+    return likeliest_multi(candidates, legs)
+
+
+def _value_text(strategy: Strategy, own: bool) -> str:
+    """The value rule in the words of a no-bet reason; `own`: the last step was tried too."""
+    if not has_value_rule(strategy):
+        return ""
+    if own:
+        return f" with {own_value_floor(strategy):.0%}+ value by the model's own chance"
+    return f" with {leg_value_floor(strategy):.0%}+ value on every leg"
+
+
 def _short_of_a_slip(strategy: Strategy, candidates: list[Candidate], value: str) -> str | None:
     """The simple setup's real reason there is no slip, from the picks that passed every rule: too few matches, or
     odds too long together (owner's question, 2026-12-24: every strategy ended at 0 and the note didn't say why)."""
     lowest: dict[int, float] = {}  # one pick per match: each match's shortest passing odds
     for c in candidates:
         lowest[c.match_id] = min(c.price, lowest.get(c.match_id, c.price))
-    need, have = strategy.multi_legs or cfg("strategies.simple.min_legs"), len(lowest)
+    need, have = fewest_legs(strategy), len(lowest)
+    needs = f"{need}" if need == strategy.multi_legs else f"at least {need}"
     if not have:
-        return f"no match has a pick that passes every rule{value}; a slip needs {need}"
+        return f"no match has a pick that passes every rule{value}; a slip needs {needs}"
     if have < need:
         matches = "match has" if have == 1 else "matches have"
-        return f"only {have} {matches} a pick that passes every rule{value}; a slip needs {need}"
+        return f"only {have} {matches} a pick that passes every rule{value}; a slip needs {needs}"
     total = math.prod(sorted(lowest.values())[:need])
     if strategy.target_odds and total > strategy.target_odds:
         return (f"{have} matches have a pick that passes every rule{value}, but the shortest {need} together are "
@@ -743,17 +785,16 @@ def _short_of_a_slip(strategy: Strategy, candidates: list[Candidate], value: str
     return None
 
 
-def _no_multi_note(strategy: Strategy, candidates: list[Candidate] | None = None) -> str:
+def _no_multi_note(strategy: Strategy, candidates: list[Candidate] | None = None, own: bool = False) -> str:
     if strategy.pick_by == "chance":
-        value = (f" with {leg_value_floor(strategy):.0%}+ value on every leg" if has_value_rule(strategy) else "")
+        value, need = _value_text(strategy, own), fewest_legs(strategy)
         if candidates is not None and (why := _short_of_a_slip(strategy, candidates, value)):
             return why
         if strategy.target_odds:
-            matches = (f"{strategy.multi_legs} matches" if strategy.multi_legs
-                       else f"{cfg('strategies.simple.min_legs')} or more matches")
+            matches = f"{need} matches" if need == strategy.multi_legs else f"{need} or more matches"
             return (f"no slip of {matches}{value} stays at or under {strategy.target_odds:g} total odds "
                     f"from the matches left to bet")
-        return f"fewer than {strategy.multi_legs} matches{value} left to bet"
+        return f"fewer than {need} matches{value} left to bet"
     if strategy.target_odds:
         tol = cfg("strategies.multi.target_tolerance")
         return (f"no slip between {strategy.target_odds * (1 - tol):.2f} and {strategy.target_odds * (1 + tol):.2f} "
@@ -781,7 +822,10 @@ async def plan(session: AsyncSession, strategy: Strategy,
     sized from the current pot, so compounding applies to multis exactly as to singles.
 
     With `trace` (Bet slips page) every selection's fate is recorded (gather_candidates), and the result
-    also carries `gathered`, the `pool` the bets were chosen from and the picks the very-sure rule removed."""
+    also carries `gathered`, the `pool` the bets were chosen from and the picks the very-sure rule removed.
+
+    `own_floor`: set when no slip fitted with value after the pick correction, so picks with at least this value by
+    the model's own chance counted too (own_value_slip)."""
     # A won slip waiting to roll on funds the next slip (in that slip's own mode), else a new chain starts.
     funded = await chain_waiting(session, strategy) if strategy.kind == "chain" else None
     mode = slip_mode(strategy, funded)
@@ -796,7 +840,7 @@ async def plan(session: AsyncSession, strategy: Strategy,
            else strategy.max_stake)
     out: dict[str, Any] = {"real": real, "mode": mode, "available": bank.available, "analysed": gathered["analysed"],
                            "priced": gathered["priced"], "candidates": len(candidates), "bets": [], "notes": [],
-                           "skipped": None, "why": None}
+                           "skipped": None, "why": None, "own_floor": None}
 
     def no_bet(why: str) -> dict[str, Any]:
         """Nothing is bet, and `why` is the reason; `notes` also carries side remarks (a win rolling on in its own
@@ -875,8 +919,18 @@ async def plan(session: AsyncSession, strategy: Strategy,
         if new_flow and flows_today >= strategy.max_flows_per_day:
             return no_bet(flows_note(strategy, flows_today))
         multi = await asyncio.to_thread(choose_multi, strategy, candidates)
+        # The last step; never in only-very-sure mode, which asks for value after the correction.
+        if multi is None and sure is None and (own_floor := own_value_floor(strategy)) is not None:
+            candidates = [*candidates, *gathered.get("own_value", [])]
+            out["own_floor"], out["candidates"] = own_floor, len(candidates)
+            if trace is not None:
+                out["pool"] = candidates
+            multi = await asyncio.to_thread(own_value_slip, strategy, candidates)
+            if multi is not None:
+                out["notes"].append("no slip had value after the pick correction, so this one has value by the "
+                                    "model's own chance")
         if multi is None:
-            return no_bet(_no_multi_note(strategy, candidates))
+            return no_bet(_no_multi_note(strategy, candidates, own=out["own_floor"] is not None))
         if sure is not None and not very_sure([multi], sure["min_chance"], sure["min_edge"]):
             return no_bet(f"best slip has a {multi.p:.0%} chance and {multi.edge:.0%} value: "
                           f"not sure enough for only-very-sure mode")

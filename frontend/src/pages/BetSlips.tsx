@@ -147,7 +147,7 @@ function LegCard({ leg, i, active, onPick, sure }: { leg: SlipLegView; i: number
       <div className="flex items-baseline justify-between gap-2">
         <span className="truncate text-emerald-700 dark:text-emerald-400">{leg.pick}</span>
         <span className="tabular shrink-0 text-zinc-500">
-          {pct(leg.p_raw)} → <b className="text-zinc-800 dark:text-zinc-100">{pct(leg.p)}</b> · value <b className="text-emerald-600 dark:text-emerald-400">{signed(leg.edge)}</b>
+          {pct(leg.p_raw)} → <b className="text-zinc-800 dark:text-zinc-100">{pct(leg.p)}</b> · value <b className={leg.edge >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}>{signed(leg.edge)}</b>
           {sure && <ShieldCheck className="ml-1 inline size-3.5 text-emerald-500" />}
         </span>
       </div>
@@ -421,7 +421,8 @@ export default function BetSlips() {
 
   const guide = [
     { title: 'What is this page?', body: 'How each strategy builds its bet slip right now, step by step, from every match the Stake helper has seen down to the few legs it picks, with the reason for every leg and for the best ones it turned down. It runs the autopilot\'s own selection code (nothing is placed from here).' },
-    { title: 'Why so few matches?', body: 'Stake lists hundreds of football matches, but only real matches in our 10 leagues that are linked to a match in our database can be analysed. Simulated "SRL" games, other sports and leagues we don\'t model are removed first. Then a match needs a fresh, open Stake price, value after the pick correction, and must pass the strategy\'s own rules.' },
+    { title: 'Why so few matches?', body: 'Stake lists hundreds of football matches, but only real matches in our 10 leagues that are linked to a match in our database can be analysed. Simulated "SRL" games, other sports and leagues we don\'t model are removed first. Then a match needs a fresh, open Stake price, value, and must pass the strategy\'s own rules.' },
+    { title: 'Three steps to a slip', body: 'First the strategy\'s number of matches, all with value after the pick correction. When they don\'t fit under its total odds, fewer matches (at least two) with the same value. When there is no such slip either, two matches with value by the model\'s own chance, so that most match days have a bet. In past seasons slips lost about as much per bet with all three steps as with the first one alone.' },
     { title: 'Pick correction', body: 'The models\' chances on the picks we bet were too high in past results (winner\'s curse), so a correction learned from settled picks pulls them down before value is judged. A pick shows "raw → corrected".' },
     { title: 'Value', body: 'Value = corrected chance × Stake price − 1. A multi multiplies the legs\' chances (they are on different matches, treated as independent) and the legs\' prices.' },
     { title: 'Why not these', body: 'The best selections that did not make it, with the first rule each one failed: no value, value removed by the correction, chance outside the strategy\'s band, odds outside its range, not very sure, or simply not the best combination.' },
@@ -467,7 +468,7 @@ export default function BetSlips() {
             <Funnel view={view} s={s} step={step} replay={replay} />
             <p className="mt-2 text-[11px] text-zinc-500">
               {s.rules.pick_by === 'chance'
-                ? <>{modelLabel(s.model)} · the {s.rules.multi_legs ? `${s.rules.multi_legs}-match ` : ''}slip with the best chance of winning{s.rules.target_window ? ` with total odds ${oddsRange(s.rules.target_window)}` : ' from the likeliest picks'} · {s.rules.value_rule ? `each leg needs ${pct(s.rules.leg_edge)}+ value` : 'no value rule'}</>
+                ? <>{modelLabel(s.model)} · the slip {s.rules.multi_legs ? `of ${s.rules.multi_legs} matches${s.rules.fewest_legs < s.rules.multi_legs ? ` (or fewer, at least ${s.rules.fewest_legs})` : ''} ` : ''}with the best chance of winning{s.rules.target_window ? ` with total odds ${oddsRange(s.rules.target_window)}` : ' from the likeliest picks'} · {!s.rules.value_rule ? 'no value rule' : s.rules.own_floor !== null ? `each leg needs ${pct(s.rules.own_floor)}+ value by the model's own chance` : `each leg needs ${pct(s.rules.leg_edge)}+ value`}</>
                 : <>{modelLabel(s.model)} · each {s.bet_style === 'multi' ? 'leg' : 'bet'} needs {pct(s.rules.leg_edge)}+ value
               {s.bet_style === 'multi' && <> · whole slip {pct(s.rules.min_edge)}+ value{s.rules.target_window ? ` · total odds ${s.rules.target_window[0]}–${s.rules.target_window[1]} (target ${s.rules.target_odds})` : ` · ${s.rules.multi_legs} legs`}</>}</>}
               {(s.rules.min_prob > 0 || s.rules.max_prob < 1) && <> · chance {pct(s.rules.min_prob)}–{pct(s.rules.max_prob)}</>}

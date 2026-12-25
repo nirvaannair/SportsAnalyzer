@@ -297,7 +297,8 @@ claimed edge actually did in the backtest, at closing prices between 1.3 and 6.0
 removed (price x fair closing chance - 1). Wins and losses would need tens of thousands of slips to tell two rules apart.
 By that measure "value on every leg, then the best chance" is the best rule tested (-3.1% ±0.7 a slip of 2 matches, -5.2%
 ±1.3 of 3 matches, at average bookmaker prices); no rule was above zero. The table and the rules tested are in the README
-("A better model from data we already had").
+("A better model from data we already had"). That rule alone bet on few match days, so since the same day two milder steps
+follow it (section 6, "Three steps to a slip").
 
 **No edge level has made money yet, and bigger claimed edges lost more.** A large edge mostly means the model is
 wrong about that match, not that the bookmaker is. These are raw-model numbers: the pick correction above exists
@@ -374,15 +375,21 @@ Prices are used here only to score and to pay out, never as model inputs. Settin
      (a win rolling on is never a new one); they run at once, within the strategy's pot and the `.env` caps.
    - **Simple setup** (`pick_by = "chance"`, the default way to set a strategy up since 2026-12-04): you give the
      **number of matches and the total odds at most, together** (owner, 2026-12-04; a maximum since 2026-12-09), the
-     stake per slip, slips per flow and flows per day. `best_chance_multi` searches every combination of exactly that many matches
+     stake per slip, slips per flow and flows per day. `best_chance_multi` searches every combination of that many matches
      (one pick per match, any market, each priced within the strategy's odds per match) for the slip whose total odds
-     are **at or under** the maximum with the **highest chance of winning** by the model. If no slip of that many
-     matches stays under it, nothing is bet. Total odds 0 = no limit: the likeliest pick of each match. **Value on every
-     leg** (owner, 2026-12-19): only picks whose corrected chance x price - 1 is at least
-     `strategies.simple.min_leg_value` (0 = fair value by that chance; in past seasons such legs still lost 8-13%, see
-     4.3) can go on a slip; the best chance decides among them. Before
-     that there was no value rule, and by the app's own corrected chances each slip was expected to lose 25-37% of its
-     stake. Each slip uses matches not already on an open slip.
+     are **at or under** the maximum with the **highest chance of winning** by the model. Total odds 0 = no limit: the
+     likeliest pick of each match. **Value on every leg** (owner, 2026-12-19): only picks whose corrected chance x
+     price - 1 is at least `strategies.simple.min_leg_value` (0 = fair value by that chance; in past seasons such legs
+     still lost 8-13%, see 4.3) can go on a slip; the best chance decides among them. Before that there was no value
+     rule, and by the app's own corrected chances each slip was expected to lose 25-37% of its stake. Each slip uses
+     matches not already on an open slip.
+   - **Three steps to a slip** (owner, 2026-12-25: "it is still not making any bets"), each only when the one before
+     finds none: (1) the strategy's number of matches with that value; (2) fewer matches, down to
+     `strategies.simple.min_legs` (2), with the same value (`fewer_matches`); (3) two matches with value by the model's
+     **own** chance, before the correction (`own_value_step`, `min_leg_own_value`). The correction is fitted on picks
+     with exactly that value, so asking for value again after it left almost no picks. In past seasons the three steps
+     bet on 70% of the match days instead of 3% (Compounder) at about the same loss per slip (-6.8% against -6.2%). Step
+     3 is never used in only-very-sure mode.
    - Stake size: flat, Kelly or compounding from the strategy's pot (`reinvest_pct` of each win goes back in).
    - Mode decides what happens next. **Paper** only records it. **Approve** creates a Stake order that waits for
      your click on the Approvals page. **Auto** creates an already-approved order, unless the stake is above the

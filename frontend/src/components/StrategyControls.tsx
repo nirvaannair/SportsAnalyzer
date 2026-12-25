@@ -28,18 +28,22 @@ function Switch({ on, onChange }: { on: boolean; onChange: (v: boolean) => void 
 
 /** The whole strategy in plain words. */
 function summary(s: StrategyRow, limit: number | null | undefined): string {
-  const matches = s.multi_legs ? `${s.multi_legs} matches` : 'any number of matches'
+  const steps = setting<{ min_legs: number; fewer_matches: boolean; own_value_step: boolean; min_leg_value: number }>('strategies.simple')
+  const fewer = steps.fewer_matches && s.multi_legs > steps.min_legs ? ` (at least ${steps.min_legs} when ${s.multi_legs} don't fit)` : ''
+  const matches = s.multi_legs ? `${s.multi_legs} matches${fewer}` : 'any number of matches'
   // Paper slips may also take a pick one of the models disputes (strategies.simple.paper_max_disagreement).
   const checked = s.mode === 'paper' && setting<number>('strategies.simple.paper_max_disagreement') >= 1
     ? 'by the chance of its own model (on paper the other models may disagree)' : 'checked by every model'
   const slip = s.target_odds
     ? `Builds multi slips of ${matches} with total odds of at most ${s.target_odds}: the matches and bets (home/draw/away, over/under 2.5, both teams score) that give the slip the best chance of winning, ${checked}.`
-    : `Builds multi slips of the ${s.multi_legs} likeliest picks (no limit on the total odds), ${checked}.`
+    : `Builds multi slips of the ${s.multi_legs} likeliest picks (${fewer ? `at least ${steps.min_legs}, ` : ''}no limit on the total odds), ${checked}.`
+  const value = steps.min_leg_value <= -1 ? ''
+    : ` Every pick needs value after the pick correction${steps.own_value_step ? '; when no slip fits from those, value by the model\'s own chance is enough' : ''}.`
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
   const stake = `Each flow starts with a ₹${s.starting_bet ?? 1} slip; when a slip wins, its stake${s.reinvest_pct >= 100 ? ' and all its winnings go' : ` plus ${s.reinvest_pct}% of its winnings goes`} on the next slip of the flow, up to ${plural(s.max_slips_per_flow, 'slip')}; then the flow stops and keeps the winnings. A loss ends the flow. Up to ${plural(s.max_flows_per_day, 'new flow')} a day.`
   const money = s.mode === 'paper' ? 'Pretend money only.'
     : `Real money${s.mode === 'auto' ? ', sent automatically' : ', each slip waits for your click'}${limit != null ? `; never more than ₹${limit} a slip (your .env limit)` : ''}.`
-  return `${slip} ${stake} ${money}`
+  return `${slip}${value} ${stake} ${money}`
 }
 
 // A preview made with any of these different from now is out of date and is hidden.
@@ -103,7 +107,7 @@ function SimpleSetup({ s, onSave }: { s: StrategyRow; onSave: (body: Partial<Str
   return (
     <div className="mt-3 flex flex-wrap items-start gap-4 rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-3">
       <NumberField label="Matches per slip" value={s.multi_legs ?? minLegs} step={1} min={minLegs} max={maxLegs}
-        hint={`${minLegs} to ${maxLegs} matches on every slip, one bet per match (home/draw/away, over/under 2.5 or both teams score: whichever the models rate likeliest).`}
+        hint={`${minLegs} to ${maxLegs} matches on a slip, one bet per match (home/draw/away, over/under 2.5 or both teams score: whichever the models rate likeliest).${setting<boolean>('strategies.simple.fewer_matches') ? ` When that many don't fit, the slip has fewer, at least ${minLegs}.` : ''}`}
         onSave={(v) => onSave({ multi_legs: v })} />
       <NumberField label="Total odds at max" value={s.target_odds ?? 0} step={0.5} suffix="×"
         hint="All the matches' odds multiplied together. The slip with the best chance of winning whose total odds are at or under this is picked. 0 = no limit: just the likeliest picks."

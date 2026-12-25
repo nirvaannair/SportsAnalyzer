@@ -62,9 +62,10 @@ def test_the_note_says_why_there_is_no_slip() -> None:
     s = _strategy(multi_legs=3, target_odds=4.5)
     draws = [_c(1, 0.311, 3.3), _c(2, 0.274, 4.1), _c(3, 0.231, 4.4)]
     note = _no_multi_note(s, draws)
-    assert "3 matches have a pick" in note and "59.5 total odds" in note and "at most 4.5" in note
-    assert _no_multi_note(s, draws[:2]).startswith("only 2 matches have a pick that passes every rule")
-    assert _no_multi_note(s, draws[:1]).startswith("only 1 match has") and "needs 3" in _no_multi_note(s, draws[:1])
+    # a slip may have fewer matches than set (2026-12-25), so the shortest two decide
+    assert "3 matches have a pick" in note and "shortest 2 together are 13.5 total odds" in note and "at most 4.5" in note
+    one = _no_multi_note(s, draws[:1])
+    assert one.startswith("only 1 match has a pick that passes every rule") and one.endswith("needs at least 2")
     # two picks of one match are one match: a slip takes one pick per match
-    assert _no_multi_note(s, [draws[0], _c(1, 0.5, 2.2), draws[1]]).startswith("only 2 matches")
+    assert _no_multi_note(s, [draws[0], _c(1, 0.5, 2.2)]).startswith("only 1 match has")
     assert "stays at or under" in _no_multi_note(s)  # without the picks: the general sentence

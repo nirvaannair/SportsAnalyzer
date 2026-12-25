@@ -22,6 +22,7 @@ Prices are read here only to score and to pay out, never fed to a model (README 
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from statistics import NormalDist
 from typing import Any
 
@@ -339,29 +340,52 @@ async def _slips_at_close(session: AsyncSession, slips: pd.DataFrame) -> pd.Data
                         picks=[picks.get(i, str(i)) for i in slips["id"]])
 
 
-async def _agreement(session: AsyncSession) -> pd.DataFrame:
-    """The strategies' settled picks, one unit each, by whether every model agreed they were likely or one disputed
-    them (more than strategies.simple.max_disagreement below). Real slips skip disputed picks; paper slips may bet
-    them (paper_max_disagreement) to show whether that rule helps. Each pick counts once: several strategies often
-    bet the same one, and counting it for each would make a few results look like many."""
+async def _each_pick_once(session: AsyncSession, column: str, kind: Callable[[Any, dict[str, Any]], str | None]
+                          ) -> pd.DataFrame:
+    """The strategies' settled picks, one unit each, sorted into `column` by `kind` (None = left out), which gets the
+    settled leg and the slip's own record of it. Each pick counts once: several strategies often bet the same one,
+    and counting it for each would make a few results look like many."""
     rows = (await session.execute(
         select(BetLeg.match_id, BetLeg.market, BetLeg.selection, BetLeg.status, BetLeg.price, BetLeg.p_used,
                BetLeg.leg_index, StrategyBet.legs)
         .join(StrategyBet, StrategyBet.id == BetLeg.strategy_bet_id)
         .where(BetLeg.status.in_(["won", "lost"]), BetLeg.slip_status != "void", BetLeg.match_id.is_not(None),
                BetLeg.price.is_not(None), BetLeg.p_used.is_not(None)).order_by(BetLeg.id))).all()
-    limit = cfg("strategies.simple.max_disagreement")
     picks: dict[tuple, dict[str, Any]] = {}
     for r in rows:
-        leg = r.legs[r.leg_index] if r.legs and r.leg_index < len(r.legs) else {}
-        if leg.get("models_low") is None:
-            continue  # a slip from before the models' views were kept
-        picks.setdefault((r.match_id, r.market, r.selection), {
-            "match_id": r.match_id, "market": r.market, "selection": r.selection,
-            "views": "agreed" if r.p_used - leg["models_low"] <= limit else "disputed", "p": r.p_used,
-            "price": r.price, "stake": 1.0, "profit": r.price - 1 if r.status == "won" else -1.0})
-    return pd.DataFrame(list(picks.values()), columns=["match_id", "market", "selection", "views", "p", "price",
+        which = kind(r, r.legs[r.leg_index] if r.legs and r.leg_index < len(r.legs) else {})
+        if which is not None:
+            picks.setdefault((r.match_id, r.market, r.selection), {
+                "match_id": r.match_id, "market": r.market, "selection": r.selection, column: which, "p": r.p_used,
+                "price": r.price, "stake": 1.0, "profit": r.price - 1 if r.status == "won" else -1.0})
+    return pd.DataFrame(list(picks.values()), columns=["match_id", "market", "selection", column, "p", "price",
                                                        "stake", "profit"])
+
+
+async def _agreement(session: AsyncSession) -> pd.DataFrame:
+    """The picks by whether every model agreed they were likely or one disputed them (more than
+    strategies.simple.max_disagreement below). Real slips skip disputed picks; paper slips may bet them
+    (paper_max_disagreement) to show whether that rule helps."""
+    limit = cfg("strategies.simple.max_disagreement")
+
+    def views(r: Any, leg: dict[str, Any]) -> str | None:
+        low = leg.get("models_low")  # None: a slip from before the models' views were kept
+        return None if low is None else "agreed" if r.p_used - low <= limit else "disputed"
+
+    return await _each_pick_once(session, "views", views)
+
+
+async def _value_kinds(session: AsyncSession) -> pd.DataFrame:
+    """The picks by the value they had at their price: "corrected" (after the pick correction), "own" (only by the
+    model's own chance: the last step of the simple setup, engine.own_value_slip) or "none" (from before 2026-12-19,
+    when no value was needed). Shows whether that last step costs money."""
+    def value(r: Any, leg: dict[str, Any]) -> str | None:
+        own = leg.get("p_raw")
+        if own is None:
+            return None
+        return "corrected" if r.p_used * r.price >= 1 else "own" if own * r.price >= 1 else "none"
+
+    return await _each_pick_once(session, "value", value)
 
 
 async def _latest_backtest(session: AsyncSession) -> tuple[int | None, dict[str, Any] | None]:
@@ -486,6 +510,9 @@ async def report(session: AsyncSession) -> dict[str, Any]:
     picks = await _agreement(session)
     if not picks.empty:
         out["agreement"] = breakdown(await _at_close(session, picks), "views")
+    picks = await _value_kinds(session)
+    if not picks.empty:
+        out["value_kinds"] = breakdown(await _at_close(session, picks), "value")
     out["verdict"] = verdict(out)
     return out
 

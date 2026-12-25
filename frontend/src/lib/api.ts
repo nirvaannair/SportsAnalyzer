@@ -619,6 +619,7 @@ export type PerformanceReport = {
   leagues_family?: PerfFamily
   slips?: Partial<Record<'real' | 'paper', { all: PerfBets; strategies: PerfSplit }>>
   agreement?: PerfSplit  // picks every model agreed on ("agreed") against picks one of them disputed ("disputed")
+  value_kinds?: PerfSplit  // picks by their value: after the correction ("corrected"), only by the own chance ("own"), "none"
   verdict?: {
     matches: number
     vs_market_1x2?: { state: PerfState; gap: number | null; needed: number | null; n: number | null }
@@ -807,7 +808,8 @@ export type SlipStrategy = {
   id: number; name: string; enabled: boolean; mode: 'paper' | 'approve' | 'auto'; real: boolean; archived: boolean
   paused: string | null; bet_style: 'singles' | 'multi'; kind: string; model: string; what_happens: string
   rules: {
-    leg_edge: number; min_edge: number; min_prob: number; max_prob: number; min_price: number; max_price: number
+    leg_edge: number; own_floor: number | null; fewest_legs: number  // own_floor: value by the model's own chance is enough
+    min_edge: number; min_prob: number; max_prob: number; min_price: number; max_price: number
     markets: string[]; leagues: string[]; max_slips_per_flow: number; max_flows_per_day: number
     flow_step: number | null; multi_legs: number; target_odds: number | null
     target_window: [number, number] | null; stake_pct: number; kelly_fraction: number; starting_bet: number | null
