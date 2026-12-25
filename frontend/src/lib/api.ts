@@ -853,9 +853,13 @@ export type ApprovalsView = {
   generated_at: string; waiting: ApprovalItem[]; on_the_way: ApprovalItem[]; approval_above: number | null
   approve_mode_strategies: string[]; execution_enabled: boolean; wallet: { available: number | null; fresh: boolean }
   minutes_before_kickoff: number
-  notify: boolean // a Windows notification when a bet starts waiting ([approvals] notify)
-  windows_off: boolean // the main notifications switch in Windows is off, so none can show
 }
+
+/** The Notifications page. done_at: what it was about has passed, so it no longer needs you. */
+export type AppNotification = {
+  id: number; kind: string; title: string; body: string; page: string; at: string; read_at: string | null; done_at: string | null
+}
+export type NotificationsView = { unread: number; items: AppNotification[] }
 
 // --------------------------------------------------------------------------- Flows page (GET /api/flows)
 
@@ -961,7 +965,8 @@ export const api = {
   stakeOrders: () => request<StakeOrder[]>('/api/stake/orders'),
   stakeCreateOrder: (outcome_id: string, amount: number) => post<StakeOrder>('/api/stake/orders', { outcome_id, amount }),
   approvals: () => request<ApprovalsView>('/api/approvals'),
-  testNotification: () => post<{ shown: boolean; why: string | null }>('/api/approvals/test-notification'),
+  notifications: () => request<NotificationsView>('/api/notifications'),
+  notificationsRead: (up_to: number) => post<NotificationsView>('/api/notifications/read', { up_to }),
   stakeApprove: (id: number) => post(`/api/stake/orders/${id}/approve`),
   stakeReject: (id: number) => post(`/api/stake/orders/${id}/reject`),
   strategies: () => request<StrategyRow[]>('/api/strategies'),

@@ -18,7 +18,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.autopilot import _describe_leg, _match_names
-from backend.core.notify import switched_off
 from backend.core.settings import cfg
 from backend.database.models import AppSetting, StakeOrder, Strategy, StrategyBet
 from backend.execution.bettable import leg_rows, order_problems
@@ -107,7 +106,6 @@ async def view(session: AsyncSession) -> dict[str, Any]:
         .order_by(Strategy.name))).scalars().all()
     return {"generated_at": datetime.now(UTC), "waiting": waiting,
             "on_the_way": [i for i in items if i["status"] != WAITING],
-            "notify": bool(cfg("approvals.notify")), "windows_off": switched_off(),
             "approval_above": limits.approval_above, "approve_mode_strategies": list(asking),
             "execution_enabled": bool(execution.value) if execution else False,
             "wallet": {"available": wallet["available"], "fresh": wallet["fresh"]},

@@ -113,7 +113,7 @@ any source. None of the four can be bet or learned from.
 **When something looks wrong**
 | You see | Do this |
 |---|---|
-| "Stake helper offline", or a real slip stays "approved" | Open stake.com in Chrome and log in. Orders go out by themselves; a changed price or a kick-off cancels them safely. After 10 minutes Windows shows a notification, if notifications are on in Windows |
+| "Stake helper offline", or a real slip stays "approved" | Open stake.com in Chrome and log in. Orders go out by themselves; a changed price or a kick-off cancels them safely. After 10 minutes a line on the Notifications page says so |
 | No bets | Bet slips page: the funnel names the step that removed the matches |
 | Pages don't load | Click the desktop shortcut |
 | Anything else | Logs page, errors first |
@@ -552,24 +552,21 @@ on average. So quiet days are saving money, and more bets need better chances, n
 **Tests in half a minute:** `scripts/run_tests.py` runs the suite in parts at the same time (1,534 tests in about 32 s).
 New: `tests/test_no_bet_day.py`, `tests/test_club_names.py`, `test_a_paper_win_never_holds_up_real_wins`.
 
-### Windows notification when a bet needs approval (2026-12-24)
+### Notifications inside the app, none from Windows (2026-12-25)
 
-Owner: "Add the notification" (the sidebar's count only shows while the dashboard is open).
+Owner: "I dont want to be sent any windows notifications, make an in-app notification thing. But ofcourse it should be
+quiet and not come over any other work that i may be doing. Any notifications the app wants to send should be sent there."
+This replaced the Windows notification of 2026-12-24; its code is gone. **Never bring back pop-ups, sounds or Windows
+notifications.**
 
-- **What it does:** when a real bet starts waiting for a click, Windows shows "Approve a ₹3,850 bet?" with the matches,
-  the payout and the decide-by time. It stays on screen until dismissed. Clicking it opens `/approvals`; it never
-  approves anything itself. Several new bets at once are one notification.
-- **How:** `backend/approval_alerts.py` runs in the API (not in a second, read-only API) and looks every
-  `approvals.notify_check_seconds`. Each bet is told once, also across restarts (app setting `approvals_notified`).
-  `backend/core/notify.py` shows it through Windows PowerShell; the text goes over as data, never in the command.
-- **Also when real bets are stuck** (2026-12-25, after two waited 25 minutes unseen): approved bets that have waited
-  `approvals.stuck_after_minutes` (10) while no Stake tab is open bring "2 bets are waiting for Stake", once per outage
-  (`check_stuck`). It never opens Stake or sends anything itself.
-- **Windows' own switch:** found off on the owner's PC, and still off on 2026-12-25 (Settings > System > Notifications), so nothing can show until
-  the owner turns it on. The app only reads it. While it is off the Approvals page says so with a link to the setting,
-  and a waiting bet is told as soon as it is on. Do not disturb can also hide it.
-- **Test:** "Send a test" on the Approvals page (`POST /api/approvals/test-notification`).
-- Switch: `[approvals] notify` in `config/settings.toml`. Tests: `tests/test_approval_alerts.py`.
+- **What the owner sees:** Notifications in the sidebar, with the number of new ones, and a page that lists them. Clicking
+  a line opens the page it is about. Opening the page marks them read. When the matter has passed it says "No longer
+  waiting" and doesn't count any more, read or not.
+- **What is told today** (`backend/approval_alerts.py`, every `notifications.check_seconds`): a real bet needs approval;
+  approved real bets have waited `notifications.stuck_after_minutes` (10) because no Stake tab is open. Each once while it
+  lasts, also across restarts.
+- **To tell something new:** `backend.notifications.add(...)`, and `settle(...)` when it has passed. Nothing else. The list
+  is app setting `notifications` (the newest `notifications.keep`). Tests: `tests/test_notifications.py`.
 - `test_emit_is_fast_even_when_the_database_is_away` failed again under load. It was a race with the log writer, not the
   time limit loosened on 2026-12-22; the writer no longer runs in that test. The app itself was right.
 

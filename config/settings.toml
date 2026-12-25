@@ -2219,16 +2219,12 @@ default_flows_per_day = 1
 max_slips_per_flow = 100        # the most either field may be set to (and the rows of the growth table)
 max_flows_per_day = 100
 
-# Approvals page (backend/approvals.py) and its Windows notification (backend/approval_alerts.py): shown once when a
-# real bet starts waiting for your click, also with the dashboard closed (the app must be running).
-[approvals]
-notify = true
-notify_check_seconds = 10       # how often the app looks for bets that started waiting
-notify_attempts = 3             # tries per bet before it is left to the sidebar's count
-# The same kind of notification when an approved real bet has waited this long because no Stake tab is open (the helper
-# has been silent as long). Once per outage; clicking it opens the page that says what to do. 0 = off.
-stuck_after_minutes = 10
-notify_timeout_seconds = 30     # give up on Windows after this
+# The dashboard's Notifications page (backend/notifications.py): the only place the app tells you something. A number in
+# the sidebar and a line on the page; never a pop-up, a sound or a Windows notification.
+[notifications]
+check_seconds = 10              # how often the app looks for something to tell
+keep = 50                       # how many are kept (one that still needs you is never dropped)
+stuck_after_minutes = 10        # approved real bets that waited this long with no Stake tab open are told; 0 = never
 
 # Flows page (backend/flows.py): every real-money flow on Stake as a chain of its slips, each checked against Stake's
 # own record. Amounts within money_tolerance (₹) and odds within odds_tolerance count as the same.
