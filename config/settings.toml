@@ -2167,7 +2167,7 @@ min_leg_value = 0.0
 #   3. min_legs matches with at least min_leg_own_value by the model's OWN chance, before the pick correction
 #      (own_value_step). Never while "only very sure" applies.
 # Measured on past seasons (2020/21 on, average prices, the Compounder's rules, worth at the closing price): step 1
-# alone bet on 3% of the match days and lost 6.2% a slip; with all three 70% and 6.8% (README, 2026-12-25).
+# alone bet on 20% of the match days and lost 5.3% a slip; with all three 84% and 5.6% (README, 2026-12-25).
 fewer_matches = true
 own_value_step = true
 min_leg_own_value = 0.0
@@ -2179,16 +2179,16 @@ default_max_price = 3.0
 # Paper slips may take legs up to these odds per match (owner, 2026-12-19); real slips keep each strategy's own limit.
 # Today's only value legs were draws at 3.3-5.2: honest in the forward test (27% claimed, 27% won over 758 picks).
 paper_max_price = 6.0
-# Every pick is checked by these models too (each with its own pick correction): a pick goes on a slip only when
-# none of them is more than max_disagreement below the strategy's model (all models must agree it is likely),
-# and at least min_models of them have a chance for it. Elo has home/draw/away only.
+# Every pick is checked by these models too (each with its own pick correction): at least min_models of them must have
+# a chance for it. Elo has home/draw/away only.
 check_models = ["ml_ensemble", "xgb_auto", "nn_auto", "dixon_coles", "elo"]
+# How far below the strategy's model another model may be before the pick counts as "disputed" (Bet slips page and the
+# "Must every model agree?" card of the Performance report).
 max_disagreement = 0.10
-# Paper slips only: how far below another model may be there; 1 = no such rule on paper. On the back-test (32,314
-# matches, 2026-12-24) the picks this rule removes did no worse at the bookmakers' prices than the ones it keeps, so
-# paper bets them to see it live; real slips keep max_disagreement. Set both the same to have one rule again.
-# With the model of 2026-12-25 the picks it removes were even worth more at the closing price in every group tested
-# (README, "Bets on most match days again"); changing it for real slips is the owner's decision.
+# How far below it another model may be for the pick to go on a slip, real and paper; 1 = disputed picks are allowed too.
+# Real slips skipped them (0.10) until 2026-12-25. On past seasons the skipped picks were worth more at the closing price
+# than the kept ones in every group tested, and the rule cost the Compounder about 1 point a slip (README).
+real_max_disagreement = 1.0
 paper_max_disagreement = 1.0
 min_models = 3
 # Compounding chains: a winning slip's stake plus this share of its profit goes on the next slip; a loss ends the

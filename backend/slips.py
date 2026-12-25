@@ -271,12 +271,14 @@ def _checks(c: Candidate, s: Strategy, leg_edge: float, real: bool, row: dict[st
                else f"{s.model}: {c.p:.0%} (the pick correction left it unchanged)")
     out[-1] += f"; Stake's price says {1 / c.price:.0%}"
     if s.pick_by == "chance":
-        if c.models_low is not None and models_agree(c):
+        disputed = cfg("strategies.simple.max_disagreement")
+        if c.models_low is not None and c.p - c.models_low <= disputed:
             out.append(f"All {c.models_n} models agree: {c.models_low:.0%}–{c.models_high:.0%} "
-                       f"(none more than {max_disagreement(True):.0%} below {s.model})")
+                       f"(none more than {disputed:.0%} below {s.model})")
         elif c.models_low is not None:
-            out.append(f"The {c.models_n} models disagree: {c.models_low:.0%}–{c.models_high:.0%} (allowed on paper "
-                       f"slips only: a real slip allows {max_disagreement(True):.0%} below {s.model})")
+            out.append(f"The {c.models_n} models disagree: {c.models_low:.0%}–{c.models_high:.0%} "
+                       + ("(allowed)" if models_agree(c) else "(allowed on paper slips only: a real slip allows "
+                          f"{max_disagreement(True):.0%} below {s.model})"))
         if own_floor is not None and c.edge < leg_edge:
             out.append(f"Value {c.own_edge:+.1%} by the model's own chance, {c.edge:+.1%} after the pick correction: no "
                        f"slip had value after it, so {own_floor:.0%}+ by the own chance is enough")

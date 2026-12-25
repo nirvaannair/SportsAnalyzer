@@ -368,8 +368,9 @@ Prices are used here only to score and to pay out, never as model inputs. Settin
      (e.g. 15.0 for Compounder) where the whole slip still has `min_edge` value, legs from different matches.
    - **Every strategy uses the simple setup** (since 2026-12-04 the card has only matches per slip, total odds at max,
      stake per slip, slips per flow and flows per day; `apply_simple_setup` sets the rest). Every pick is also checked by the other models in
-     `strategies.simple.check_models`: it is dropped when fewer than 3 have it or one is more than 10 points less
-     sure (paper slips keep those disputed picks since 2026-12-24, to test the rule). Stakes run as **flows** (compounding chains): a new flow stakes the stake per slip; when a slip wins, its
+     `strategies.simple.check_models`: it is dropped when fewer than 3 have it. A pick another
+     model is more than 10 points less sure of counts as disputed, and may be bet (paper since 2026-12-24, real slips
+     since 2026-12-25; `real_max_disagreement` = 0.10 brings the old rule back). Stakes run as **flows** (compounding chains): a new flow stakes the stake per slip; when a slip wins, its
      stake and winnings go on the next slip of that flow (`strategy_bets.chain_from`, `flow_step`); a loss ends it, and
      after **slips per flow** slips it stops and its winnings are banked. **Flows per day** new flows may start a day
      (a win rolling on is never a new one); they run at once, within the strategy's pot and the `.env` caps.
@@ -388,7 +389,7 @@ Prices are used here only to score and to pay out, never as model inputs. Settin
      `strategies.simple.min_legs` (2), with the same value (`fewer_matches`); (3) two matches with value by the model's
      **own** chance, before the correction (`own_value_step`, `min_leg_own_value`). The correction is fitted on picks
      with exactly that value, so asking for value again after it left almost no picks. In past seasons the three steps
-     bet on 70% of the match days instead of 3% (Compounder) at about the same loss per slip (-6.8% against -6.2%). Step
+     bet on 84% of the match days instead of 20% (Compounder) at about the same loss per slip (-5.6% against -5.3%). Step
      3 is never used in only-very-sure mode.
    - Stake size: flat, Kelly or compounding from the strategy's pot (`reinvest_pct` of each win goes back in).
    - Mode decides what happens next. **Paper** only records it. **Approve** creates a Stake order that waits for

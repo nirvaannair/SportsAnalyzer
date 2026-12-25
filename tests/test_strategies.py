@@ -158,12 +158,13 @@ def test_every_strategy_gets_the_simple_setup_once() -> None:
     assert not apply_simple_setup(s) and s.target_odds == 20  # the owner's own fields are never touched again
 
 
-def test_models_must_agree() -> None:
+def test_models_must_agree(settings_override) -> None:
+    settings_override({"strategies": {"simple": {"real_max_disagreement": 0.1}}})  # the rule switched on for real slips
     from backend.core.settings import cfg
     from backend.strategies.core import Candidate
     from backend.strategies.engine import models_agree
 
-    gap, need = cfg("strategies.simple.max_disagreement"), cfg("strategies.simple.min_models")
+    gap, need = cfg("strategies.simple.real_max_disagreement"), cfg("strategies.simple.min_models")
     base = dict(match_id=1, market="1x2", selection="home", p=0.6, price=1.7, price_source="stake", outcome_id="o")
     assert models_agree(Candidate(**base, models_low=0.6 - gap, models_high=0.65, models_n=need))
     assert not models_agree(Candidate(**base, models_low=0.6 - gap - 0.01, models_high=0.65, models_n=need))
