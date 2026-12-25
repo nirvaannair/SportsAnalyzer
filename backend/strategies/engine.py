@@ -703,13 +703,13 @@ def fewest_legs(strategy: Strategy) -> int:
 
 
 def max_disagreement(real: bool) -> float:
-    """How far below the strategy's model another model's chance may be: strategies.simple.max_disagreement for real
-    slips, paper_max_disagreement for paper ones (1 = never a reason to drop a pick)."""
-    return float(cfg("strategies.simple.max_disagreement" if real else "strategies.simple.paper_max_disagreement"))
+    """How far below the strategy's model another model's chance may be: strategies.simple.real_max_disagreement for
+    real slips, paper_max_disagreement for paper ones (1 = never a reason to drop a pick)."""
+    return float(cfg("strategies.simple.real_max_disagreement" if real else "strategies.simple.paper_max_disagreement"))
 
 
 def models_agree(c: Candidate, real: bool = True) -> bool:
-    """Simple setup: enough check models have this pick and none is far less sure than the strategy's model."""
+    """Simple setup: enough check models have this pick and none is further below the strategy's model than allowed."""
     return (c.models_n >= cfg("strategies.simple.min_models") and c.models_low is not None
             and c.p - c.models_low <= max_disagreement(real))
 
@@ -963,7 +963,7 @@ async def plan(session: AsyncSession, strategy: Strategy,
 
 def _leg_json(c: Candidate) -> dict[str, Any]:
     """models_low: the least sure check model's chance, so the Performance report can tell whether picks a model
-    disputed do worse than the ones they all agreed on (strategies.simple.paper_max_disagreement)."""
+    disputed do worse than the ones they all agreed on (strategies.simple.max_disagreement)."""
     return {"match_id": c.match_id, "market": c.market, "selection": c.selection, "p": round(c.p, 4),
             "p_raw": round(c.p if c.p_raw is None else c.p_raw, 4),
             "p_untempered": None if c.p_untempered is None else round(c.p_untempered, 4),

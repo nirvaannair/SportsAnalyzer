@@ -368,8 +368,8 @@ export default function Performance() {
               ))}
             </Table>
             <p className="px-5 py-3 text-xs text-zinc-500">
-              Real slips skip a pick when another model is far less sure of it than the one that chose it. Paper slips may bet those picks too, to test that rule:
-              if the disputed picks do as well as the agreed ones here, the rule isn&apos;t protecting your money.
+              Slips may also take a pick when another model is far less sure of it than the one that chose it. Real slips skipped those until 25 December, but in past seasons that cost money.
+              If the disputed picks do clearly worse than the agreed ones here, the rule can be switched on again: real_max_disagreement on the Settings page.
               <LuckNote f={r.agreement.family} />
             </p>
           </Card>

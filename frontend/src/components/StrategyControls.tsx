@@ -31,9 +31,9 @@ function summary(s: StrategyRow, limit: number | null | undefined): string {
   const steps = setting<{ min_legs: number; fewer_matches: boolean; own_value_step: boolean; min_leg_value: number }>('strategies.simple')
   const fewer = steps.fewer_matches && s.multi_legs > steps.min_legs ? ` (at least ${steps.min_legs} when ${s.multi_legs} don't fit)` : ''
   const matches = s.multi_legs ? `${s.multi_legs} matches${fewer}` : 'any number of matches'
-  // Paper slips may also take a pick one of the models disputes (strategies.simple.paper_max_disagreement).
-  const checked = s.mode === 'paper' && setting<number>('strategies.simple.paper_max_disagreement') >= 1
-    ? 'by the chance of its own model (on paper the other models may disagree)' : 'checked by every model'
+  // A slip may also take a pick one of the models disputes (strategies.simple.real_ / paper_max_disagreement).
+  const allowed = setting<number>(`strategies.simple.${s.mode === 'paper' ? 'paper' : 'real'}_max_disagreement`)
+  const checked = allowed >= 1 ? 'by the chance of its own model (the other models may disagree)' : 'checked by every model'
   const slip = s.target_odds
     ? `Builds multi slips of ${matches} with total odds of at most ${s.target_odds}: the matches and bets (home/draw/away, over/under 2.5, both teams score) that give the slip the best chance of winning, ${checked}.`
     : `Builds multi slips of the ${s.multi_legs} likeliest picks (${fewer ? `at least ${steps.min_legs}, ` : ''}no limit on the total odds), ${checked}.`

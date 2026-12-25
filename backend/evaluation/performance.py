@@ -364,8 +364,8 @@ async def _each_pick_once(session: AsyncSession, column: str, kind: Callable[[An
 
 async def _agreement(session: AsyncSession) -> pd.DataFrame:
     """The picks by whether every model agreed they were likely or one disputed them (more than
-    strategies.simple.max_disagreement below). Real slips skip disputed picks; paper slips may bet them
-    (paper_max_disagreement) to show whether that rule helps."""
+    strategies.simple.max_disagreement below). Slips may bet disputed picks too (real_max_disagreement,
+    paper_max_disagreement); this shows whether skipping them would help."""
     limit = cfg("strategies.simple.max_disagreement")
 
     def views(r: Any, leg: dict[str, Any]) -> str | None:

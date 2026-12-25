@@ -188,7 +188,19 @@ def _disputed(gap: float) -> Candidate:
                      models_n=4)
 
 
-def test_paper_slips_may_take_a_pick_another_model_disputes_real_ones_may_not() -> None:
+def test_every_slip_may_take_a_pick_another_model_disputes() -> None:
+    """Since 2026-12-25 real slips too: the rule cost about 1 point a slip on past seasons."""
+    pick = _disputed(0.22)
+    assert engine.models_agree(pick, real=True) and engine.models_agree(pick, real=False)
+    strategy = SimpleNamespace(model="ml_ensemble", min_price=1.2, max_price=3.0, min_prob=0.0,
+                               max_prob=1.0, pick_by="chance", bet_style="multi")
+    row = {"league_name": "Premier League", "stake_name": "Everton - Sunderland", "price_age_minutes": 5.0, "p_raw": 0.59}
+    assert any("4 models disagree: 37%" in line and line.endswith("(allowed)")
+               for line in _checks(pick, strategy, 0.0, True, row, None))
+
+
+def test_the_agreement_rule_can_be_switched_on_for_real_slips_alone(settings_override) -> None:
+    settings_override({"strategies": {"simple": {"real_max_disagreement": 0.1}}})
     pick = _disputed(0.22)
     assert not engine.models_agree(pick) and not engine.models_agree(pick, real=True)
     assert engine.models_agree(pick, real=False)
